@@ -9,6 +9,14 @@ import os
 import sys
 import re
 
+def replace(pattern, replacement, content, flags=0):
+    """re.sub that stops the build when the text is gone."""
+    changed, count = re.subn(pattern, replacement, content, flags=flags)
+    if count == 0:
+        raise SystemExit(f'patch_threads.py: no text matches {pattern!r}')
+    return changed
+
+
 def patch_thread_c(filepath):
     """Patch thread.c - core threading functions for Emscripten deferred execution."""
     with open(filepath, 'r') as f:
@@ -17,7 +25,7 @@ def patch_thread_c(filepath):
     # Pattern 1: rz_th_self function - add Emscripten before #else
     old_pattern = r'(#elif __WINDOWS__\n\treturn GetCurrentThread\(\);\n)(#else\n)'
     new_pattern = r'\1#elif defined(__EMSCRIPTEN__)\n\treturn (RZ_TH_TID)0;\n\2'
-    content = re.sub(old_pattern, new_pattern, content)
+    content = replace(old_pattern, new_pattern, content)
     
     # Pattern 2: rz_th_new function - DO NOT execute callback immediately!
     # Just return the thread struct. Execution happens in rz_th_wait.
@@ -28,7 +36,7 @@ def patch_thread_c(filepath):
 \tth->terminated = false;
 \treturn th;
 \2'''
-    content = re.sub(old_pattern, new_pattern, content)
+    content = replace(old_pattern, new_pattern, content)
     
     # Pattern 3: rz_th_wait function - THIS is where we execute the callback
     old_pattern = r'(#elif __WINDOWS__\n\treturn WaitForSingleObject\(th->tid, INFINITE\) == 0; // WAIT_OBJECT_0\n)(#endif\n\})'
@@ -40,7 +48,7 @@ def patch_thread_c(filepath):
 \t}
 \treturn true;
 \2'''
-    content = re.sub(old_pattern, new_pattern, content)
+    content = replace(old_pattern, new_pattern, content)
     
     with open(filepath, 'w') as f:
         f.write(content)
@@ -58,35 +66,35 @@ def patch_thread_lock_c(filepath):
     new_pattern = r'''\1#elif defined(__EMSCRIPTEN__)
 \t/* Single-threaded: no locking needed */
 \2'''
-    content = re.sub(old_pattern, new_pattern, content)
+    content = replace(old_pattern, new_pattern, content)
     
     # rz_th_lock_enter: add Emscripten no-op
     old_pattern = r'(#elif __WINDOWS__\n\tEnterCriticalSection\(&thl->lock\);\n)(#endif\n\})'
     new_pattern = r'''\1#elif defined(__EMSCRIPTEN__)
 \t/* Single-threaded: no-op */
 \2'''
-    content = re.sub(old_pattern, new_pattern, content)
+    content = replace(old_pattern, new_pattern, content)
     
     # rz_th_lock_tryenter: add Emscripten return true
     old_pattern = r'(#elif __WINDOWS__\n\treturn TryEnterCriticalSection\(&thl->lock\);\n)(#endif\n\})'
     new_pattern = r'''\1#elif defined(__EMSCRIPTEN__)
 \treturn true; /* Single-threaded: always succeed */
 \2'''
-    content = re.sub(old_pattern, new_pattern, content)
+    content = replace(old_pattern, new_pattern, content)
     
     # rz_th_lock_leave: add Emscripten no-op
     old_pattern = r'(#elif __WINDOWS__\n\tLeaveCriticalSection\(&thl->lock\);\n)(#endif\n\})'
     new_pattern = r'''\1#elif defined(__EMSCRIPTEN__)
 \t/* Single-threaded: no-op */
 \2'''
-    content = re.sub(old_pattern, new_pattern, content)
+    content = replace(old_pattern, new_pattern, content)
     
     # rz_th_lock_free: add Emscripten no-op
     old_pattern = r'(#elif __WINDOWS__\n\tDeleteCriticalSection\(&thl->lock\);\n)(#endif\n\tfree\(thl\);)'
     new_pattern = r'''\1#elif defined(__EMSCRIPTEN__)
 \t/* Single-threaded: no-op */
 \2'''
-    content = re.sub(old_pattern, new_pattern, content)
+    content = replace(old_pattern, new_pattern, content)
     
     with open(filepath, 'w') as f:
         f.write(content)
@@ -104,28 +112,28 @@ def patch_thread_sem_c(filepath):
     new_pattern = r'''\1#elif defined(__EMSCRIPTEN__)
 \t/* Single-threaded: no semaphore init needed */
 \2'''
-    content = re.sub(old_pattern, new_pattern, content, flags=re.DOTALL)
+    content = replace(old_pattern, new_pattern, content, flags=re.DOTALL)
     
     # rz_th_sem_post: add Emscripten no-op
     old_pattern = r'(#elif __WINDOWS__\n\tReleaseSemaphore\(sem->sem, 1, NULL\);\n)(#endif\n\})'
     new_pattern = r'''\1#elif defined(__EMSCRIPTEN__)
 \t/* Single-threaded: no-op */
 \2'''
-    content = re.sub(old_pattern, new_pattern, content)
+    content = replace(old_pattern, new_pattern, content)
     
     # rz_th_sem_wait: add Emscripten no-op
     old_pattern = r'(#elif __WINDOWS__\n\tWaitForSingleObject\(sem->sem, INFINITE\);\n)(#endif\n\})'
     new_pattern = r'''\1#elif defined(__EMSCRIPTEN__)
 \t/* Single-threaded: no-op */
 \2'''
-    content = re.sub(old_pattern, new_pattern, content)
+    content = replace(old_pattern, new_pattern, content)
     
     # rz_th_sem_free: add Emscripten no-op
     old_pattern = r'(#elif __WINDOWS__\n\tCloseHandle\(sem->sem\);\n)(#endif\n\tfree\(sem\);)'
     new_pattern = r'''\1#elif defined(__EMSCRIPTEN__)
 \t/* Single-threaded: no-op */
 \2'''
-    content = re.sub(old_pattern, new_pattern, content)
+    content = replace(old_pattern, new_pattern, content)
     
     with open(filepath, 'w') as f:
         f.write(content)
@@ -142,28 +150,28 @@ def patch_thread_cond_c(filepath):
     new_pattern = r'''\1#elif defined(__EMSCRIPTEN__)
 \t/* Single-threaded: no condition var init needed */
 \2'''
-    content = re.sub(old_pattern, new_pattern, content)
+    content = replace(old_pattern, new_pattern, content)
     
     # rz_th_cond_signal: add Emscripten no-op
     old_pattern = r'(#elif __WINDOWS__\n\tWakeConditionVariable\(&cond->cond\);\n)(#endif\n\})'
     new_pattern = r'''\1#elif defined(__EMSCRIPTEN__)
 \t/* Single-threaded: no-op */
 \2'''
-    content = re.sub(old_pattern, new_pattern, content)
+    content = replace(old_pattern, new_pattern, content)
     
     # rz_th_cond_signal_all: add Emscripten no-op
     old_pattern = r'(#elif __WINDOWS__\n\tWakeAllConditionVariable\(&cond->cond\);\n)(#endif\n\})'
     new_pattern = r'''\1#elif defined(__EMSCRIPTEN__)
 \t/* Single-threaded: no-op */
 \2'''
-    content = re.sub(old_pattern, new_pattern, content)
+    content = replace(old_pattern, new_pattern, content)
     
     # rz_th_cond_wait: add Emscripten no-op (uses INFINITE)
     old_pattern = r'(#elif __WINDOWS__\n\tSleepConditionVariableCS\(&cond->cond, &lock->lock, INFINITE\);\n)(#endif\n\})'
     new_pattern = r'''\1#elif defined(__EMSCRIPTEN__)
 \t/* Single-threaded: no-op */
 \2'''
-    content = re.sub(old_pattern, new_pattern, content)
+    content = replace(old_pattern, new_pattern, content)
     
     # rz_th_cond_free: no Windows-specific code, just pthread destructor before free
     # Pattern: #endif\n\tfree(cond); after pthread_cond_destroy
@@ -171,7 +179,7 @@ def patch_thread_cond_c(filepath):
     new_pattern = r'''\1#elif defined(__EMSCRIPTEN__)
 \t/* Single-threaded: no-op */
 \2'''
-    content = re.sub(old_pattern, new_pattern, content)
+    content = replace(old_pattern, new_pattern, content)
     
     with open(filepath, 'w') as f:
         f.write(content)
@@ -190,7 +198,7 @@ def patch_thread_pool_c(filepath):
 \t/* Emscripten: single-threaded, always return 1 */
 \treturn 1;
 #elif defined(__WINDOWS__)'''
-    content = re.sub(old_pattern, new_pattern, content)
+    content = replace(old_pattern, new_pattern, content)
     
     with open(filepath, 'w') as f:
         f.write(content)
@@ -221,7 +229,7 @@ def patch_thread_queue_c(filepath):
 \t * Queue will be closed normally when it's freed. */
 \treturn;
 #endif'''
-    content = re.sub(old_pattern, new_pattern, content)
+    content = replace(old_pattern, new_pattern, content)
     
     # FIX 2: rz_th_queue_pop - Skip waiting loop for Emscripten
     # The while loop with cond_wait would spin forever in single-threaded mode
@@ -236,7 +244,7 @@ def patch_thread_queue_c(filepath):
 \t}
 #else
 \twhile (!queue->closed && rz_list_empty(queue->list)) {'''
-    content = re.sub(old_pattern2, new_pattern2, content)
+    content = replace(old_pattern2, new_pattern2, content)
     
     # Close the #if block after the while loop
     old_pattern3 = r'(\t\trz_th_cond_wait\(queue->reader_cond, queue->data_lock\);\n\t\tqueue->reader_awaiting--;\n\t\}\n\n\tif \(queue->closed\))'
@@ -246,21 +254,12 @@ def patch_thread_queue_c(filepath):
 #endif
 
 \tif (queue->closed)'''
-    content = re.sub(old_pattern3, new_pattern3, content)
+    content = replace(old_pattern3, new_pattern3, content)
     
     with open(filepath, 'w') as f:
         f.write(content)
     
     print(f"Patched {filepath}")
-
-def require_markers(filepath, markers):
-    """Fail the build if a regex did not land. Silent no-ops break WASM."""
-    with open(filepath, "r") as f:
-        content = f.read()
-    missing = [marker for marker in markers if marker not in content]
-    if missing:
-        raise SystemExit(f"ERROR: {filepath} missing patch markers: {missing}")
-
 
 def main():
     if len(sys.argv) < 2:
@@ -285,29 +284,6 @@ def main():
     patch_thread_pool_c(thread_pool_c)
     patch_thread_queue_c(thread_queue_c)
 
-    require_markers(thread_c, (
-        "return (RZ_TH_TID)0;",
-        "Defer execution to rz_th_wait",
-        "Execute callback now (deferred from rz_th_new)",
-    ))
-    require_markers(thread_lock_c, (
-        "Single-threaded: no locking needed",
-        "return true; /* Single-threaded: always succeed */",
-    ))
-    require_markers(thread_sem_c, (
-        "Single-threaded: no semaphore init needed",
-    ))
-    require_markers(thread_cond_c, (
-        "Single-threaded: no condition var init needed",
-    ))
-    require_markers(thread_pool_c, (
-        "Emscripten: single-threaded, always return 1",
-    ))
-    require_markers(thread_queue_c, (
-        "Do NOT close queue here!",
-        "No waiting - single threaded",
-    ))
-    
     print("\nAll thread files patched for Emscripten/WASM support")
 
 if __name__ == "__main__":
