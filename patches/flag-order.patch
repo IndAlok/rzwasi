@@ -1,0 +1,147 @@
+diff --git a/librz/flag/serialize_flag.c b/librz/flag/serialize_flag.c
+index d999a1f..8c22e0f 100644
+--- a/librz/flag/serialize_flag.c
++++ b/librz/flag/serialize_flag.c
+@@ -16,7 +16,8 @@
+  *   /zones
+  *     <zone name>={"from":<from>,"to":<to>}
+  *   /flags
+- *     <flag name>={"realname":<str>,"demangled":<bool>,"offset":<uint>,"size":<uint>,"space":<str>,"color":<str>,"comment":<str>,"alias":<str>}
++ *     <flag name>={"realname":<str>,"demangled":<bool>,"offset":<uint>,"size":<uint>,"space":<str>,"color":<str>,"comment":<str>,"alias":<str>,"order":<uint>}
++ *     order counts the flags at one offset, where there are more than one
+  */
+ 
+ RZ_API void rz_serialize_flag_zones_save(RZ_NONNULL Sdb *db, RZ_NONNULL RzList /*<RzFlagZoneItem *>*/ *zones) {
+@@ -87,11 +88,10 @@ RZ_API bool rz_serialize_flag_zones_load(RZ_NONNULL Sdb *db, RZ_NONNULL RzList /
+ 	return r;
+ }
+ 
+-static bool flag_save_cb(RzFlagItem *flag, void *user) {
+-	Sdb *db = user;
++static void flag_save(Sdb *db, const RzFlagItem *flag, int order) {
+ 	PJ *j = pj_new();
+ 	if (!j) {
+-		return false;
++		return;
+ 	}
+ 	pj_o(j);
+ 	if (flag->realname) {
+@@ -112,10 +112,12 @@ static bool flag_save_cb(RzFlagItem *flag, void *user) {
+ 	if (flag->alias) {
+ 		pj_ks(j, "alias", flag->alias);
+ 	}
++	if (order >= 0) {
++		pj_kn(j, "order", order);
++	}
+ 	pj_end(j);
+ 	sdb_set(db, flag->name, pj_string(j));
+ 	pj_free(j);
+-	return true;
+ }
+ 
+ RZ_API void rz_serialize_flag_save(RZ_NONNULL Sdb *db, RZ_NONNULL RzFlag *flag) {
+@@ -123,7 +125,18 @@ RZ_API void rz_serialize_flag_save(RZ_NONNULL Sdb *db, RZ_NONNULL RzFlag *flag)
+ 	sdb_set(db, "realnames", flag->realnames ? "1" : "0");
+ 	sdb_copy(flag->tags, sdb_ns(db, "tags", true));
+ 	rz_serialize_flag_zones_save(sdb_ns(db, "zones", true), flag->zones);
+-	rz_flag_foreach(flag, flag_save_cb, sdb_ns(db, "flags", true));
++	Sdb *flags_db = sdb_ns(db, "flags", true);
++	RzSkipListNode *node;
++	const RzFlagsAtOffset *at;
++	rz_skiplist_foreach (flag->by_off, node, at) {
++		int order = rz_list_length(at->flags) > 1 ? 0 : -1;
++		RzListIter *it;
++		const RzFlagItem *item;
++		rz_list_foreach (at->flags, it, item) {
++			flag_save(flags_db, item, order);
++			order += order >= 0;
++		}
++	}
+ }
+ 
+ typedef enum {
+@@ -134,12 +147,14 @@ typedef enum {
+ 	FLAG_FIELD_SPACE,
+ 	FLAG_FIELD_COLOR,
+ 	FLAG_FIELD_COMMENT,
+-	FLAG_FIELD_ALIAS
++	FLAG_FIELD_ALIAS,
++	FLAG_FIELD_ORDER
+ } FlagField;
+ 
+ typedef struct {
+ 	RzFlag *flag;
+ 	RzKeyParser *parser;
++	HtUP *order; ///< RzFlagItem * -> place among the flags at its offset
+ } FlagLoadCtx;
+ 
+ static bool flag_load_cb(void *user, const SdbKv *kv) {
+@@ -158,6 +173,7 @@ static bool flag_load_cb(void *user, const SdbKv *kv) {
+ 	RzFlagItem proto = { 0 };
+ 	bool offset_set = false;
+ 	bool size_set = false;
++	ut64 order = 0;
+ 
+ 	RZ_KEY_PARSER_JSON(ctx->parser, json, child, {
+ 		case FLAG_FIELD_REALNAME:
+@@ -210,6 +226,12 @@ static bool flag_load_cb(void *user, const SdbKv *kv) {
+ 			}
+ 			proto.alias = (char *)child->str_value;
+ 			break;
++		case FLAG_FIELD_ORDER:
++			if (child->type != RZ_JSON_INTEGER) {
++				break;
++			}
++			order = child->num.u_value;
++			break;
+ 		default:
+ 			break;
+ 	});
+@@ -235,6 +257,9 @@ static bool flag_load_cb(void *user, const SdbKv *kv) {
+ 	if (proto.alias) {
+ 		rz_flag_item_set_alias(item, proto.alias);
+ 	}
++	if (order) {
++		ht_up_update(ctx->order, (ut64)(size_t)item, (void *)(size_t)order);
++	}
+ 
+ beach:
+ 	rz_json_free(json);
+@@ -242,9 +267,17 @@ beach:
+ 	return res;
+ }
+ 
++static int cmp_order(const void *a, const void *b, void *user) {
++	const size_t left = (size_t)ht_up_find(user, (ut64)(size_t)a, NULL);
++	const size_t right = (size_t)ht_up_find(user, (ut64)(size_t)b, NULL);
++	return RZ_NUM_CMP(left, right);
++}
++
+ static bool load_flags(RZ_NONNULL Sdb *flags_db, RZ_NONNULL RzFlag *flag) {
+-	FlagLoadCtx ctx = { flag, rz_key_parser_new() };
+-	if (!ctx.parser) {
++	FlagLoadCtx ctx = { flag, rz_key_parser_new(), ht_up_new(NULL, NULL) };
++	if (!ctx.parser || !ctx.order) {
++		rz_key_parser_free(ctx.parser);
++		ht_up_free(ctx.order);
+ 		return false;
+ 	}
+ 	rz_key_parser_add(ctx.parser, "realname", FLAG_FIELD_REALNAME);
+@@ -255,8 +288,17 @@ static bool load_flags(RZ_NONNULL Sdb *flags_db, RZ_NONNULL RzFlag *flag) {
+ 	rz_key_parser_add(ctx.parser, "color", FLAG_FIELD_COLOR);
+ 	rz_key_parser_add(ctx.parser, "comment", FLAG_FIELD_COMMENT);
+ 	rz_key_parser_add(ctx.parser, "alias", FLAG_FIELD_ALIAS);
++	rz_key_parser_add(ctx.parser, "order", FLAG_FIELD_ORDER);
+ 	bool r = sdb_foreach(flags_db, flag_load_cb, &ctx);
+ 	rz_key_parser_free(ctx.parser);
++	RzSkipListNode *node;
++	RzFlagsAtOffset *at;
++	rz_skiplist_foreach (flag->by_off, node, at) {
++		if (rz_list_length(at->flags) > 1) {
++			rz_list_sort(at->flags, cmp_order, ctx.order);
++		}
++	}
++	ht_up_free(ctx.order);
+ 	return r;
+ }
+ 

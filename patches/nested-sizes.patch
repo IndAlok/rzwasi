@@ -1,0 +1,170 @@
+--- a/librz/type/type.c
++++ b/librz/type/type.c
+@@ -750,7 +750,38 @@
+ 	return btype;
+ }
+ 
+-static ut64 type_get_bitsize_recurse(const RzTypeDB *typedb, RZ_NONNULL RzType *type, RZ_NULLABLE RzPVector /*<RzBaseType *>*/ *visited_btypes);
++// the sizes of the types inside of the measured one. each is measured once, otherwise nested ones double the work with each level.
++typedef struct {
++	HtPU /*<RzBaseType *, ut64>*/ *known;
++	ut32 depth;
++} TypeSizes;
++
++static ut64 type_get_bitsize_recurse(const RzTypeDB *typedb, RZ_NONNULL RzType *type, RZ_NULLABLE TypeSizes *sizes);
++
++static ut64 bitsize_once(const RzTypeDB *typedb, RzBaseType *btype, RZ_NULLABLE TypeSizes *sizes, ut64 (*measure)(const RzTypeDB *, RzBaseType *, TypeSizes *)) {
++	TypeSizes own = { 0 };
++	if (!sizes) {
++		HtPUOptions by_address = { 0 };
++		own.known = ht_pu_new_opt(&by_address);
++		if (!own.known) {
++			return 0;
++		}
++		sizes = &own;
++	}
++	bool found = false;
++	ut64 size = ht_pu_find(sizes->known, btype, &found);
++	// 1000 are too deep for the stack
++	if (!found && sizes->depth < 1000) {
++		// a type that leads back to itself counts as empty in there
++		ht_pu_insert(sizes->known, btype, 0);
++		sizes->depth++;
++		size = measure(typedb, btype, sizes);
++		sizes->depth--;
++		ht_pu_update(sizes->known, btype, size);
++	}
++	ht_pu_free(own.known);
++	return size;
++}
+ 
+ static ut64 atomic_bitsize(const RzTypeDB *typedb, RZ_NONNULL RzBaseType *btype) {
+ 	rz_return_val_if_fail(typedb && btype && btype->kind == RZ_BASE_TYPE_KIND_ATOMIC, 0);
+@@ -782,42 +813,29 @@
+ 	return below && above ? 64 : 32;
+ }
+ 
+-static ut64 struct_union_bitsize(const RzTypeDB *typedb, RZ_NONNULL RzBaseType *btype, RZ_NULLABLE RzPVector /*<RzBaseType *>*/ *visited_btypes) {
++static ut64 struct_union_bitsize(const RzTypeDB *typedb, RZ_NONNULL RzBaseType *btype, RZ_NULLABLE TypeSizes *sizes) {
+ 	rz_return_val_if_fail(typedb && btype && (btype->kind == RZ_BASE_TYPE_KIND_STRUCT || btype->kind == RZ_BASE_TYPE_KIND_UNION), 0);
+-	RzPVector visited_btypes_owned; // for detecting self-referential typedefs (maybe in multiple steps)
+-	if (!visited_btypes) {
+-		// Lazy allocation of the visited_btypes stack, only at this point we will actually need it
+-		rz_pvector_init(&visited_btypes_owned, NULL);
+-		visited_btypes = &visited_btypes_owned;
+-	} else {
+-		// a loop, or too deep for the stack
+-		if (rz_pvector_len(visited_btypes) >= 1000 || rz_pvector_contains(visited_btypes, btype)) {
+-			return 0;
+-		}
+-	}
+-	rz_pvector_push(visited_btypes, btype);
+ 	ut64 size = 0;
+ 	if (btype->kind == RZ_BASE_TYPE_KIND_STRUCT) {
+ 		RzTypeStructMember *memb;
+ 		rz_vector_foreach (&btype->struct_data.members, memb) {
+-			size += type_get_bitsize_recurse(typedb, memb->type, visited_btypes);
++			size += type_get_bitsize_recurse(typedb, memb->type, sizes);
+ 		}
+ 	} else {
+ 		RzTypeUnionMember *memb;
+ 		// Union has the size of the maximum size of its elements
+ 		rz_vector_foreach (&btype->union_data.members, memb) {
+-			size = RZ_MAX(type_get_bitsize_recurse(typedb, memb->type, visited_btypes), size);
++			size = RZ_MAX(type_get_bitsize_recurse(typedb, memb->type, sizes), size);
+ 		}
+ 	}
+-	if (visited_btypes == &visited_btypes_owned) {
+-		rz_pvector_fini(&visited_btypes_owned);
+-	} else {
+-		rz_pvector_pop(visited_btypes);
+-	}
+ 	return size;
+ }
+ 
+-static ut64 typedef_bitsize(const RzTypeDB *typedb, RZ_NONNULL RzBaseType *btype, RZ_NULLABLE RzPVector /*<RzBaseType *>*/ *visited_btypes) {
++static ut64 array_typedef_bitsize(const RzTypeDB *typedb, RzBaseType *btype, TypeSizes *sizes) {
++	return type_get_bitsize_recurse(typedb, rz_type_db_base_type_unwrap_typedef(typedb, btype), sizes);
++}
++
++static ut64 typedef_bitsize(const RzTypeDB *typedb, RZ_NONNULL RzBaseType *btype, RZ_NULLABLE TypeSizes *sizes) {
+ 	rz_return_val_if_fail(typedb && btype && btype->kind == RZ_BASE_TYPE_KIND_TYPEDEF, 0);
+ 	rz_return_val_if_fail(btype->type, 0);
+ 	RzType *unwrapped = rz_type_db_base_type_unwrap_typedef(typedb, btype);
+@@ -825,40 +843,26 @@
+ 		return 0;
+ 	}
+ 	if (unwrapped->kind != RZ_TYPE_KIND_ARRAY) {
+-		return type_get_bitsize_recurse(typedb, unwrapped, visited_btypes);
++		return type_get_bitsize_recurse(typedb, unwrapped, sizes);
+ 	}
+ 	// an array can lead back to its own name
+-	RzPVector visited_btypes_owned;
+-	if (!visited_btypes) {
+-		rz_pvector_init(&visited_btypes_owned, NULL);
+-		visited_btypes = &visited_btypes_owned;
+-	} else if (rz_pvector_len(visited_btypes) >= 1000 || rz_pvector_contains(visited_btypes, btype)) {
+-		return 0;
+-	}
+-	rz_pvector_push(visited_btypes, btype);
+-	const ut64 size = type_get_bitsize_recurse(typedb, unwrapped, visited_btypes);
+-	if (visited_btypes == &visited_btypes_owned) {
+-		rz_pvector_fini(&visited_btypes_owned);
+-	} else {
+-		rz_pvector_pop(visited_btypes);
+-	}
+-	return size;
++	return bitsize_once(typedb, btype, sizes, array_typedef_bitsize);
+ }
+ 
+ /**
+- * \param visited_btypes Stack of struct/union types visited higher up in the recursion, for loop detection
++ * \param sizes the sizes of the types that were measured on the way, NULL for the outermost one
+  * \return the base type size in bits (target dependent)
+  */
+-static ut64 base_type_get_bitsize_recurse(const RzTypeDB *typedb, RZ_NONNULL RzBaseType *btype, RZ_NULLABLE RzPVector /*<RzBaseType *>*/ *visited_btypes) {
++static ut64 base_type_get_bitsize_recurse(const RzTypeDB *typedb, RZ_NONNULL RzBaseType *btype, RZ_NULLABLE TypeSizes *sizes) {
+ 	rz_return_val_if_fail(typedb && btype, 0);
+ 	if (btype->kind == RZ_BASE_TYPE_KIND_ENUM) {
+ 		return enum_bitsize(typedb, btype);
+ 	} else if (btype->kind == RZ_BASE_TYPE_KIND_STRUCT || btype->kind == RZ_BASE_TYPE_KIND_UNION) {
+-		return struct_union_bitsize(typedb, btype, visited_btypes);
++		return bitsize_once(typedb, btype, sizes, struct_union_bitsize);
+ 	} else if (btype->kind == RZ_BASE_TYPE_KIND_ATOMIC) {
+ 		return atomic_bitsize(typedb, btype);
+ 	} else if (btype->kind == RZ_BASE_TYPE_KIND_TYPEDEF) {
+-		return typedef_bitsize(typedb, btype, visited_btypes);
++		return typedef_bitsize(typedb, btype, sizes);
+ 	}
+ 	// Should not happen
+ 	rz_warn_if_reached();
+@@ -876,10 +880,10 @@
+ }
+ 
+ /**
+- * \param visited_btypes Stack of struct/union types visited higher up in the recursion, for loop detection
++ * \param sizes the sizes of the types that were measured on the way, NULL for the outermost one
+  * \return the type size in bits (target dependent)
+  */
+-static ut64 type_get_bitsize_recurse(const RzTypeDB *typedb, RZ_NONNULL RzType *type, RZ_NULLABLE RzPVector /*<RzBaseType *>*/ *visited_btypes) {
++static ut64 type_get_bitsize_recurse(const RzTypeDB *typedb, RZ_NONNULL RzType *type, RZ_NULLABLE TypeSizes *sizes) {
+ 	rz_return_val_if_fail(typedb && type, 0);
+ 	// Detect if the pointer and return the corresponding size
+ 	if (type->kind == RZ_TYPE_KIND_POINTER || type->kind == RZ_TYPE_KIND_CALLABLE) {
+@@ -888,14 +892,14 @@
+ 		// Detect if the pointer is array, then return the bitsize of the base type
+ 		// multiplied to the array size
+ 	} else if (type->kind == RZ_TYPE_KIND_ARRAY) {
+-		return type->array.count * type_get_bitsize_recurse(typedb, type->array.type, visited_btypes);
++		return type->array.count * type_get_bitsize_recurse(typedb, type->array.type, sizes);
+ 	}
+ 	// The rest of the logic is for the normal, identifier types
+ 	RzBaseType *btype = rz_type_db_get_base_type(typedb, type->identifier.name);
+ 	if (!btype) {
+ 		return 0;
+ 	}
+-	return base_type_get_bitsize_recurse(typedb, btype, visited_btypes);
++	return base_type_get_bitsize_recurse(typedb, btype, sizes);
+ }
+ 
+ /**

@@ -1,0 +1,40 @@
+diff --git a/librz/arch/var_global.c b/librz/arch/var_global.c
+index b696922..ac44e45 100644
+--- a/librz/arch/var_global.c
++++ b/librz/arch/var_global.c
+@@ -185,9 +185,32 @@ RZ_API RZ_NULLABLE RzFlagItem *rz_analysis_var_global_get_flag_item(RzAnalysisVa
+ RZ_API bool rz_analysis_var_global_delete(RZ_NONNULL RzAnalysis *analysis, RZ_NONNULL RzAnalysisVarGlobal *glob) {
+ 	rz_return_val_if_fail(analysis && glob, false);
+ 
+-	// We need to delete RBTree first because ht_pp_delete will free its member
+-	bool deleted = rz_rbtree_delete(&analysis->global_var_tree, &glob->addr, global_var_node_cmp, NULL, NULL, NULL);
+-	return deleted ? ht_sp_delete(analysis->ht_global_var, glob->name) : deleted;
++	// an object file has several variables at one address, and the tree only finds one of them.
++	RzPVector /*<RzAnalysisVarGlobal *>*/ same;
++	rz_pvector_init(&same, NULL);
++	RBIter it;
++	RzAnalysisVarGlobal *var;
++	rz_rbtree_foreach (analysis->global_var_tree, it, var, RzAnalysisVarGlobal, rb) {
++		if (var->addr == glob->addr) {
++			rz_pvector_push(&same, var);
++		}
++	}
++	const bool found = rz_pvector_contains(&same, glob);
++	void **other;
++	if (found) {
++		rz_pvector_foreach (&same, other) {
++			rz_rbtree_delete(&analysis->global_var_tree, &glob->addr, global_var_node_cmp, NULL, NULL, NULL);
++		}
++		rz_pvector_foreach (&same, other) {
++			var = *other;
++			if (var != glob) {
++				rz_rbtree_insert(&analysis->global_var_tree, &var->addr, &var->rb, global_var_node_cmp, NULL);
++			}
++		}
++	}
++	rz_pvector_fini(&same);
++	// the table frees the variable, so it goes last.
++	return found && ht_sp_delete(analysis->ht_global_var, glob->name);
+ }
+ 
+ /**

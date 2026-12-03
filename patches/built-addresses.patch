@@ -1,0 +1,401 @@
+diff --git a/librz/core/built_addresses.c b/librz/core/built_addresses.c
+new file mode 100644
+index 00000000..3f31b60f
+--- /dev/null
++++ b/librz/core/built_addresses.c
+@@ -0,0 +1,332 @@
++// SPDX-FileCopyrightText: 2026 RizinOrg <info@rizin.re>
++// SPDX-License-Identifier: LGPL-3.0-only
++
++#include <rz_core.h>
++#include "core_private.h"
++
++/**
++ * \file
++ * references to addresses that are built by two or more instructions, like lui and addi. the
++ * emulation of aae finds them for arm and mips32 only, and several processors have no esil at all.
++ */
++
++typedef enum {
++	STEP_SET, ///< value
++	STEP_PC, ///< pc + value
++	STEP_PAGE, ///< page of pc + value
++	STEP_ADD,
++	STEP_OR,
++	STEP_SHIFT,
++} StepKind;
++
++static const struct {
++	const char *arch;
++	const char *mnemonic;
++	StepKind kind;
++	int shift; ///< of the number in the instruction, for STEP_SHIFT what is added to it
++} steps[] = {
++	{ "riscv", "lui", STEP_SET, 12 },
++	{ "riscv", "auipc", STEP_PC, 12 },
++	{ "riscv", "addi", STEP_ADD, 0 },
++	{ "riscv", "mv", STEP_ADD, 0 }, // addi with 0
++	{ "riscv", "slli", STEP_SHIFT, 0 },
++	{ "mips", "lui", STEP_SET, 16 },
++	{ "mips", "addiu", STEP_ADD, 0 },
++	{ "mips", "daddiu", STEP_ADD, 0 },
++	{ "mips", "ori", STEP_OR, 0 },
++	{ "mips", "dsll", STEP_SHIFT, 0 },
++	{ "mips", "dsll32", STEP_SHIFT, 32 },
++	{ "loongarch", "lu12i.w", STEP_SET, 12 },
++	{ "loongarch", "pcaddu12i", STEP_PC, 12 },
++	{ "loongarch", "pcalau12i", STEP_PAGE, 12 },
++	{ "loongarch", "addi.w", STEP_ADD, 0 },
++	{ "loongarch", "addi.d", STEP_ADD, 0 },
++	{ "loongarch", "ori", STEP_OR, 0 },
++	{ "loongarch", "slli.d", STEP_SHIFT, 0 },
++	{ "sparc", "sethi", STEP_SET, 10 },
++	{ "sparc", "add", STEP_ADD, 0 },
++	{ "sparc", "or", STEP_OR, 0 },
++	{ "sparc", "sllx", STEP_SHIFT, 0 },
++	{ "ppc", "lis", STEP_SET, 16 },
++	{ "ppc", "addis", STEP_ADD, 16 },
++	{ "ppc", "addi", STEP_ADD, 0 },
++	{ "ppc", "oris", STEP_OR, 16 },
++	{ "ppc", "ori", STEP_OR, 0 },
++	{ "ppc", "sldi", STEP_SHIFT, 0 },
++};
++
++/// registers with a part of an address. more than eight at once are not followed.
++typedef struct {
++	struct {
++		char name[8];
++		ut64 value;
++	} regs[8];
++} Parts;
++
++typedef struct {
++	RzCore *core;
++	const char *arch;
++	ut64 mask;
++	const char *base; ///< register with a fixed address: the toc of ppc64, gp of riscv
++	Parts parts;
++} Builder;
++
++static int part_index(const Parts *parts, const char *name) {
++	for (int i = 0; i < RZ_ARRAY_SIZE(parts->regs); i++) {
++		if (!strcmp(parts->regs[i].name, name)) {
++			return i;
++		}
++	}
++	return -1;
++}
++
++static void part_set(Builder *b, const char *name, bool known, ut64 value) {
++	if (!*name || strlen(name) >= sizeof(b->parts.regs[0].name) || RZ_STR_EQ(b->base, name)) {
++		return;
++	}
++	int i = part_index(&b->parts, name);
++	if (!known) {
++		if (i >= 0) {
++			b->parts.regs[i].name[0] = '\0';
++		}
++		return;
++	}
++	if (i < 0 && (i = part_index(&b->parts, "")) < 0) {
++		return;
++	}
++	rz_str_ncpy(b->parts.regs[i].name, name, sizeof(b->parts.regs[i].name));
++	b->parts.regs[i].value = value & b->mask;
++}
++
++static bool survives_call(const Builder *b, const char *name) {
++	if (RZ_STR_EQ(b->base, name)) {
++		return true;
++	}
++	if (!strcmp(b->arch, "ppc")) {
++		return *name == 'r' && atoi(name + 1) >= 14;
++	}
++	if (!strcmp(b->arch, "sparc")) {
++		return *name == 'l' || *name == 'i';
++	}
++	return *name == 's' || !strcmp(name, "fp");
++}
++
++static void refer(Builder *b, ut64 from, ut64 to) {
++	rz_analysis_xrefs_set(b->core->analysis, from, to, RZ_ANALYSIS_XREF_TYPE_DATA);
++	if (rz_config_get_b(b->core->config, "analysis.strings")) {
++		rz_core_add_string_ref(b->core, from, to);
++	}
++}
++
++static bool is_address(Builder *b, ut64 value) {
++	return value >= 0x100 && value != b->mask && rz_io_is_valid_offset(b->core->io, value, 0);
++}
++
++static void follow(Builder *b, ut64 addr, ut32 type, char *text) {
++	const bool sparc = !strcmp(b->arch, "sparc");
++	const bool in_memory = strpbrk(text, "([") || (!strcmp(b->arch, "loongarch") && (rz_str_startswith(text, "ld") || rz_str_startswith(text, "st") || rz_str_startswith(text, "fld.") || rz_str_startswith(text, "fst.")));
++	for (char *c = text; *c; c++) {
++		if (strchr(",()[]+", *c)) {
++			*c = ' ';
++		}
++	}
++	char *token[5] = { "", "", "", "", "" };
++	int count = 0;
++	for (char *next = NULL, *t = strtok_r(text, " ", &next); t && count < RZ_ARRAY_SIZE(token); t = strtok_r(NULL, " ", &next)) {
++		token[count++] = t;
++	}
++	if (count < 3) {
++		part_set(b, token[1], false, 0);
++		return;
++	}
++	const bool stores = in_memory && token[0][*token[0] == 'f'] == 's';
++	const bool target_last = sparc && !stores;
++	const char *target = target_last ? token[count - 1] : token[1];
++	const char *source = NULL;
++	ut64 number = 0;
++	for (int i = target_last ? 1 : 2; i < count - target_last; i++) {
++		if (isdigit((ut8)*token[i]) || *token[i] == '-') {
++			number = strtoll(token[i], NULL, 0);
++		} else if (source) {
++			// a second register: an index
++			part_set(b, stores ? "" : target, false, 0);
++			return;
++		} else {
++			source = token[i];
++		}
++	}
++	const ut32 kind = type & RZ_ANALYSIS_OP_TYPE_MASK;
++	const bool jumps = kind >= RZ_ANALYSIS_OP_TYPE_JMP && kind <= RZ_ANALYSIS_OP_TYPE_RET;
++	const int at = source ? part_index(&b->parts, source) : -1;
++	const ut64 value = at >= 0 ? b->parts.regs[at].value : 0;
++	if (in_memory) {
++		const ut64 to = (value + number) & b->mask;
++		if (at >= 0 && is_address(b, to) && !jumps) {
++			refer(b, addr, to);
++		}
++		if (!stores) {
++			part_set(b, target, false, 0);
++		}
++		return;
++	}
++	for (size_t i = 0; i < RZ_ARRAY_SIZE(steps); i++) {
++		if (strcmp(steps[i].arch, b->arch) || strcmp(steps[i].mnemonic, token[0])) {
++			continue;
++		}
++		const ut64 moved = sparc ? (ut32)(number << steps[i].shift) : (ut64)(st64)(st32)(number << steps[i].shift);
++		ut64 result = 0;
++		switch (steps[i].kind) {
++		case STEP_SET:
++			part_set(b, target, true, moved);
++			return;
++		case STEP_PC:
++			part_set(b, target, true, addr + moved);
++			return;
++		case STEP_PAGE:
++			part_set(b, target, true, (addr & ~0xfffULL) + moved);
++			return;
++		case STEP_SHIFT:
++			part_set(b, target, at >= 0 && number < 64, value << ((number + steps[i].shift) & 63));
++			return;
++		case STEP_ADD:
++			result = (value + moved) & b->mask;
++			break;
++		case STEP_OR:
++			result = value | (steps[i].shift ? moved & UT32_MAX : number);
++			break;
++		}
++		const bool complete = at >= 0 && !steps[i].shift && is_address(b, result);
++		if (complete && !RZ_STR_EQ(b->base, target)) {
++			refer(b, addr, result);
++		}
++		part_set(b, target, at >= 0 && !complete, result);
++		return;
++	}
++	part_set(b, target, false, 0);
++}
++
++static void meet(HtUP *states, ut64 addr, const Parts *parts) {
++	if (addr == UT64_MAX) {
++		return;
++	}
++	Parts *known = ht_up_find(states, addr, NULL);
++	if (!known) {
++		known = RZ_NEW(Parts);
++		if (known) {
++			*known = *parts;
++			ht_up_insert(states, addr, known);
++		}
++		return;
++	}
++	for (int i = 0; i < RZ_ARRAY_SIZE(known->regs); i++) {
++		int k = part_index(parts, known->regs[i].name);
++		if (k < 0 || parts->regs[k].value != known->regs[i].value) {
++			known->regs[i].name[0] = '\0';
++		}
++	}
++}
++
++static void follow_block(Builder *b, RzAnalysisBlock *bb) {
++	ut8 *buf = malloc(bb->size);
++	if (!buf || !rz_io_read_at_mapped(b->core->io, bb->addr, buf, bb->size)) {
++		free(buf);
++		return;
++	}
++	int call = 0; // instructions until the call happens
++	for (ut64 off = 0; off < bb->size;) {
++		RzAnalysisOp op;
++		rz_analysis_op_init(&op);
++		int size = rz_analysis_op(b->core->analysis, &op, bb->addr + off, buf + off, bb->size - off, RZ_ANALYSIS_OP_MASK_BASIC);
++		RzAsmOp text;
++		rz_asm_op_init(&text);
++		rz_asm_set_pc(b->core->rasm, bb->addr + off);
++		if (size > 0 && rz_asm_disassemble(b->core->rasm, &text, buf + off, bb->size - off) > 0) {
++			follow(b, bb->addr + off, op.type, rz_strbuf_get(&text.buf_asm));
++		}
++		rz_asm_op_fini(&text);
++		const ut32 type = op.type & RZ_ANALYSIS_OP_TYPE_MASK;
++		if (type == RZ_ANALYSIS_OP_TYPE_CALL || type == RZ_ANALYSIS_OP_TYPE_UCALL) {
++			call = 1 + op.delay;
++		}
++		if (call && !--call) {
++			for (int i = 0; i < RZ_ARRAY_SIZE(b->parts.regs); i++) {
++				if (!survives_call(b, b->parts.regs[i].name)) {
++					b->parts.regs[i].name[0] = '\0';
++				}
++			}
++		}
++		rz_analysis_op_fini(&op);
++		off += RZ_MAX(size, 1);
++	}
++	free(buf);
++}
++
++static int by_address(const void *a, const void *b, void *user) {
++	const RzAnalysisBlock *x = a, *y = b;
++	return x->addr < y->addr ? -1 : x->addr > y->addr;
++}
++
++static void follow_function(Builder *b, const Parts *start, RzAnalysisFunction *fcn) {
++	HtUP *states = ht_up_new(NULL, free);
++	RzPVector *blocks = rz_pvector_clone(fcn->bbs);
++	if (!states || !blocks) {
++		goto beach;
++	}
++	rz_pvector_sort(blocks, by_address, NULL);
++	void **it;
++	rz_pvector_foreach (blocks, it) {
++		RzAnalysisBlock *bb = *it;
++		const Parts *known = ht_up_find(states, bb->addr, NULL);
++		b->parts = known ? *known : *start;
++		follow_block(b, bb);
++		meet(states, bb->jump, &b->parts);
++		meet(states, bb->fail, &b->parts);
++		if (bb->switch_op) {
++			RzListIter *iter;
++			RzAnalysisCaseOp *cop;
++			rz_list_foreach (bb->switch_op->cases, iter, cop) {
++				meet(states, cop->jump, &b->parts);
++			}
++		}
++	}
++beach:
++	rz_pvector_free(blocks);
++	ht_up_free(states);
++}
++
++/**
++ * \brief finds the references of all functions to addresses that are built in steps
++ */
++RZ_IPI void rz_core_analysis_built_addresses(RZ_NONNULL RzCore *core) {
++	const int bits = rz_asm_get_bits(core->rasm);
++	Builder b = { .core = core, .mask = bits == 64 ? UT64_MAX : UT32_MAX };
++	for (size_t i = 0; i < RZ_ARRAY_SIZE(steps) && !b.arch; i++) {
++		if (rz_asm_is_arch(core->rasm, steps[i].arch)) {
++			b.arch = steps[i].arch;
++		}
++	}
++	if (!b.arch || (!strcmp(b.arch, "mips") && bits != 64)) {
++		// the emulation does it for mips32
++		return;
++	}
++	Parts start = { 0 };
++	const RzFlagItem *flag = NULL;
++	if (!strcmp(b.arch, "ppc") && bits == 64 && (flag = rz_flag_get(core->flags, "section..got"))) {
++		b.base = "r2";
++		start.regs[0].value = flag->offset + 0x8000;
++	} else if (!strcmp(b.arch, "riscv") && (flag = rz_flag_get(core->flags, "loc.__global_pointer"))) {
++		b.base = "gp";
++		start.regs[0].value = flag->offset;
++	}
++	if (b.base) {
++		rz_str_ncpy(start.regs[0].name, b.base, sizeof(start.regs[0].name));
++	}
++	RzListIter *it;
++	RzAnalysisFunction *fcn;
++	rz_list_foreach (rz_analysis_function_list(core->analysis), it, fcn) {
++		if (rz_interrupt_is_breaked(core->intr)) {
++			break;
++		}
++		follow_function(&b, &start, fcn);
++	}
++}
+diff --git a/librz/core/meson.build b/librz/core/meson.build
+index 1c466f87..953f7249 100644
+--- a/librz/core/meson.build
++++ b/librz/core/meson.build
+@@ -29,6 +29,7 @@ rz_core_sources = [
+   'cconfig.c',
+   'ccrypto.c',
+   'cdebug.c',
++  'built_addresses.c',
+   'cesil.c',
+   'cfile.c',
+   'cflag.c',
+diff --git a/librz/arch/filter.c b/librz/arch/filter.c
+index 9a0eb23c..6deaec12 100644
+--- a/librz/arch/filter.c
++++ b/librz/arch/filter.c
+@@ -366,6 +366,10 @@ static bool filter(RzParse *p, ut64 addr, RzFlag *f, RzAnalysisHint *hint, char
+ 							}
+ 						}
+ 					}
++					// the name stands for the whole address, so -0x800(gp) loses its sign with its number
++					if (flag && flag->offset != off && ptr > data + 1 && ptr[-1] == '-' && ptr[-2] == ' ') {
++						ptr[-1] = 0;
++					}
+ 					*ptr = 0;
+ 					char *flagname = NULL;
+ 					if (label) {
+diff --git a/librz/core/core_private.h b/librz/core/core_private.h
+index e109aa6e..46d2bedd 100644
+--- a/librz/core/core_private.h
++++ b/librz/core/core_private.h
+@@ -42,6 +42,7 @@ RZ_IPI void rz_core_analysis_esil_init_mem_p(RzCore *core);
+ RZ_IPI void rz_core_analysis_esil_step_over_until(RzCore *core, ut64 addr);
+ RZ_IPI void rz_core_analysis_esil_step_over_untilexpr(RzCore *core, const char *expr);
+ RZ_IPI void rz_core_analysis_esil_references_all_functions(RzCore *core);
++RZ_IPI void rz_core_analysis_built_addresses(RZ_NONNULL RzCore *core);
+ RZ_IPI void rz_core_analysis_esil_emulate(RzCore *core, ut64 addr, ut64 until_addr, int off);
+ RZ_IPI void rz_core_analysis_esil_emulate_bb(RzCore *core);
+ RZ_IPI void rz_core_analysis_esil_default(RzCore *core);
+diff --git a/librz/core/cmd/cmd_analysis.c b/librz/core/cmd/cmd_analysis.c
+index 892743d7..2b8a4867 100644
+--- a/librz/core/cmd/cmd_analysis.c
++++ b/librz/core/cmd/cmd_analysis.c
+@@ -5909,6 +5909,7 @@ RZ_IPI RzCmdStatus rz_analysis_all_esil_handler(RzCore *core, int argc, const ch
+ RZ_IPI RzCmdStatus rz_analysis_all_esil_functions_handler(RzCore *core, int argc, const char **argv) {
+ 	bool reg_flags_defined = rz_flag_space_count(core->flags, RZ_FLAGS_FS_REGISTERS) != 0;
+ 	rz_core_analysis_esil_references_all_functions(core);
++	rz_core_analysis_built_addresses(core);
+ 	if (!reg_flags_defined) {
+ 		// hack to not leak flags if not wanted
+ 		rz_flag_unset_all_in_space(core->flags, RZ_FLAGS_FS_REGISTERS);
+diff --git a/librz/core/canalysis.c b/librz/core/canalysis.c
+index c6bc0aab..d94a796e 100644
+--- a/librz/core/canalysis.c
++++ b/librz/core/canalysis.c
+@@ -4795,6 +4814,7 @@ RZ_API bool rz_core_analysis_everything(RzCore *core, bool experimental, char *d
+ 		if (plugin_supports_esil) {
+ 			rz_core_analysis_esil_references_all_functions(core);
+ 		}
++		rz_core_analysis_built_addresses(core);
+ 		rz_core_notify_done(core, "%s", notify);
+ 		rz_core_task_yield(&core->tasks);
+ 		rz_config_set_b(core->config, "io.pcache", pcache);

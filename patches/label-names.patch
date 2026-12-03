@@ -1,0 +1,93 @@
+diff --git a/librz/core/cbin.c b/librz/core/cbin.c
+index b07ce6ab..43194c10 100644
+--- a/librz/core/cbin.c
++++ b/librz/core/cbin.c
+@@ -1653,6 +1653,15 @@ static char arm_mapping_symbol_kind(const char *name) {
+ 	return 0;
+ }
+ 
++// a label at the start of a function, like the marks $x and $d or an absolute symbol with a small value.
++static bool is_late_symbol(RzBinSymbol *symbol, RzSetU *functions, ut64 addr) {
++	if (!symbol->type || strcmp(symbol->type, RZ_BIN_TYPE_NOTYPE_STR)) {
++		return false;
++	}
++	const char *name = symbol->name;
++	return (name[0] == '$' && name[1] && strchr("adtx", name[1])) || rz_set_u_contains(functions, addr);
++}
++
+ static void handle_arm_special_symbol(RzCore *core, RzBinObject *o, RzBinSymbol *symbol, int va) {
+ 	ut64 addr = rva(o, symbol->paddr, symbol->vaddr, va);
+ 	switch (arm_mapping_symbol_kind(symbol->name)) {
+@@ -1757,9 +1766,18 @@ RZ_API bool rz_core_bin_apply_symbols(RzCore *core, RzBinFile *binfile, bool va)
+ 	// where the heuristic would wrongly force ARM mode (see issue #4357).
+ 	bool arm_mapping_symbols = is_arm && has_arm_mapping_symbols(symbols);
+ 
++	// the first flag of an address names it, so labels follow the function that begins there.
++	RzSetU *functions = rz_set_u_new();
+ 	rz_pvector_foreach (symbols, it) {
+ 		symbol = *it;
+-		if (!symbol->name) {
++		if (symbol->type && !strcmp(symbol->type, RZ_BIN_TYPE_FUNC_STR)) {
++			rz_set_u_add(functions, rva(o, symbol->paddr, symbol->vaddr, va));
++		}
++	}
++	const size_t count = rz_pvector_len(symbols);
++	for (size_t i = 0; i < 2 * count; i++) {
++		symbol = rz_pvector_at(symbols, i % count);
++		if (!symbol->name || is_late_symbol(symbol, functions, rva(o, symbol->paddr, symbol->vaddr, va)) != (i >= count)) {
+ 			continue;
+ 		}
+ 		// a name of other bytes than those that are read there would be wrong.
+@@ -1848,6 +1866,8 @@ RZ_API bool rz_core_bin_apply_symbols(RzCore *core, RzBinFile *binfile, bool va)
+ 		rz_core_sym_name_fini(&sn);
+ 	}
+ 
++	rz_set_u_free(functions);
++
+ 	// handle thumb and arm for entry point since they are not present in symbols
+ 	if (is_arm) {
+ 		RzBinAddr *entry;
+diff --git a/librz/flag/flag.c b/librz/flag/flag.c
+--- a/librz/flag/flag.c
++++ b/librz/flag/flag.c
+@@ -14,6 +14,22 @@ RZ_LIB_VERSION(rz_flag);
+ #define IS_FI_IN_SPACE(fi, sp)  (!(sp) || (fi)->space == (sp))
+ #define STRDUP_OR_NULL(s)       (!RZ_STR_ISEMPTY(s) ? strdup(s) : NULL)
+ 
++// labels of the file stand behind the function that begins there, and the function names the address.
++static RzFlagItem *naming_flag(const RzList /*<RzFlagItem *>*/ *list) {
++	RzFlagItem *last = rz_list_last_val(list);
++	if (!last || !last->space || strcmp(last->space->name, "symbols") || strncmp(last->name, "loc.", 4)) {
++		return last;
++	}
++	RzListIter *iter;
++	RzFlagItem *item;
++	rz_list_foreach_prev (list, iter, item) {
++		if (!strncmp(item->name, "sym.", 4) && item->name[4] != '.') { // `sym..text` is a section
++			return item;
++		}
++	}
++	return last;
++}
++
+ static const char *str_callback(RzNum *user, ut64 off, int *ok) {
+ 	RzFlag *f = (RzFlag *)user;
+ 	if (ok) {
+@@ -21,7 +37,7 @@ static const char *str_callback(RzNum *user, ut64 off, int *ok) {
+ 	}
+ 	if (f) {
+ 		const RzList *list = rz_flag_get_list(f, off);
+-		RzFlagItem *item = rz_list_last_val(list);
++		RzFlagItem *item = naming_flag(list);
+ 		if (item) {
+ 			if (ok) {
+ 				*ok = true;
+@@ -504,7 +520,7 @@ RZ_API bool rz_flag_reset_obj_flags(RZ_NONNULL RZ_BORROW RzFlag *flags, RZ_NULLA
+ RZ_API RZ_BORROW RzFlagItem *rz_flag_get_i(RZ_BORROW RZ_NONNULL RzFlag *f, ut64 off) {
+ 	rz_return_val_if_fail(f, NULL);
+ 	const RzList *list = rz_flag_get_list(f, off);
+-	return list ? evalFlag(f, rz_list_last_val(list)) : NULL;
++	return list ? evalFlag(f, naming_flag(list)) : NULL;
+ }
+ 
+ /**

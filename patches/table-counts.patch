@@ -1,0 +1,48 @@
+diff --git a/librz/arch/fcn.c b/librz/arch/fcn.c
+index 259672ec..927c21eb 100644
+--- a/librz/arch/fcn.c
++++ b/librz/arch/fcn.c
+@@ -397,12 +397,10 @@ static ut64 try_get_cmpval_from_parents(RzAnalysis *analysis, RzAnalysisFunction
+ 		if (tmp_bb->cmpreg != cmp_reg) {
+ 			continue;
+ 		}
+-		if (tmp_bb->cond &&
+-			(tmp_bb->cond->type == RZ_TYPE_COND_HI ||
+-				tmp_bb->cond->type == RZ_TYPE_COND_GT)) {
+-			return tmp_bb->cmpval + 1;
+-		}
+-		return tmp_bb->cmpval;
++		// the last index of a table is compared with bhi or bls, the number of its entries with bhs or blo.
++		const RzTypeCond cond = tmp_bb->cond ? tmp_bb->cond->type : RZ_TYPE_COND_HI;
++		const bool counts = cond == RZ_TYPE_COND_HS || cond == RZ_TYPE_COND_GE || cond == RZ_TYPE_COND_LO || cond == RZ_TYPE_COND_LT;
++		return tmp_bb->cmpval + !counts;
+ 	}
+ 	return UT64_MAX;
+ }
+@@ -1796,24 +1794,14 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
+ 					params.default_case = UT64_MAX;
+ 					if (op.ptrsize == 1) { // TBB
+ 						ut64 pred_cmpval = try_get_cmpval_from_parents(analysis, fcn, bb, op.ireg);
+-						params.table_count = 0;
+-						if (pred_cmpval != UT64_MAX) {
+-							params.table_count += pred_cmpval;
+-						} else {
+-							params.table_count += analysis->cmpval;
+-						}
++						params.table_count = pred_cmpval != UT64_MAX ? pred_cmpval : analysis->cmpval + 1;
+ 						params.entry_size = 1;
+ 						ret = rz_analysis_walkthrough_jmptbl(analysis, fcn, bb, &params);
+ 						// skip inlined jumptable
+ 						idx += params.table_count;
+ 					} else if (op.ptrsize == 2) { // LDRH on thumb/arm
+ 						ut64 pred_cmpval = try_get_cmpval_from_parents(analysis, fcn, bb, op.ireg);
+-						params.table_count = 1;
+-						if (pred_cmpval != UT64_MAX) {
+-							params.table_count += pred_cmpval;
+-						} else {
+-							params.table_count += analysis->cmpval;
+-						}
++						params.table_count = pred_cmpval != UT64_MAX ? pred_cmpval : analysis->cmpval + 1;
+ 						params.entry_size = 2;
+ 						ret = rz_analysis_walkthrough_jmptbl(analysis, fcn, bb, &params);
+ 						// skip inlined jumptable
