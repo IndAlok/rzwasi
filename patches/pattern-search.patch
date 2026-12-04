@@ -1,0 +1,57 @@
+diff --git a/librz/core/cmd/cmd_search.c b/librz/core/cmd/cmd_search.c
+index 95f86ce..a36098e 100644
+--- a/librz/core/cmd/cmd_search.c
++++ b/librz/core/cmd/cmd_search.c
+@@ -1508,7 +1508,7 @@ reread:
+ 					eprintf("-- %" PFMT64x " %" PFMT64x "\n", map->itv.addr, rz_itv_end(map->itv));
+ 					rz_interrupt_break_push(core->intr, NULL, NULL);
+ 					rz_search_pattern_size(core->search, ps);
+-					rz_search_pattern(core->search, map->itv.addr, rz_itv_end(map->itv));
++					rz_search_pattern(core->search, core->intr, map->itv.addr, rz_itv_end(map->itv));
+ 					rz_interrupt_break_pop(core->intr);
+ 				}
+ 				break;
+@@ -2207,7 +2207,7 @@ RZ_IPI RzCmdStatus rz_cmd_search_pattern_handler(RzCore *core, int argc, const c
+ 		eprintf("-- %" PFMT64x " %" PFMT64x "\n", map->itv.addr, rz_itv_end(map->itv));
+ 		rz_interrupt_break_push(core->intr, NULL, NULL);
+ 		rz_search_pattern_size(core->search, ps);
+-		if (!rz_search_pattern(core->search, map->itv.addr, rz_itv_end(map->itv))) {
++		if (!rz_search_pattern(core->search, core->intr, map->itv.addr, rz_itv_end(map->itv))) {
+ 			RZ_LOG_ERROR("Pattern search failed.\n");
+ 			rz_interrupt_break_pop(core->intr);
+ 			CMD_SEARCH_END();
+diff --git a/librz/include/rz_search.h b/librz/include/rz_search.h
+index 28525a9..18b685b 100644
+--- a/librz/include/rz_search.h
++++ b/librz/include/rz_search.h
+@@ -120,7 +120,7 @@ RZ_API int rz_search_begin(RzSearch *s);
+ 
+ /* pattern search */
+ RZ_API void rz_search_pattern_size(RzSearch *s, int size);
+-RZ_API bool rz_search_pattern(RzSearch *s, ut64 from, ut64 to);
++RZ_API bool rz_search_pattern(RzSearch *s, RZ_NULLABLE RzInterrupt *intr, ut64 from, ut64 to);
+ 
+ #endif // RZ_API
+ 
+diff --git a/librz/search/bytepat.c b/librz/search/bytepat.c
+index c0eaa30..f05945c 100644
+--- a/librz/search/bytepat.c
++++ b/librz/search/bytepat.c
+@@ -58,7 +58,7 @@ static int is_fi_present(fnditem *n, unsigned char *blk, int patlen) {
+ 	return false;
+ }
+ 
+-RZ_API bool rz_search_pattern(RzSearch *s, ut64 from, ut64 to) {
++RZ_API bool rz_search_pattern(RzSearch *s, RZ_NULLABLE RzInterrupt *intr, ut64 from, ut64 to) {
+ 	ut8 block[BSIZE + MAX_PATLEN], sblk[BSIZE + MAX_PATLEN + 1];
+ 	ut64 addr, bact, bytes, intaddr, rb, bproc = 0;
+ 	int nr, i, moar = 0, pcnt, cnt = 0, k = 0;
+@@ -81,7 +81,7 @@ RZ_API bool rz_search_pattern(RzSearch *s, ut64 from, ut64 to) {
+ 	// bproc = from2
+ 	while (bact < bytes) {
+ 		addr = bact;
+-		if (rz_print_is_interrupted()) {
++		if (rz_interrupt_is_breaked(intr)) {
+ 			break;
+ 		}
+ 

@@ -1,0 +1,157 @@
+diff --git a/librz/bin/format/elf/elf.c b/librz/bin/format/elf/elf.c
+index bcf75062..d3ee4ba9 100644
+--- a/librz/bin/format/elf/elf.c
++++ b/librz/bin/format/elf/elf.c
+@@ -462,6 +462,7 @@ void Elf_(rz_bin_elf_free)(RZ_NULLABLE ELFOBJ *bin) {
+ 
+ 	ht_uu_free(bin->got_sym_id_off);
+ 	ht_uu_free(bin->riscv_high_halves);
++	ht_uu_free(bin->ppc64_opd);
+ 	rz_str_constpool_fini(&bin->reloc_numbers);
+ 
+ 	if (bin->elfctx) {
+diff --git a/librz/bin/format/elf/elf.h b/librz/bin/format/elf/elf.h
+index 11ab58a6..b4cb191a 100644
+--- a/librz/bin/format/elf/elf.h
++++ b/librz/bin/format/elf/elf.h
+@@ -252,6 +252,7 @@ struct Elf_(rz_bin_elf_obj_t) {
+ 
+ 	HtUU *got_sym_id_off; ///< symbol id to GOT offset map.
+ 	HtUU *riscv_high_halves; ///< place of the high half of a pc relative address to its target
++	HtUU *ppc64_opd; ///< function descriptors of the first abi of ppc64 that a relocation fills: their place to the code address
+ 	RzStrConstPool reloc_numbers; ///< the types of relocations without a name
+ 	size_t relocs_unapplied; ///< relocations that are listed but not written into the patched file
+ };
+@@ -401,6 +402,7 @@ bool Elf_(rz_bin_elf_has_segments)(RZ_NONNULL ELFOBJ *bin);
+ 
+ // elf_sections.c
+ RZ_BORROW RzBinElfSection *Elf_(rz_bin_elf_get_section)(RZ_NONNULL ELFOBJ *bin, Elf_(Half) index);
++ut64 Elf_(rz_bin_elf_ppc64_function)(RZ_NONNULL ELFOBJ *bin, ut64 vaddr);
+ ut64 Elf_(rz_bin_elf_parisc64_entry_word)(RZ_NONNULL ELFOBJ *bin, ut64 descriptor);
+ RZ_BORROW RzBinElfSection *Elf_(rz_bin_elf_get_section_with_name)(RZ_NONNULL ELFOBJ *bin, RZ_NONNULL const char *name);
+ RZ_OWN RzList /*<char *>*/ *Elf_(rz_bin_elf_section_flag_to_rzlist)(ut64 flag);
+diff --git a/librz/bin/format/elf/elf_sections.c b/librz/bin/format/elf/elf_sections.c
+index 84f55ed2..9522ed4b 100644
+--- a/librz/bin/format/elf/elf_sections.c
++++ b/librz/bin/format/elf/elf_sections.c
+@@ -5,6 +5,7 @@
+ // SPDX-License-Identifier: LGPL-3.0-only
+ 
+ #include "elf.h"
++#include "glibc_elf.h"
+ 
+ struct type_translation {
+ 	ut64 type;
+@@ -440,6 +441,55 @@ bool Elf_(rz_bin_elf_has_sections)(RZ_NONNULL ELFOBJ *bin) {
+ 	return bin->sections;
+ }
+ 
++static bool is_code(ELFOBJ *bin, ut64 vaddr) {
++	RzBinElfSection *section;
++	rz_bin_elf_foreach_sections(bin, section) {
++		if (section->is_valid && (section->flags & SHF_EXECINSTR) && vaddr >= section->rva && vaddr - section->rva < section->size) {
++			return true;
++		}
++	}
++	return false;
++}
++
++static HtUU *ppc64_opd_from_relocs(ELFOBJ *bin, const RzBinElfSection *opd) {
++	HtUU *result = ht_uu_new();
++	RzBinElfReloc *reloc;
++	rz_bin_elf_foreach_relocs(bin, reloc) {
++		if (reloc->vaddr < opd->rva || reloc->vaddr - opd->rva >= opd->size || (reloc->type != R_PPC64_ADDR64 && reloc->type != R_PPC64_RELATIVE)) {
++			continue;
++		}
++		RzBinElfSymbol *symbol = reloc->sym ? Elf_(rz_bin_elf_get_symbol)(bin, reloc->sym) : NULL;
++		if (!reloc->sym || (symbol && symbol->vaddr != UT64_MAX)) {
++			ht_uu_insert(result, reloc->vaddr, (symbol ? symbol->vaddr : 0) + reloc->addend);
++		}
++	}
++	return result;
++}
++
++/**
++ * \brief Address of the code of a function whose symbol is at \p vaddr.
++ *
++ * in the first abi of ppc64 symbols and the entry point are descriptors in .opd, and their first word is the code address.
++ * \return \p vaddr itself if it is no descriptor
++ */
++ut64 Elf_(rz_bin_elf_ppc64_function)(RZ_NONNULL ELFOBJ *bin, ut64 vaddr) {
++	const RzBinElfSection *opd = bin->ehdr.e_machine == EM_PPC64 ? Elf_(rz_bin_elf_get_section_with_name)(bin, ".opd") : NULL;
++	if (!opd || !opd->is_valid || opd->type != SHT_PROGBITS || vaddr < opd->rva || vaddr - opd->rva >= opd->size || (vaddr & 7)) {
++		return vaddr;
++	}
++	if (!bin->ppc64_opd) {
++		bin->ppc64_opd = ppc64_opd_from_relocs(bin, opd);
++	}
++	bool found = false;
++	ut64 code = ht_uu_find(bin->ppc64_opd, vaddr, &found);
++	ut64 offset = opd->offset + (vaddr - opd->rva);
++	Elf_(Addr) word;
++	if (!found && Elf_(rz_bin_elf_read_addr)(bin, &offset, &word)) {
++		code = word;
++	}
++	return is_code(bin, code) ? code : vaddr;
++}
++
+ /**
+  * \brief File offset of the code-address word in a PA64 procedure descriptor.
+  *
+diff --git a/librz/bin/p/bin_elf.inc b/librz/bin/p/bin_elf.inc
+index f1780633..c975cdf0 100644
+--- a/librz/bin/p/bin_elf.inc
++++ b/librz/bin/p/bin_elf.inc
+@@ -297,7 +297,7 @@ static void add_constructor(ELFOBJ *bin, ut64 addr, ut64 size, int type, RzPVect
+ 			continue;
+ 		}
+ 
+-		ut64 target = parisc_plabel_target(bin, vaddr);
++		ut64 target = Elf_(rz_bin_elf_ppc64_function)(bin, parisc_plabel_target(bin, vaddr));
+ 		if (target == UT64_MAX) {
+ 			pos += sizeof(Elf_(Addr));
+ 			continue;
+@@ -339,7 +339,9 @@ static void add_entry_offset(ELFOBJ *bin, RzPVector /*<RzBinAddr *>*/ *result) {
+ 		return;
+ 	}
+ 
+-	RzBinAddr *tmp = rz_bin_addr_new_from_paddr(bin, paddr);
++	ut64 code = Elf_(rz_bin_elf_ppc64_function)(bin, bin->ehdr.e_entry);
++	bool is_descriptor = code != bin->ehdr.e_entry;
++	RzBinAddr *tmp = is_descriptor ? rz_bin_addr_new_from_vaddr(bin, code) : rz_bin_addr_new_from_paddr(bin, paddr);
+ 	if (!tmp) {
+ 		return;
+ 	}
+@@ -352,7 +354,7 @@ static void add_entry_offset(ELFOBJ *bin, RzPVector /*<RzBinAddr *>*/ *result) {
+ 		Elf_(rz_bin_elf_fix_arm_thumb_addr)(&e_entry);
+ 	}
+ 
+-	if (tmp->vaddr != e_entry && Elf_(rz_bin_elf_is_executable)(bin)) {
++	if (!is_descriptor && tmp->vaddr != e_entry && Elf_(rz_bin_elf_is_executable)(bin)) {
+ 		RZ_LOG_ERROR("Cannot determine entrypoint, using 0x%08" PFMT64x ".\n", tmp->vaddr);
+ 	}
+ 
+@@ -844,6 +846,9 @@ static void patch_relocs_obj(ELFOBJ *bin, ut64 baddr, RzBuffer *patch_buf) {
+ 				}
+ 			}
+ 		}
++		if (bin->ehdr.e_machine == EM_PPC64 && (reloc->type == R_PPC64_REL24 || reloc->type == R_PPC64_REL14)) {
++			sym_addr = Elf_(rz_bin_elf_ppc64_function)(bin, sym_addr); // a branch goes to the code, everything else to the descriptor
++		}
+ 		Elf_(rz_bin_elf_patch_relocation)(bin, reloc, sym_addr, sym_size, baddr, sym_addr, got_addr);
+ 		reloc->target_vaddr = sym_addr;
+ 	}
+@@ -1156,6 +1161,13 @@ static RzPVector /*<RzBinSymbol *>*/ *symbols_obj(void *elf_obj) {
+ 				tmp->paddr = Elf_(rz_bin_elf_v2p)(bin, entry);
+ 			}
+ 		}
++		if (bin->ehdr.e_machine == EM_PPC64 && RZ_STR_EQ(tmp->type, RZ_BIN_TYPE_FUNC_STR)) {
++			ut64 code = Elf_(rz_bin_elf_ppc64_function)(bin, tmp->vaddr);
++			if (code != tmp->vaddr) {
++				tmp->vaddr = code;
++				tmp->paddr = Elf_(rz_bin_elf_v2p)(bin, code);
++			}
++		}
+ 		rz_pvector_push(ret, tmp);
+ 	}
+ 

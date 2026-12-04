@@ -1,0 +1,28 @@
+diff --git a/librz/bin/format/java/class_bin.c b/librz/bin/format/java/class_bin.c
+index 94adb675..cb998d95 100644
+--- a/librz/bin/format/java/class_bin.c
++++ b/librz/bin/format/java/class_bin.c
+@@ -1554,7 +1554,7 @@ RZ_API RZ_OWN RzList /*<RzBinSymbol *>*/ *rz_bin_java_class_const_pool_as_symbol
+ 			}
+ 			symbol->dname = demangle_java_and_free(symbol->dname);
+ 			symbol->bind = RZ_BIN_BIND_IMPORT_STR;
+-			symbol->type = !strcmp(method_name, "main") ? RZ_BIN_TYPE_FUNC_STR : import_type(cpool);
++			symbol->type = import_type(cpool);
+ 			symbol->ordinal = i;
+ 			symbol->is_imported = true;
+ 			free(desc);
+diff --git a/librz/core/canalysis.c b/librz/core/canalysis.c
+index 1ca6cd5f..51b2bad8 100644
+--- a/librz/core/canalysis.c
++++ b/librz/core/canalysis.c
+@@ -2447,6 +2447,10 @@ static bool isSkippable(RzBinSymbol *s) {
+ 		if (!strcmp(s->name, "__mh_execute_header")) {
+ 			return true;
+ 		}
++		// the imported methods of java are at their entries of the constant pool
++		if (s->is_imported && s->type && !strcmp(s->type, RZ_BIN_TYPE_METH_STR)) {
++			return true;
++		}
+ 		if (!strcmp(s->bind, "NONE")) {
+ 			if (s->is_imported && s->libname && strstr(s->libname, ".dll")) {
+ 				return true;

@@ -1,0 +1,26 @@
+diff --git a/librz/core/cconfig.c b/librz/core/cconfig.c
+index 0db040ce..f9c0c023 100644
+--- a/librz/core/cconfig.c
++++ b/librz/core/cconfig.c
+@@ -3015,7 +3015,7 @@ RZ_API int rz_core_config_init(RzCore *core) {
+ #else
+ 	SETBPREF("dbg.glibc.tcache", "false", "Set glib tcache parsing");
+ #endif
+-#if __x86_64__
++#if __x86_64__ || __EMSCRIPTEN__
+ 	SETI("dbg.glibc.ma_offset", 0x000000, "Main_arena offset from his symbol");
+ 	SETI("dbg.glibc.fc_offset", 0x00280, "First chunk offset from brk_start");
+ #else
+diff --git a/librz/core/heap_glibc.c b/librz/core/heap_glibc.c
+index b843c0d4..08fb0be8 100644
+--- a/librz/core/heap_glibc.c
++++ b/librz/core/heap_glibc.c
+@@ -2778,6 +2778,8 @@ RZ_IPI RzCmdStatus rz_cmd_heap_tcache_print_handler(RzCore *core, int argc, cons
+ 	if (!resolve_heap_tcache(core, m_arena, &config)) {
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
++#else
++	print_tcache(core, rz_heap_tcache_content_internal(core, m_arena, &config), NULL, 0, &config);
+ #endif
+ 
+ 	return RZ_CMD_STATUS_OK;

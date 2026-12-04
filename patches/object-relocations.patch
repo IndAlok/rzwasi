@@ -1,0 +1,1126 @@
+diff --git a/librz/arch/p/analysis/analysis_bpf_cs.c b/librz/arch/p/analysis/analysis_bpf_cs.c
+index 30ee3615..996efdc4 100644
+--- a/librz/arch/p/analysis/analysis_bpf_cs.c
++++ b/librz/arch/p/analysis/analysis_bpf_cs.c
+@@ -154,7 +154,7 @@ static int bpf_arch_info(RzAnalysis *a, RzAnalysisInfoType query) {
+ 	}
+ }
+ 
+-static void ebpf_op_type(RzAnalysisOp *op, ut64 addr, cs_insn *insn) {
++static void ebpf_op_type(RzAnalysisOp *op, ut64 addr, cs_insn *insn, bool big_endian) {
+ 	switch (insn->id) {
+ 	case BPF_INS_ADD: op->type = RZ_ANALYSIS_OP_TYPE_ADD; break;
+ 	case BPF_INS_SUB: op->type = RZ_ANALYSIS_OP_TYPE_SUB; break;
+@@ -386,6 +386,11 @@ static void ebpf_op_type(RzAnalysisOp *op, ut64 addr, cs_insn *insn) {
+ 
+ 	case BPF_INS_CALL:
+ 		op->type = RZ_ANALYSIS_OP_TYPE_CALL;
++		// with 1 as the source register the target is in the program, counted from the next instruction. else it is a helper of the kernel
++		if (insn->detail->bpf.op_count > 0 && (big_endian ? insn->bytes[1] & 0xf : insn->bytes[1] >> 4) == 1) {
++			op->jump = addr + 8 + (st64)(st32)insn->detail->bpf.operands[0].imm * 8;
++			op->fail = addr + 8;
++		}
+ 		break;
+ 	case BPF_INS_CALLX:
+ 		op->type = RZ_ANALYSIS_OP_TYPE_RCALL;
+@@ -444,7 +449,7 @@ static int bpf_analysis_op(RzAnalysis *a, RzAnalysisOp *op, ut64 addr, const ut8
+ 		op->opex = bpf_opex(ctx->handle, insn);
+ 	}
+ 	op->nopcode = 1;
+-	ebpf_op_type(op, addr, insn);
++	ebpf_op_type(op, addr, insn, a->big_endian);
+ 	cs_free(insn, n);
+ 	return op->size;
+ }
+diff --git a/librz/bin/format/elf/elf.c b/librz/bin/format/elf/elf.c
+index 498deb3e..bcf75062 100644
+--- a/librz/bin/format/elf/elf.c
++++ b/librz/bin/format/elf/elf.c
+@@ -383,6 +383,8 @@ static bool init(ELFOBJ *bin, RzBinObjectLoadOptions *options) {
+ 	}
+ 
+ 	bin->got_sym_id_off = ht_uu_new();
++	bin->riscv_high_halves = ht_uu_new();
++	rz_str_constpool_init(&bin->reloc_numbers);
+ 
+ 	rz_vector_free(sections);
+ 
+@@ -459,6 +461,8 @@ void Elf_(rz_bin_elf_free)(RZ_NULLABLE ELFOBJ *bin) {
+ 	rz_vector_free(bin->imports);
+ 
+ 	ht_uu_free(bin->got_sym_id_off);
++	ht_uu_free(bin->riscv_high_halves);
++	rz_str_constpool_fini(&bin->reloc_numbers);
+ 
+ 	if (bin->elfctx) {
+ 		ht_uu_free(bin->elfctx->parisc_import_stubs);
+diff --git a/librz/bin/format/elf/elf.h b/librz/bin/format/elf/elf.h
+index 016a83a4..11ab58a6 100644
+--- a/librz/bin/format/elf/elf.h
++++ b/librz/bin/format/elf/elf.h
+@@ -251,6 +251,9 @@ struct Elf_(rz_bin_elf_obj_t) {
+ 	RzVector /*<RzBinElfSymbol>*/ *imports; // RzVector<RzBinElfSymbol>
+ 
+ 	HtUU *got_sym_id_off; ///< symbol id to GOT offset map.
++	HtUU *riscv_high_halves; ///< place of the high half of a pc relative address to its target
++	RzStrConstPool reloc_numbers; ///< the types of relocations without a name
++	size_t relocs_unapplied; ///< relocations that are listed but not written into the patched file
+ };
+ 
+ // elf.c
+diff --git a/librz/bin/format/elf/elf_relocs_addend.c b/librz/bin/format/elf/elf_relocs_addend.c
+index 65d37553..83f92edf 100644
+--- a/librz/bin/format/elf/elf_relocs_addend.c
++++ b/librz/bin/format/elf/elf_relocs_addend.c
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: LGPL-3.0-only
+ 
+ #include "elf.h"
++#include "elf_relocs_table.h"
+ #include <rz_util/ht_uu.h>
+ 
+ static ut32 arm_rotr32(ut32 val, ut32 n) {
+@@ -597,6 +598,35 @@ beach:
+ 	ht_uu_free(low);
+ }
+ 
++static bool get_reloc_addend_other(ELFOBJ *bin, RzBinElfReloc *reloc, ut64 patch_addr) {
++	const RzBinElfRelocRow *row = rz_bin_elf_reloc_row(bin->ehdr.e_machine, reloc->type);
++	if (!row) {
++		return false;
++	}
++	int bits = row->bits ? row->bits : sizeof(Elf_(Addr)) * 8;
++	int size = row->how == RELOC_BPF_IMM64 ? 16 : row->how == RELOC_BPF_CALL ? 8 : bits / 8;
++	ut8 buf[16];
++	if (rz_buf_read_at(bin->b, patch_addr, buf, size) != size) {
++		return false;
++	}
++	bool be = bin->big_endian;
++	switch (row->how) {
++	case RELOC_ABS:
++	case RELOC_BASE:
++	case RELOC_PC:
++		reloc->addend = rz_bits_sign_ext64(rz_read_ble(buf, be, bits), bits);
++		return true;
++	case RELOC_BPF_IMM64:
++		reloc->addend = rz_read_ble32(buf + 4, be) | (ut64)rz_read_ble32(buf + 12, be) << 32;
++		return true;
++	case RELOC_BPF_CALL:
++		reloc->addend = (st32)rz_read_ble32(buf + 4, be);
++		return true;
++	default:
++		return false;
++	}
++}
++
+ static bool get_reloc_addend(ELFOBJ *bin, RzBinElfReloc *reloc) {
+ 	ut64 patch_addr = reloc->paddr != UT64_MAX ? reloc->paddr : Elf_(rz_bin_elf_v2p)(bin, reloc->vaddr);
+ 	bool big_endian = bin->big_endian;
+@@ -611,7 +641,7 @@ static bool get_reloc_addend(ELFOBJ *bin, RzBinElfReloc *reloc) {
+ 	case EM_MIPS:
+ 		return get_reloc_addend_mips(bin, bin->b, reloc, patch_addr);
+ 	default:
+-		return false;
++		return get_reloc_addend_other(bin, reloc, patch_addr);
+ 	}
+ }
+ 
+diff --git a/librz/bin/format/elf/elf_relocs_conversion.c b/librz/bin/format/elf/elf_relocs_conversion.c
+index 002a6500..b72f0a16 100644
+--- a/librz/bin/format/elf/elf_relocs_conversion.c
++++ b/librz/bin/format/elf/elf_relocs_conversion.c
+@@ -4,6 +4,7 @@
+ // SPDX-License-Identifier: LGPL-3.0-only
+ 
+ #include "elf.h"
++#include "elf_relocs_table.h"
+ 
+ RZ_OWN RzBinSymbol *Elf_(rz_bin_elf_convert_symbol)(RZ_NONNULL ELFOBJ *bin, RZ_NONNULL RzBinElfSymbol *elf_symbol) {
+ 	rz_return_val_if_fail(bin && elf_symbol, NULL);
+@@ -154,9 +155,18 @@ static RzBinReloc *reloc_convert_add_t(ELFOBJ *bin, RzBinElfReloc *rel, RzBinRel
+ 	return r;
+ }
+ 
++/**
++ * \brief a relocation without a name has its number as the name.
++ */
++static RzBinReloc *reloc_convert_number(ELFOBJ *bin, RzBinElfReloc *rel) {
++	char number[16];
++	rz_strf(number, "%u", (ut32)rel->type);
++	return reloc_convert_set(bin, rel, 0, rz_str_constpool_get(&bin->reloc_numbers, number));
++}
++
+ #define UNSUPP_RELOC(NAME, V) \
+ 	RZ_LOG_WARN(NAME ": Unsupported conversion of ELF reloc %u (0x%x)\n", (ut32)V, (ut32)V); \
+-	return reloc_convert_new(bin, rel)
++	return reloc_convert_number(bin, rel)
+ 
+ #define UNSUPP(NAME) UNSUPP_RELOC(NAME, rel->type)
+ 
+@@ -755,10 +765,10 @@ static RzBinReloc *reloc_convert_ppc(ELFOBJ *bin, RzBinElfReloc *rel, ut64 GOT)
+ 	case R_PPC_PLT32: ADD(32, -P, "R_PPC_PLT32", RZ_RELOC_BASE_PLT_SYMBOL);
+ 	case R_PPC_ADDR16: ADD(16, 0, "R_PPC_ADDR16", RZ_RELOC_BASE_SYMBOL);
+ 	case R_PPC_ADDR32: ADD(32, 0, "R_PPC_ADDR32", RZ_RELOC_BASE_SYMBOL);
+-	case R_PPC_ADDR24: UNHANDL("R_PPC_ADDR24");
+-	case R_PPC_ADDR16_LO: UNHANDL("R_PPC_ADDR16_LO");
+-	case R_PPC_ADDR16_HI: UNHANDL("R_PPC_ADDR16_HI");
+-	case R_PPC_ADDR16_HA: UNHANDL("R_PPC_ADDR16_HA");
++	case R_PPC_ADDR24: ADD(24, 0, "R_PPC_ADDR24", RZ_RELOC_BASE_SYMBOL);
++	case R_PPC_ADDR16_LO: ADD(16, 0, "R_PPC_ADDR16_LO", RZ_RELOC_BASE_SYMBOL);
++	case R_PPC_ADDR16_HI: ADD(16, 0, "R_PPC_ADDR16_HI", RZ_RELOC_BASE_SYMBOL);
++	case R_PPC_ADDR16_HA: ADD(16, 0, "R_PPC_ADDR16_HA", RZ_RELOC_BASE_SYMBOL);
+ 	case R_PPC_ADDR14: UNHANDL("R_PPC_ADDR14");
+ 	case R_PPC_ADDR14_BRTAKEN: UNHANDL("R_PPC_ADDR14_BRTAKEN");
+ 	case R_PPC_ADDR14_BRNTAKEN: UNHANDL("R_PPC_ADDR14_BRNTAKEN");
+@@ -768,8 +778,8 @@ static RzBinReloc *reloc_convert_ppc(ELFOBJ *bin, RzBinElfReloc *rel, ut64 GOT)
+ 	case R_PPC_GOT16_LO: UNHANDL("R_PPC_GOT16_LO");
+ 	case R_PPC_GOT16_HI: UNHANDL("R_PPC_GOT16_HI");
+ 	case R_PPC_GOT16_HA: UNHANDL("R_PPC_GOT16_HA");
+-	case R_PPC_PLTREL24: UNHANDL("R_PPC_PLTREL24");
+-	case R_PPC_LOCAL24PC: UNHANDL("R_PPC_LOCAL24PC");
++	case R_PPC_PLTREL24: ADD(24, -P, "R_PPC_PLTREL24", RZ_RELOC_BASE_PLT_SYMBOL);
++	case R_PPC_LOCAL24PC: ADD(24, -P, "R_PPC_LOCAL24PC", RZ_RELOC_BASE_SYMBOL);
+ 	case R_PPC_UADDR32: UNHANDL("R_PPC_UADDR32");
+ 	case R_PPC_UADDR16: UNHANDL("R_PPC_UADDR16");
+ 	case R_PPC_PLTREL32: UNHANDL("R_PPC_PLTREL32");
+@@ -835,9 +845,9 @@ static RzBinReloc *reloc_convert_ppc(ELFOBJ *bin, RzBinElfReloc *rel, ut64 GOT)
+ 	case R_PPC_DIAB_RELSDA_HA: UNHANDL("R_PPC_DIAB_RELSDA_HA");
+ 	case R_PPC_IRELATIVE: UNHANDL("R_PPC_IRELATIVE");
+ 	case R_PPC_REL16: UNHANDL("R_PPC_REL16");
+-	case R_PPC_REL16_LO: UNHANDL("R_PPC_REL16_LO");
++	case R_PPC_REL16_LO: ADD(16, -P, "R_PPC_REL16_LO", RZ_RELOC_BASE_SYMBOL);
+ 	case R_PPC_REL16_HI: UNHANDL("R_PPC_REL16_HI");
+-	case R_PPC_REL16_HA: UNHANDL("R_PPC_REL16_HA");
++	case R_PPC_REL16_HA: ADD(16, -P, "R_PPC_REL16_HA", RZ_RELOC_BASE_SYMBOL);
+ 	case R_PPC_TOC16: UNHANDL("R_PPC_TOC16");
+ 	// FIXME: Quite a few relocations missing here.
+ 	default: UNSUPP("PPC");
+@@ -1677,9 +1687,17 @@ static RzBinReloc *reloc_convert_c6000(ELFOBJ *bin, RzBinElfReloc *rel, ut64 GOT
+ #undef VADDR
+ #undef IFCN
+ 
+-#define ARCH_MISSING(NAME) \
+-	RZ_LOG_WARN("Relocation conversion for " NAME " is not implemented.\n"); \
+-	return NULL
++static RzBinReloc *reloc_convert_other(ELFOBJ *bin, RzBinElfReloc *rel) {
++	const RzBinElfRelocRow *row = rz_bin_elf_reloc_row(bin->ehdr.e_machine, rel->type);
++	if (!row) {
++		return reloc_convert_number(bin, rel);
++	}
++	RzRelocBase base = row->how == RELOC_BASE ? RZ_RELOC_BASE_BASE : RZ_RELOC_BASE_SYMBOL;
++	bool pointer = !row->bits && row->how != RELOC_LISTED && row->how != RELOC_NOTHING;
++	return reloc_convert_add(bin, rel, pointer ? sizeof(Elf_(Addr)) * 8 : row->bits, 0, row->name, base);
++}
++
++#define ARCH_MISSING(NAME) return reloc_convert_other(bin, rel)
+ 
+ RZ_OWN RzBinReloc *Elf_(rz_bin_elf_convert_relocation)(RZ_NONNULL ELFOBJ *bin, RZ_NONNULL RzBinElfReloc *rel, ut64 GOT) {
+ 	rz_return_val_if_fail(bin && rel, NULL);
+@@ -1928,8 +1946,7 @@ RZ_OWN RzBinReloc *Elf_(rz_bin_elf_convert_relocation)(RZ_NONNULL ELFOBJ *bin, R
+ 	case EM_ADAPTEVA_EPIPHANY: ARCH_MISSING("EM_ADAPTEVA_EPIPHANY");
+ 	case EM_V810: ARCH_MISSING("EM_V810");
+ 	default:
+-		RZ_LOG_INFO("Relocation conversion for machine %d is not implemented.\n", (int)e_machine);
+-		return NULL;
++		return reloc_convert_other(bin, rel);
+ 	}
+ }
+ 
+diff --git a/librz/bin/format/elf/elf_relocs_patching.c b/librz/bin/format/elf/elf_relocs_patching.c
+index da8a9a3e..9c1c041f 100644
+--- a/librz/bin/format/elf/elf_relocs_patching.c
++++ b/librz/bin/format/elf/elf_relocs_patching.c
+@@ -4,6 +4,7 @@
+ // SPDX-License-Identifier: LGPL-3.0-only
+ 
+ #include "elf.h"
++#include "elf_relocs_table.h"
+ #include "elf/glibc_elf.h"
+ #include "rz_types.h"
+ #include "rz_types_base.h"
+@@ -804,10 +805,11 @@ static void patch_reloc_mips(RZ_INOUT RzBuffer *buf_patched, const ut64 patch_ad
+ 		mask = 0xffff;
+ 		val = fs->S + fs->A - fs->P;
+ 		break;
++	case R_MIPS_64:
+ 	case R_MIPS_REL32 | (R_MIPS_64 << 8): {
+ 		// Composed with R_MIPS_64, R_MIPS_REL32 relocates a doubleword.
+ 		ut8 buf[8];
+-		rz_write_ble64(buf, (rel->sym ? fs->S : fs->B) + fs->A, big_endian);
++		rz_write_ble64(buf, (rel->sym || rel->type == R_MIPS_64 ? fs->S : fs->B) + fs->A, big_endian);
+ 		rz_buf_write_at(buf_patched, patch_addr, buf, sizeof(buf));
+ 		return;
+ 	}
+@@ -859,7 +861,6 @@ static void patch_reloc_mips(RZ_INOUT RzBuffer *buf_patched, const ut64 patch_ad
+ 	case R_MIPS_GPREL32: UNHANDL("R_MIPS_GPREL32");
+ 	case R_MIPS_SHIFT5: UNHANDL("R_MIPS_SHIFT5");
+ 	case R_MIPS_SHIFT6: UNHANDL("R_MIPS_SHIFT6");
+-	case R_MIPS_64: UNHANDL("R_MIPS_64");
+ 	case R_MIPS_GOT_DISP: UNHANDL("R_MIPS_GOT_DISP");
+ 	case R_MIPS_GOT_PAGE: UNHANDL("R_MIPS_GOT_PAGE");
+ 	case R_MIPS_GOT_OFST: UNHANDL("R_MIPS_GOT_OFST");
+@@ -2199,7 +2200,7 @@ static void patch_reloc_arm(RZ_INOUT RzBuffer *buf_patched, const ut64 patch_add
+  * \param rel The relocation elf structure.
+  * \param fs Formular values to calculate the new relocation value.
+  */
+-static void patch_reloc_arm64(RZ_INOUT RzBuffer *buf_patched, const ut64 patch_addr, const RzBinElfReloc *rel, const RelocFormularSymbols *fs) {
++static void patch_reloc_arm64(RZ_INOUT RzBuffer *buf_patched, const ut64 patch_addr, const RzBinElfReloc *rel, bool data_big_endian, const RelocFormularSymbols *fs) {
+ 	rz_return_if_fail(buf_patched && rel && fs);
+ 
+ // Take the PAGE component of an address or offset.
+@@ -2213,7 +2214,7 @@ static void patch_reloc_arm64(RZ_INOUT RzBuffer *buf_patched, const ut64 patch_a
+ 	ut32 keep = 0;
+ 	ut8 buf[8] = { 0 };
+ 	ut64 val = 0;
+-	bool big_endian = false;
++	bool big_endian = false; // of the instructions, in every file
+ 
+ #define MOVW_IMM_MASK (0xFFFFU << 5) // bits [20:5]
+ #define MOVW_HW_MASK  (0x3U << 21) // bits [22:21]
+@@ -2238,7 +2239,7 @@ static void patch_reloc_arm64(RZ_INOUT RzBuffer *buf_patched, const ut64 patch_a
+ 	case R_AARCH64_P32_ABS16:
+ 		// S + A
+ 		val = fs->S + fs->A;
+-		rz_write_le16(buf, val);
++		rz_write_ble16(buf, val, data_big_endian);
+ 		rz_buf_write_at(buf_patched, patch_addr, buf, 2);
+ 		break;
+ 
+@@ -2246,14 +2247,14 @@ static void patch_reloc_arm64(RZ_INOUT RzBuffer *buf_patched, const ut64 patch_a
+ 	case R_AARCH64_P32_ABS32:
+ 		// S + A
+ 		val = fs->S + fs->A;
+-		rz_write_le32(buf, val);
++		rz_write_ble32(buf, val, data_big_endian);
+ 		rz_buf_write_at(buf_patched, patch_addr, buf, 4);
+ 		break;
+ 
+ 	case R_AARCH64_ABS64:
+ 		// S + A
+ 		val = fs->S + fs->A;
+-		rz_write_le64(buf, val);
++		rz_write_ble64(buf, val, data_big_endian);
+ 		rz_buf_write_at(buf_patched, patch_addr, buf, 8);
+ 		break;
+ 
+@@ -2261,7 +2262,7 @@ static void patch_reloc_arm64(RZ_INOUT RzBuffer *buf_patched, const ut64 patch_a
+ 	case R_AARCH64_P32_PREL16:
+ 		// S + A - P
+ 		val = fs->S + fs->A - fs->P;
+-		rz_write_le16(buf, val);
++		rz_write_ble16(buf, val, data_big_endian);
+ 		rz_buf_write_at(buf_patched, patch_addr, buf, 2);
+ 		break;
+ 
+@@ -2269,14 +2270,14 @@ static void patch_reloc_arm64(RZ_INOUT RzBuffer *buf_patched, const ut64 patch_a
+ 	case R_AARCH64_P32_PREL32:
+ 		// S + A - P
+ 		val = fs->S + fs->A - fs->P;
+-		rz_write_le32(buf, val);
++		rz_write_ble32(buf, val, data_big_endian);
+ 		rz_buf_write_at(buf_patched, patch_addr, buf, 4);
+ 		break;
+ 
+ 	case R_AARCH64_PREL64:
+ 		// S + A - P
+ 		val = fs->S + fs->A - fs->P;
+-		rz_write_le64(buf, val);
++		rz_write_ble64(buf, val, data_big_endian);
+ 		rz_buf_write_at(buf_patched, patch_addr, buf, 8);
+ 		break;
+ 
+@@ -2284,7 +2285,7 @@ static void patch_reloc_arm64(RZ_INOUT RzBuffer *buf_patched, const ut64 patch_a
+ 	case R_AARCH64_P32_PLT32:
+ 		// S + A - P
+ 		val = fs->S + fs->A - fs->P;
+-		rz_write_le32(buf, val);
++		rz_write_ble32(buf, val, data_big_endian);
+ 		rz_buf_write_at(buf_patched, patch_addr, buf, 4);
+ 		break;
+ 
+@@ -2415,21 +2416,21 @@ static void patch_reloc_arm64(RZ_INOUT RzBuffer *buf_patched, const ut64 patch_a
+ 		// Set LD/ST immediate to bits [11:0] of (S + A)
+ 		// LD/ST: imm12 at bits [21:10]
+ 		val = PG_OFFSET(fs->S + fs->A);
+-		patch_val_over_mask_32(buf_patched, big_endian, patch_addr, LDST_IMM12_MASK, (val & 0xFFF) << 10);
++		patch_val_over_mask_32(buf_patched, big_endian, patch_addr, LDST_IMM12_MASK, val & 0xFFF);
+ 		break;
+ 
+ 	case R_AARCH64_LDST16_ABS_LO12_NC:
+ 	case R_AARCH64_P32_LDST16_ABS_LO12_NC:
+ 		// Set LD/ST immediate to bits [11:1] of (S + A)
+ 		val = PG_OFFSET(fs->S + fs->A) >> 1;
+-		patch_val_over_mask_32(buf_patched, big_endian, patch_addr, LDST_IMM12_MASK, (val & 0xFFF) << 10);
++		patch_val_over_mask_32(buf_patched, big_endian, patch_addr, LDST_IMM12_MASK, val & 0xFFF);
+ 		break;
+ 
+ 	case R_AARCH64_LDST32_ABS_LO12_NC:
+ 	case R_AARCH64_P32_LDST32_ABS_LO12_NC:
+ 		// Set LD/ST immediate to bits [11:2] of (S + A)
+ 		val = PG_OFFSET(fs->S + fs->A) >> 2;
+-		patch_val_over_mask_32(buf_patched, big_endian, patch_addr, LDST_IMM12_MASK, (val & 0xFFF) << 10);
++		patch_val_over_mask_32(buf_patched, big_endian, patch_addr, LDST_IMM12_MASK, val & 0xFFF);
+ 		break;
+ 
+ 	case R_AARCH64_LDST64_ABS_LO12_NC:
+@@ -2442,14 +2443,14 @@ static void patch_reloc_arm64(RZ_INOUT RzBuffer *buf_patched, const ut64 patch_a
+ 		} else {
+ 			val = PG_OFFSET(fs->S + fs->A) >> 3;
+ 		}
+-		patch_val_over_mask_32(buf_patched, big_endian, patch_addr, LDST_IMM12_MASK, (val & 0xFFF) << 10);
++		patch_val_over_mask_32(buf_patched, big_endian, patch_addr, LDST_IMM12_MASK, val & 0xFFF);
+ 		break;
+ 
+ 	case R_AARCH64_LDST128_ABS_LO12_NC:
+ 	case R_AARCH64_P32_LDST128_ABS_LO12_NC:
+ 		// Set LD/ST immediate to bits [11:4] of (S + A)
+ 		val = PG_OFFSET(fs->S + fs->A) >> 4;
+-		patch_val_over_mask_32(buf_patched, big_endian, patch_addr, LDST_IMM12_MASK, (val & 0xFFF) << 10);
++		patch_val_over_mask_32(buf_patched, big_endian, patch_addr, LDST_IMM12_MASK, val & 0xFFF);
+ 		break;
+ 
+ 	case R_AARCH64_TSTBR14:
+@@ -2625,14 +2626,14 @@ static void patch_reloc_arm64(RZ_INOUT RzBuffer *buf_patched, const ut64 patch_a
+ 	case R_AARCH64_GOTREL64:
+ 		// Set data to 64-bit offset (S + A - GOT)
+ 		val = fs->S + fs->A - fs->GOT;
+-		rz_write_le64(buf, val);
++		rz_write_ble64(buf, val, data_big_endian);
+ 		rz_buf_write_at(buf_patched, patch_addr, buf, 8);
+ 		break;
+ 
+ 	case R_AARCH64_GOTREL32:
+ 		// Set data to 32-bit offset (S + A - GOT)
+ 		val = fs->S + fs->A - fs->GOT;
+-		rz_write_le32(buf, val);
++		rz_write_ble32(buf, val, data_big_endian);
+ 		rz_buf_write_at(buf_patched, patch_addr, buf, 4);
+ 		break;
+ 
+@@ -2681,31 +2682,31 @@ static void patch_reloc_arm64(RZ_INOUT RzBuffer *buf_patched, const ut64 patch_a
+ 	case R_AARCH64_P32_JUMP_SLOT:
+ 		// S + A - set GOT/PLT entry
+ 		val = fs->S + fs->A;
+-		rz_write_le64(buf, val);
++		rz_write_ble64(buf, val, data_big_endian);
+ 		rz_buf_write_at(buf_patched, patch_addr, buf, 8);
+ 		break;
+ 
+ 	case R_AARCH64_RELATIVE:
+ 		val = fs->B + fs->A;
+-		rz_write_le64(buf, val);
++		rz_write_ble64(buf, val, data_big_endian);
+ 		rz_buf_write_at(buf_patched, patch_addr, buf, 8);
+ 		break;
+ 
+ 	case R_AARCH64_P32_RELATIVE:
+ 		val = fs->B + fs->A;
+-		rz_write_le32(buf, (ut32)val);
++		rz_write_ble32(buf, (ut32)val, data_big_endian);
+ 		rz_buf_write_at(buf_patched, patch_addr, buf, 4);
+ 		break;
+ 
+ 	case R_AARCH64_TLS_TPREL:
+ 		// TPREL(S+A) - thread pointer relative offset
+ 		val = fs->TLS;
+-		rz_write_le64(buf, val);
++		rz_write_ble64(buf, val, data_big_endian);
+ 		rz_buf_write_at(buf_patched, patch_addr, buf, 8);
+ 		break;
+ 
+ 	case R_AARCH64_P32_TLS_TPREL:
+-		rz_write_le32(buf, val);
++		rz_write_ble32(buf, val, data_big_endian);
+ 		rz_buf_write_at(buf_patched, patch_addr, buf, 4);
+ 		break;
+ 
+@@ -2722,13 +2723,13 @@ static void patch_reloc_arm64(RZ_INOUT RzBuffer *buf_patched, const ut64 patch_a
+ 	case R_AARCH64_IRELATIVE:
+ 		// Indirect(Delta(S) + A) - resolver function address
+ 		val = fs->B + fs->A;
+-		rz_write_le64(buf, val);
++		rz_write_ble64(buf, val, data_big_endian);
+ 		rz_buf_write_at(buf_patched, patch_addr, buf, 8);
+ 		break;
+ 
+ 	case R_AARCH64_P32_IRELATIVE:
+ 		val = fs->B + fs->A;
+-		rz_write_le32(buf, val);
++		rz_write_ble32(buf, val, data_big_endian);
+ 		rz_buf_write_at(buf_patched, patch_addr, buf, 4);
+ 		break;
+ 	default:
+@@ -2754,8 +2755,9 @@ static void patch_reloc_arm64(RZ_INOUT RzBuffer *buf_patched, const ut64 patch_a
+  * \param rel_type The relocation type.
+  * \param big_endian The endianness - true if BE, false if LE
+  * \param fs Formular values to calculate the new relocation value.
++ * \param bits 32 or 64, the size of a pointer. the types handled here have the same number in both.
+  */
+-static void patch_reloc_ppc64(RZ_INOUT RzBuffer *buf_patched, const ut64 patch_addr, const int rel_type, bool big_endian, const RelocFormularSymbols *fs) {
++static void patch_reloc_ppc(RZ_INOUT RzBuffer *buf_patched, const ut64 patch_addr, const int rel_type, bool big_endian, const RelocFormularSymbols *fs, int bits) {
+ 	rz_return_if_fail(buf_patched && fs);
+ 	ut8 buf[8] = { 0 };
+ 	ut64 val = 0;
+@@ -2763,6 +2765,18 @@ static void patch_reloc_ppc64(RZ_INOUT RzBuffer *buf_patched, const ut64 patch_a
+ 	switch (rel_type) {
+ 	case R_PPC64_NONE:
+ 		return;
++	case R_PPC64_ADDR32:
++		word = 4;
++		val = fs->S + fs->A;
++		break;
++	case R_PPC64_ADDR16:
++		word = 2;
++		val = fs->S + fs->A;
++		break;
++	case R_PPC64_GLOB_DAT:
++		word = bits / 8;
++		val = fs->S + fs->A;
++		break;
+ 	case R_PPC64_ADDR24:
+ 		low = 24;
+ 		val = (fs->S + fs->A) >> 2;
+@@ -2785,7 +2799,7 @@ static void patch_reloc_ppc64(RZ_INOUT RzBuffer *buf_patched, const ut64 patch_a
+ 		break;
+ 	case R_PPC64_RELATIVE:
+ 		// R_PPC64_RELATIVE          22       doubleword64  B + A
+-		word = 8;
++		word = bits / 8;
+ 		val = (fs->B + fs->A);
+ 		break;
+ 	case R_PPC64_ADDR64:
+@@ -2809,6 +2823,14 @@ static void patch_reloc_ppc64(RZ_INOUT RzBuffer *buf_patched, const ut64 patch_a
+ 		word = 4;
+ 		val = fs->S + fs->A - fs->P;
+ 		break;
++	case R_PPC_PLTREL24: // only of 32 bits. the addend is for the got pointer, not for the target
++		low = 24;
++		val = (st64)(fs->S - fs->P) >> 2;
++		break;
++	case R_PPC_LOCAL24PC: // only of 32 bits
++		low = 24;
++		val = (st64)(fs->S + fs->A - fs->P) >> 2;
++		break;
+ 	default:
+ 		UNHANDL_DEF("PowerPC 64", rel_type);
+ 		return;
+@@ -2817,9 +2839,9 @@ static void patch_reloc_ppc64(RZ_INOUT RzBuffer *buf_patched, const ut64 patch_a
+ 		switch (low) {
+ 		case 14:
+ 			val &= (1 << 14) - 1;
+-			rz_buf_read_at(buf_patched, patch_addr, buf, 2);
++			rz_buf_read_at(buf_patched, patch_addr, buf, 4);
+ 			rz_write_ble32(buf, (rz_read_ble32(buf, big_endian) & ~(RZ_BIT_MASK32(16, 2))) | val << 2, big_endian);
+-			rz_buf_write_at(buf_patched, patch_addr, buf, 2);
++			rz_buf_write_at(buf_patched, patch_addr, buf, 4);
+ 			break;
+ 		case 24:
+ 			val &= (1 << 24) - 1;
+@@ -3366,6 +3388,9 @@ static void patch_reloc_avr(RZ_INOUT RzBuffer *buf_patched, const ut64 patch_add
+ 		nbytes = 4;
+ 		rz_buf_read_at(buf_patched, patch_addr, buf, nbytes);
+ 		val = val / 2;
++		rz_write_ble16(buf, (rz_read_ble16(buf, big_endian) & ~0x1f1) | rz_bits_spread(0x1f1, val >> 16), big_endian);
++		rz_write_ble16(buf + 2, val, big_endian);
++		rz_buf_write_at(buf_patched, patch_addr, buf, nbytes);
+ 		break;
+ 	case R_AVR_6:
+ 		rz_buf_read_at(buf_patched, patch_addr, buf, nbytes);
+@@ -3849,8 +3874,105 @@ static void patch_reloc_riscv(RZ_INOUT RzBuffer *buf_patched, const ut64 patch_a
+ #undef UNHANDL
+ #undef UNHANDL_DEF
+ 
++/**
++ * \brief writes a relocation of a machine that has only rows in the table.
++ *
++ * \return false if the kind of relocation is not known. the bytes stay as they are in the file then.
++ */
++static bool patch_reloc_other(ELFOBJ *bin, ut64 patch_addr, const RzBinElfReloc *rel, const RelocFormularSymbols *fs) {
++	const RzBinElfRelocRow *row = rz_bin_elf_reloc_row(bin->ehdr.e_machine, rel->type);
++	if (!row || row->how == RELOC_LISTED) {
++		return false;
++	}
++	if (row->how == RELOC_NOTHING) {
++		return true;
++	}
++	int bits = row->bits ? row->bits : sizeof(Elf_(Addr)) * 8;
++	int size = row->how == RELOC_BPF_IMM64 ? 16 : row->how == RELOC_BPF_CALL ? 8 : bits / 8;
++	ut8 buf[16] = { 0 };
++	if (rz_buf_read_at(bin->buf_patched, patch_addr, buf, size) != size) {
++		return false;
++	}
++	bool be = bin->big_endian;
++	ut64 to = fs->S + fs->A;
++	st64 far = to - fs->P;
++	ut32 insn = rz_read_le32(buf);
++	switch (row->how) {
++	case RELOC_ABS:
++		rz_write_ble(buf, to, be, bits);
++		break;
++	case RELOC_BASE:
++		rz_write_ble(buf, fs->B + fs->A, be, bits);
++		break;
++	case RELOC_PC:
++		rz_write_ble(buf, far, be, bits);
++		break;
++	case RELOC_PC_HALF:
++		rz_write_ble(buf, far >> 1, be, bits);
++		break;
++	case RELOC_ADD:
++		rz_write_ble(buf, rz_read_ble(buf, be, bits) + to, be, bits);
++		break;
++	case RELOC_SUB:
++		rz_write_ble(buf, rz_read_ble(buf, be, bits) - to, be, bits);
++		break;
++	case RELOC_LARCH_B16:
++		rz_write_le32(buf, (insn & ~(0xffffU << 10)) | ((far >> 2 & 0xffff) << 10));
++		break;
++	case RELOC_LARCH_B21:
++		rz_write_le32(buf, (insn & ~(0xffffU << 10 | 0x1f)) | ((far >> 2 & 0xffff) << 10) | (far >> 18 & 0x1f));
++		break;
++	case RELOC_LARCH_B26:
++		rz_write_le32(buf, (insn & ~0x3ffffffU) | ((far >> 2 & 0xffff) << 10) | (far >> 18 & 0x3ff));
++		break;
++	case RELOC_LARCH_PC20:
++		rz_write_le32(buf, (insn & ~(0xfffffU << 5)) | ((far >> 2 & 0xfffff) << 5));
++		break;
++	case RELOC_LARCH_PAGE:
++		// the low half is added as a signed immediate
++		rz_write_le32(buf, (insn & ~(0xfffffU << 5)) | (((((to + 0x800) >> 12) - (fs->P >> 12)) & 0xfffff) << 5));
++		break;
++	case RELOC_LARCH_PAGEOFF:
++		rz_write_le32(buf, (insn & ~(0xfffU << 10)) | ((to & 0xfff) << 10));
++		break;
++	case RELOC_LARCH_CALL36:
++		rz_write_le32(buf, (insn & ~(0xfffffU << 5)) | (((far + 0x20000) >> 18 & 0xfffff) << 5));
++		rz_write_le32(buf + 4, (rz_read_le32(buf + 4) & ~(0xffffU << 10)) | ((far >> 2 & 0xffff) << 10));
++		break;
++	case RELOC_BPF_IMM64:
++		rz_write_ble32(buf + 4, to, be);
++		rz_write_ble32(buf + 12, to >> 32, be);
++		break;
++	case RELOC_BPF_CALL:
++		// the immediate counts instructions of 8 bytes from the next one, and so does the addend
++		rz_write_ble32(buf + 4, (st64)(fs->S + (fs->A + 1) * 8 - fs->P) / 8 - 1, be);
++		break;
++	case RELOC_XTENSA_SLOT0:
++		if (be) {
++			return false;
++		}
++		insn &= 0xffffff;
++		if ((insn & 0xf) == 5) { // call0, call4, call8, call12
++			insn = (insn & 0x3f) | (((to - (fs->P & ~3ULL) - 4) >> 2) & 0x3ffff) << 6;
++		} else if ((insn & 0x3f) == 6) { // j
++			insn = (insn & 0x3f) | ((far - 4) & 0x3ffff) << 6;
++		} else if ((insn & 0xf) == 1) { // l32r
++			insn = (insn & 0xff) | (((to - ((fs->P + 3) & ~3ULL)) >> 2) & 0xffff) << 8;
++		} else {
++			return false;
++		}
++		rz_write_le24(buf, insn);
++		break;
++	default:
++		rz_warn_if_reached();
++		return false;
++	}
++	rz_buf_write_at(bin->buf_patched, patch_addr, buf, size);
++	return true;
++}
++
+ #define ARCH_MISSING(NAME) \
+-	RZ_LOG_WARN("Relocation patching for " NAME " is not implemented.\n"); \
++	bin->relocs_unapplied += !patch_reloc_other(bin, patch_addr, rel, &formular_sym); \
+ 	return
+ 
+ /**
+@@ -3903,6 +4025,40 @@ static bool patch_x86_tls_reloc(ELFOBJ *bin, const RzBinElfReloc *rel, ut64 patc
+ 	return true;
+ }
+ 
++/**
++ * \brief whether \p type is about the entry of a symbol in the global offset table, which only the linker makes.
++ */
++static bool needs_got_entry(ut16 machine, int type) {
++	switch (machine) {
++	case EM_ARM:
++		return type == R_ARM_GOT_PREL || type == R_ARM_GOT_BREL || type == R_ARM_GOT_ABS || type == R_ARM_GOT_BREL12;
++	case EM_AARCH64:
++		return (type >= R_AARCH64_MOVW_GOTOFF_G0 && type <= R_AARCH64_MOVW_GOTOFF_G3) || (type >= R_AARCH64_GOT_LD_PREL19 && type <= R_AARCH64_LD64_GOTPAGE_LO15);
++	case EM_RISCV:
++		return type == R_RISCV_GOT_HI20;
++	default:
++		return false;
++	}
++}
++
++/**
++ * \brief the low half of a pc relative address of riscv: its symbol is the place of the high half, which has the target.
++ */
++static bool riscv_low_half(ELFOBJ *bin, const RzBinElfReloc *rel, RelocFormularSymbols *fs) {
++	if (rel->type == R_RISCV_PCREL_HI20) {
++		ht_uu_update(bin->riscv_high_halves, fs->P, fs->S + fs->A);
++	}
++	if (rel->type != R_RISCV_PCREL_LO12_I && rel->type != R_RISCV_PCREL_LO12_S) {
++		return true;
++	}
++	bool found = false;
++	ut64 target = ht_uu_find(bin->riscv_high_halves, fs->S, &found);
++	fs->P = fs->S;
++	fs->S = target;
++	fs->A = 0;
++	return found;
++}
++
+ void Elf_(rz_bin_elf_patch_relocation)(RZ_NONNULL ELFOBJ *bin, RZ_NONNULL RzBinElfReloc *rel, ut64 S, ut64 Z, ut64 B, ut64 L, ut64 GOT) {
+ 	rz_return_if_fail(bin && rel);
+ 	ut16 e_machine = bin->ehdr.e_machine;
+@@ -3926,6 +4082,10 @@ void Elf_(rz_bin_elf_patch_relocation)(RZ_NONNULL ELFOBJ *bin, RZ_NONNULL RzBinE
+ 	if (patch_x86_tls_reloc(bin, rel, patch_addr)) {
+ 		return;
+ 	}
++	if ((formular_sym.G == UT64_MAX && needs_got_entry(e_machine, rel->type)) || (e_machine == EM_RISCV && !riscv_low_half(bin, rel, &formular_sym))) {
++		bin->relocs_unapplied++;
++		return;
++	}
+ 	switch (e_machine) {
+ 	case EM_QDSP6:
+ 		patch_reloc_hexagon(bin->buf_patched, patch_addr, rel->type, &formular_sym);
+@@ -3934,10 +4094,11 @@ void Elf_(rz_bin_elf_patch_relocation)(RZ_NONNULL ELFOBJ *bin, RZ_NONNULL RzBinE
+ 		patch_reloc_arm(bin->buf_patched, patch_addr, rel, big_endian, arm_reloc_targets_arm_func(bin, rel), &formular_sym);
+ 		break;
+ 	case EM_AARCH64:
+-		patch_reloc_arm64(bin->buf_patched, patch_addr, rel, &formular_sym);
++		patch_reloc_arm64(bin->buf_patched, patch_addr, rel, big_endian, &formular_sym);
+ 		break;
++	case EM_PPC:
+ 	case EM_PPC64:
+-		patch_reloc_ppc64(bin->buf_patched, patch_addr, rel->type, big_endian, &formular_sym);
++		patch_reloc_ppc(bin->buf_patched, patch_addr, rel->type, big_endian, &formular_sym, bin->bits);
+ 		break;
+ 	case EM_MIPS_X:
+ 		/* fall-thru */
+@@ -3981,7 +4142,6 @@ void Elf_(rz_bin_elf_patch_relocation)(RZ_NONNULL ELFOBJ *bin, RZ_NONNULL RzBinE
+ 	case EM_S370: ARCH_MISSING("EM_S370");
+ 	case EM_VPP500: ARCH_MISSING("EM_VPP500");
+ 	case EM_960: ARCH_MISSING("EM_960");
+-	case EM_PPC: ARCH_MISSING("EM_PPC");
+ 	case EM_S390: ARCH_MISSING("EM_S390");
+ 	case EM_SPU: ARCH_MISSING("EM_SPU");
+ 	case EM_V800: ARCH_MISSING("EM_V800");
+@@ -4185,8 +4345,7 @@ void Elf_(rz_bin_elf_patch_relocation)(RZ_NONNULL ELFOBJ *bin, RZ_NONNULL RzBinE
+ 	case EM_ADAPTEVA_EPIPHANY: ARCH_MISSING("EM_ADAPTEVA_EPIPHANY");
+ 	case EM_V810: ARCH_MISSING("EM_V810");
+ 	default:
+-		RZ_LOG_INFO("Relocation patching for machine %d is not implemented.\n", (int)e_machine);
+-		return;
++		ARCH_MISSING("this machine");
+ 	}
+ }
+ #undef ARCH_MISSING
+diff --git a/librz/bin/format/elf/elf_relocs_table.c b/librz/bin/format/elf/elf_relocs_table.c
+new file mode 100644
+index 00000000..80004b97
+--- /dev/null
++++ b/librz/bin/format/elf/elf_relocs_table.c
+@@ -0,0 +1,323 @@
++// SPDX-FileCopyrightText: 2026 RizinOrg <info@rizin.re>
++// SPDX-License-Identifier: LGPL-3.0-only
++
++#include "elf.h"
++#include "elf_relocs_table.h"
++#include "glibc_elf.h"
++
++// clang-format off
++static const RzBinElfRelocRow reloc_rows[] = {
++	{ EM_68K, 0, "R_68K_NONE", 0, RELOC_NOTHING },
++	{ EM_68K, 1, "R_68K_32", 32, RELOC_ABS },
++	{ EM_68K, 2, "R_68K_16", 16, RELOC_ABS },
++	{ EM_68K, 3, "R_68K_8", 8, RELOC_ABS },
++	{ EM_68K, 4, "R_68K_PC32", 32, RELOC_PC },
++	{ EM_68K, 5, "R_68K_PC16", 16, RELOC_PC },
++	{ EM_68K, 6, "R_68K_PC8", 8, RELOC_PC },
++	{ EM_68K, 7, "R_68K_GOTPCREL32", 0, RELOC_LISTED },
++	{ EM_68K, 8, "R_68K_GOTPCREL16", 0, RELOC_LISTED },
++	{ EM_68K, 9, "R_68K_GOTPCREL8", 0, RELOC_LISTED },
++	{ EM_68K, 10, "R_68K_GOTOFF32", 0, RELOC_LISTED },
++	{ EM_68K, 11, "R_68K_GOTOFF16", 0, RELOC_LISTED },
++	{ EM_68K, 12, "R_68K_GOTOFF8", 0, RELOC_LISTED },
++	{ EM_68K, 13, "R_68K_PLT32", 32, RELOC_PC },
++	{ EM_68K, 14, "R_68K_PLT16", 16, RELOC_PC },
++	{ EM_68K, 15, "R_68K_PLT8", 8, RELOC_PC },
++	{ EM_68K, 16, "R_68K_PLTOFF32", 0, RELOC_LISTED },
++	{ EM_68K, 17, "R_68K_PLTOFF16", 0, RELOC_LISTED },
++	{ EM_68K, 18, "R_68K_PLTOFF8", 0, RELOC_LISTED },
++	{ EM_68K, 19, "R_68K_COPY", 0, RELOC_NOTHING },
++	{ EM_68K, 20, "R_68K_GLOB_DAT", 32, RELOC_ABS },
++	{ EM_68K, 21, "R_68K_JMP_SLOT", 32, RELOC_ABS },
++	{ EM_68K, 22, "R_68K_RELATIVE", 32, RELOC_BASE },
++	{ EM_68K, 23, "R_68K_GNU_VTINHERIT", 0, RELOC_NOTHING },
++	{ EM_68K, 24, "R_68K_GNU_VTENTRY", 0, RELOC_NOTHING },
++	{ EM_68K, 25, "R_68K_TLS_GD32", 0, RELOC_LISTED },
++	{ EM_68K, 26, "R_68K_TLS_GD16", 0, RELOC_LISTED },
++	{ EM_68K, 27, "R_68K_TLS_GD8", 0, RELOC_LISTED },
++	{ EM_68K, 28, "R_68K_TLS_LDM32", 0, RELOC_LISTED },
++	{ EM_68K, 29, "R_68K_TLS_LDM16", 0, RELOC_LISTED },
++	{ EM_68K, 30, "R_68K_TLS_LDM8", 0, RELOC_LISTED },
++	{ EM_68K, 31, "R_68K_TLS_LDO32", 0, RELOC_LISTED },
++	{ EM_68K, 32, "R_68K_TLS_LDO16", 0, RELOC_LISTED },
++	{ EM_68K, 33, "R_68K_TLS_LDO8", 0, RELOC_LISTED },
++	{ EM_68K, 34, "R_68K_TLS_IE32", 0, RELOC_LISTED },
++	{ EM_68K, 35, "R_68K_TLS_IE16", 0, RELOC_LISTED },
++	{ EM_68K, 36, "R_68K_TLS_IE8", 0, RELOC_LISTED },
++	{ EM_68K, 37, "R_68K_TLS_LE32", 0, RELOC_LISTED },
++	{ EM_68K, 38, "R_68K_TLS_LE16", 0, RELOC_LISTED },
++	{ EM_68K, 39, "R_68K_TLS_LE8", 0, RELOC_LISTED },
++	{ EM_68K, 40, "R_68K_TLS_DTPMOD32", 0, RELOC_LISTED },
++	{ EM_68K, 41, "R_68K_TLS_DTPREL32", 0, RELOC_LISTED },
++	{ EM_68K, 42, "R_68K_TLS_TPREL32", 0, RELOC_LISTED },
++	{ EM_S390, 0, "R_390_NONE", 0, RELOC_NOTHING },
++	{ EM_S390, 1, "R_390_8", 8, RELOC_ABS },
++	{ EM_S390, 2, "R_390_12", 0, RELOC_LISTED },
++	{ EM_S390, 3, "R_390_16", 16, RELOC_ABS },
++	{ EM_S390, 4, "R_390_32", 32, RELOC_ABS },
++	{ EM_S390, 5, "R_390_PC32", 32, RELOC_PC },
++	{ EM_S390, 6, "R_390_GOT12", 0, RELOC_LISTED },
++	{ EM_S390, 7, "R_390_GOT32", 0, RELOC_LISTED },
++	{ EM_S390, 8, "R_390_PLT32", 32, RELOC_PC },
++	{ EM_S390, 9, "R_390_COPY", 0, RELOC_NOTHING },
++	{ EM_S390, 10, "R_390_GLOB_DAT", 0, RELOC_ABS },
++	{ EM_S390, 11, "R_390_JMP_SLOT", 0, RELOC_ABS },
++	{ EM_S390, 12, "R_390_RELATIVE", 0, RELOC_BASE },
++	{ EM_S390, 13, "R_390_GOTOFF", 0, RELOC_LISTED },
++	{ EM_S390, 14, "R_390_GOTPC", 0, RELOC_LISTED },
++	{ EM_S390, 15, "R_390_GOT16", 0, RELOC_LISTED },
++	{ EM_S390, 16, "R_390_PC16", 16, RELOC_PC },
++	{ EM_S390, 17, "R_390_PC16DBL", 16, RELOC_PC_HALF },
++	{ EM_S390, 18, "R_390_PLT16DBL", 16, RELOC_PC_HALF },
++	{ EM_S390, 19, "R_390_PC32DBL", 32, RELOC_PC_HALF },
++	{ EM_S390, 20, "R_390_PLT32DBL", 32, RELOC_PC_HALF },
++	{ EM_S390, 21, "R_390_GOTPCDBL", 0, RELOC_LISTED },
++	{ EM_S390, 22, "R_390_64", 64, RELOC_ABS },
++	{ EM_S390, 23, "R_390_PC64", 64, RELOC_PC },
++	{ EM_S390, 24, "R_390_GOT64", 0, RELOC_LISTED },
++	{ EM_S390, 25, "R_390_PLT64", 64, RELOC_PC },
++	{ EM_S390, 26, "R_390_GOTENT", 0, RELOC_LISTED },
++	{ EM_S390, 27, "R_390_GOTOFF16", 0, RELOC_LISTED },
++	{ EM_S390, 28, "R_390_GOTOFF64", 0, RELOC_LISTED },
++	{ EM_S390, 29, "R_390_GOTPLT12", 0, RELOC_LISTED },
++	{ EM_S390, 30, "R_390_GOTPLT16", 0, RELOC_LISTED },
++	{ EM_S390, 31, "R_390_GOTPLT32", 0, RELOC_LISTED },
++	{ EM_S390, 32, "R_390_GOTPLT64", 0, RELOC_LISTED },
++	{ EM_S390, 33, "R_390_GOTPLTENT", 0, RELOC_LISTED },
++	{ EM_S390, 34, "R_390_PLTOFF16", 0, RELOC_LISTED },
++	{ EM_S390, 35, "R_390_PLTOFF32", 0, RELOC_LISTED },
++	{ EM_S390, 36, "R_390_PLTOFF64", 0, RELOC_LISTED },
++	{ EM_S390, 37, "R_390_TLS_LOAD", 0, RELOC_NOTHING },
++	{ EM_S390, 38, "R_390_TLS_GDCALL", 0, RELOC_NOTHING },
++	{ EM_S390, 39, "R_390_TLS_LDCALL", 0, RELOC_NOTHING },
++	{ EM_S390, 40, "R_390_TLS_GD32", 0, RELOC_LISTED },
++	{ EM_S390, 41, "R_390_TLS_GD64", 0, RELOC_LISTED },
++	{ EM_S390, 42, "R_390_TLS_GOTIE12", 0, RELOC_LISTED },
++	{ EM_S390, 43, "R_390_TLS_GOTIE32", 0, RELOC_LISTED },
++	{ EM_S390, 44, "R_390_TLS_GOTIE64", 0, RELOC_LISTED },
++	{ EM_S390, 45, "R_390_TLS_LDM32", 0, RELOC_LISTED },
++	{ EM_S390, 46, "R_390_TLS_LDM64", 0, RELOC_LISTED },
++	{ EM_S390, 47, "R_390_TLS_IE32", 0, RELOC_LISTED },
++	{ EM_S390, 48, "R_390_TLS_IE64", 0, RELOC_LISTED },
++	{ EM_S390, 49, "R_390_TLS_IEENT", 0, RELOC_LISTED },
++	{ EM_S390, 50, "R_390_TLS_LE32", 0, RELOC_LISTED },
++	{ EM_S390, 51, "R_390_TLS_LE64", 0, RELOC_LISTED },
++	{ EM_S390, 52, "R_390_TLS_LDO32", 0, RELOC_LISTED },
++	{ EM_S390, 53, "R_390_TLS_LDO64", 0, RELOC_LISTED },
++	{ EM_S390, 54, "R_390_TLS_DTPMOD", 0, RELOC_LISTED },
++	{ EM_S390, 55, "R_390_TLS_DTPOFF", 0, RELOC_LISTED },
++	{ EM_S390, 56, "R_390_TLS_TPOFF", 0, RELOC_LISTED },
++	{ EM_S390, 57, "R_390_20", 0, RELOC_LISTED },
++	{ EM_S390, 58, "R_390_GOT20", 0, RELOC_LISTED },
++	{ EM_S390, 59, "R_390_GOTPLT20", 0, RELOC_LISTED },
++	{ EM_S390, 60, "R_390_TLS_GOTIE20", 0, RELOC_LISTED },
++	{ EM_S390, 61, "R_390_IRELATIVE", 0, RELOC_LISTED },
++	{ EM_S390, 62, "R_390_PC12DBL", 0, RELOC_LISTED },
++	{ EM_S390, 63, "R_390_PLT12DBL", 0, RELOC_LISTED },
++	{ EM_S390, 64, "R_390_PC24DBL", 0, RELOC_LISTED },
++	{ EM_S390, 65, "R_390_PLT24DBL", 0, RELOC_LISTED },
++	{ EM_XTENSA, 0, "R_XTENSA_NONE", 0, RELOC_NOTHING },
++	{ EM_XTENSA, 1, "R_XTENSA_32", 32, RELOC_ABS },
++	{ EM_XTENSA, 2, "R_XTENSA_RTLD", 0, RELOC_LISTED },
++	{ EM_XTENSA, 3, "R_XTENSA_GLOB_DAT", 32, RELOC_ABS },
++	{ EM_XTENSA, 4, "R_XTENSA_JMP_SLOT", 32, RELOC_ABS },
++	{ EM_XTENSA, 5, "R_XTENSA_RELATIVE", 32, RELOC_BASE },
++	{ EM_XTENSA, 6, "R_XTENSA_PLT", 0, RELOC_LISTED },
++	{ EM_XTENSA, 8, "R_XTENSA_OP0", 0, RELOC_LISTED },
++	{ EM_XTENSA, 9, "R_XTENSA_OP1", 0, RELOC_LISTED },
++	{ EM_XTENSA, 10, "R_XTENSA_OP2", 0, RELOC_LISTED },
++	{ EM_XTENSA, 11, "R_XTENSA_ASM_EXPAND", 0, RELOC_NOTHING },
++	{ EM_XTENSA, 12, "R_XTENSA_ASM_SIMPLIFY", 0, RELOC_NOTHING },
++	{ EM_XTENSA, 14, "R_XTENSA_32_PCREL", 32, RELOC_PC },
++	{ EM_XTENSA, 15, "R_XTENSA_GNU_VTINHERIT", 0, RELOC_NOTHING },
++	{ EM_XTENSA, 16, "R_XTENSA_GNU_VTENTRY", 0, RELOC_NOTHING },
++	{ EM_XTENSA, 17, "R_XTENSA_DIFF8", 0, RELOC_NOTHING },
++	{ EM_XTENSA, 18, "R_XTENSA_DIFF16", 0, RELOC_NOTHING },
++	{ EM_XTENSA, 19, "R_XTENSA_DIFF32", 0, RELOC_NOTHING },
++	{ EM_XTENSA, 20, "R_XTENSA_SLOT0_OP", 24, RELOC_XTENSA_SLOT0 },
++	{ EM_XTENSA, 21, "R_XTENSA_SLOT1_OP", 0, RELOC_LISTED },
++	{ EM_XTENSA, 22, "R_XTENSA_SLOT2_OP", 0, RELOC_LISTED },
++	{ EM_XTENSA, 23, "R_XTENSA_SLOT3_OP", 0, RELOC_LISTED },
++	{ EM_XTENSA, 24, "R_XTENSA_SLOT4_OP", 0, RELOC_LISTED },
++	{ EM_XTENSA, 25, "R_XTENSA_SLOT5_OP", 0, RELOC_LISTED },
++	{ EM_XTENSA, 26, "R_XTENSA_SLOT6_OP", 0, RELOC_LISTED },
++	{ EM_XTENSA, 27, "R_XTENSA_SLOT7_OP", 0, RELOC_LISTED },
++	{ EM_XTENSA, 28, "R_XTENSA_SLOT8_OP", 0, RELOC_LISTED },
++	{ EM_XTENSA, 29, "R_XTENSA_SLOT9_OP", 0, RELOC_LISTED },
++	{ EM_XTENSA, 30, "R_XTENSA_SLOT10_OP", 0, RELOC_LISTED },
++	{ EM_XTENSA, 31, "R_XTENSA_SLOT11_OP", 0, RELOC_LISTED },
++	{ EM_XTENSA, 32, "R_XTENSA_SLOT12_OP", 0, RELOC_LISTED },
++	{ EM_XTENSA, 33, "R_XTENSA_SLOT13_OP", 0, RELOC_LISTED },
++	{ EM_XTENSA, 34, "R_XTENSA_SLOT14_OP", 0, RELOC_LISTED },
++	{ EM_XTENSA, 35, "R_XTENSA_SLOT0_ALT", 0, RELOC_LISTED },
++	{ EM_XTENSA, 36, "R_XTENSA_SLOT1_ALT", 0, RELOC_LISTED },
++	{ EM_XTENSA, 37, "R_XTENSA_SLOT2_ALT", 0, RELOC_LISTED },
++	{ EM_XTENSA, 38, "R_XTENSA_SLOT3_ALT", 0, RELOC_LISTED },
++	{ EM_XTENSA, 39, "R_XTENSA_SLOT4_ALT", 0, RELOC_LISTED },
++	{ EM_XTENSA, 40, "R_XTENSA_SLOT5_ALT", 0, RELOC_LISTED },
++	{ EM_XTENSA, 41, "R_XTENSA_SLOT6_ALT", 0, RELOC_LISTED },
++	{ EM_XTENSA, 42, "R_XTENSA_SLOT7_ALT", 0, RELOC_LISTED },
++	{ EM_XTENSA, 43, "R_XTENSA_SLOT8_ALT", 0, RELOC_LISTED },
++	{ EM_XTENSA, 44, "R_XTENSA_SLOT9_ALT", 0, RELOC_LISTED },
++	{ EM_XTENSA, 45, "R_XTENSA_SLOT10_ALT", 0, RELOC_LISTED },
++	{ EM_XTENSA, 46, "R_XTENSA_SLOT11_ALT", 0, RELOC_LISTED },
++	{ EM_XTENSA, 47, "R_XTENSA_SLOT12_ALT", 0, RELOC_LISTED },
++	{ EM_XTENSA, 48, "R_XTENSA_SLOT13_ALT", 0, RELOC_LISTED },
++	{ EM_XTENSA, 49, "R_XTENSA_SLOT14_ALT", 0, RELOC_LISTED },
++	{ EM_XTENSA, 50, "R_XTENSA_TLSDESC_FN", 0, RELOC_LISTED },
++	{ EM_XTENSA, 51, "R_XTENSA_TLSDESC_ARG", 0, RELOC_LISTED },
++	{ EM_XTENSA, 52, "R_XTENSA_TLS_DTPOFF", 0, RELOC_LISTED },
++	{ EM_XTENSA, 53, "R_XTENSA_TLS_TPOFF", 0, RELOC_LISTED },
++	{ EM_XTENSA, 54, "R_XTENSA_TLS_FUNC", 0, RELOC_LISTED },
++	{ EM_XTENSA, 55, "R_XTENSA_TLS_ARG", 0, RELOC_LISTED },
++	{ EM_XTENSA, 56, "R_XTENSA_TLS_CALL", 0, RELOC_LISTED },
++	{ EM_MSP430, 0, "R_MSP430_NONE", 0, RELOC_NOTHING },
++	{ EM_MSP430, 1, "R_MSP430_32", 0, RELOC_LISTED },
++	{ EM_MSP430, 2, "R_MSP430_10_PCREL", 0, RELOC_LISTED },
++	{ EM_MSP430, 3, "R_MSP430_16", 0, RELOC_LISTED },
++	{ EM_MSP430, 4, "R_MSP430_16_PCREL", 0, RELOC_LISTED },
++	{ EM_MSP430, 5, "R_MSP430_16_BYTE", 0, RELOC_LISTED },
++	{ EM_MSP430, 6, "R_MSP430_16_PCREL_BYTE", 0, RELOC_LISTED },
++	{ EM_MSP430, 7, "R_MSP430_2X_PCREL", 0, RELOC_LISTED },
++	{ EM_MSP430, 8, "R_MSP430_RL_PCREL", 0, RELOC_LISTED },
++	{ EM_MSP430, 9, "R_MSP430_8", 0, RELOC_LISTED },
++	{ EM_MSP430, 10, "R_MSP430_SYM_DIFF", 0, RELOC_LISTED },
++	{ EM_LANAI_OLD, 0, "R_LANAI_NONE", 0, RELOC_NOTHING },
++	{ EM_LANAI_OLD, 1, "R_LANAI_21", 0, RELOC_LISTED },
++	{ EM_LANAI_OLD, 2, "R_LANAI_21_F", 0, RELOC_LISTED },
++	{ EM_LANAI_OLD, 3, "R_LANAI_25", 0, RELOC_LISTED },
++	{ EM_LANAI_OLD, 4, "R_LANAI_32", 32, RELOC_ABS },
++	{ EM_LANAI_OLD, 5, "R_LANAI_HI16", 0, RELOC_LISTED },
++	{ EM_LANAI_OLD, 6, "R_LANAI_LO16", 0, RELOC_LISTED },
++	{ EM_BPF, 0, "R_BPF_NONE", 0, RELOC_NOTHING },
++	{ EM_BPF, 1, "R_BPF_64_64", 64, RELOC_BPF_IMM64 },
++	{ EM_BPF, 2, "R_BPF_64_ABS64", 64, RELOC_ABS },
++	{ EM_BPF, 3, "R_BPF_64_ABS32", 32, RELOC_ABS },
++	{ EM_BPF, 4, "R_BPF_64_NODYLD32", 32, RELOC_ABS },
++	{ EM_BPF, 10, "R_BPF_64_32", 32, RELOC_BPF_CALL },
++	{ EM_LOONGARCH, 0, "R_LARCH_NONE", 0, RELOC_NOTHING },
++	{ EM_LOONGARCH, 1, "R_LARCH_32", 32, RELOC_ABS },
++	{ EM_LOONGARCH, 2, "R_LARCH_64", 64, RELOC_ABS },
++	{ EM_LOONGARCH, 3, "R_LARCH_RELATIVE", 0, RELOC_BASE },
++	{ EM_LOONGARCH, 4, "R_LARCH_COPY", 0, RELOC_NOTHING },
++	{ EM_LOONGARCH, 5, "R_LARCH_JUMP_SLOT", 0, RELOC_ABS },
++	{ EM_LOONGARCH, 6, "R_LARCH_TLS_DTPMOD32", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 7, "R_LARCH_TLS_DTPMOD64", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 8, "R_LARCH_TLS_DTPREL32", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 9, "R_LARCH_TLS_DTPREL64", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 10, "R_LARCH_TLS_TPREL32", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 11, "R_LARCH_TLS_TPREL64", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 12, "R_LARCH_IRELATIVE", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 13, "R_LARCH_TLS_DESC32", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 14, "R_LARCH_TLS_DESC64", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 20, "R_LARCH_MARK_LA", 0, RELOC_NOTHING },
++	{ EM_LOONGARCH, 21, "R_LARCH_MARK_PCREL", 0, RELOC_NOTHING },
++	{ EM_LOONGARCH, 22, "R_LARCH_SOP_PUSH_PCREL", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 23, "R_LARCH_SOP_PUSH_ABSOLUTE", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 24, "R_LARCH_SOP_PUSH_DUP", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 25, "R_LARCH_SOP_PUSH_GPREL", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 26, "R_LARCH_SOP_PUSH_TLS_TPREL", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 27, "R_LARCH_SOP_PUSH_TLS_GOT", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 28, "R_LARCH_SOP_PUSH_TLS_GD", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 29, "R_LARCH_SOP_PUSH_PLT_PCREL", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 30, "R_LARCH_SOP_ASSERT", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 31, "R_LARCH_SOP_NOT", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 32, "R_LARCH_SOP_SUB", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 33, "R_LARCH_SOP_SL", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 34, "R_LARCH_SOP_SR", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 35, "R_LARCH_SOP_ADD", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 36, "R_LARCH_SOP_AND", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 37, "R_LARCH_SOP_IF_ELSE", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 38, "R_LARCH_SOP_POP_32_S_10_5", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 39, "R_LARCH_SOP_POP_32_U_10_12", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 40, "R_LARCH_SOP_POP_32_S_10_12", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 41, "R_LARCH_SOP_POP_32_S_10_16", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 42, "R_LARCH_SOP_POP_32_S_10_16_S2", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 43, "R_LARCH_SOP_POP_32_S_5_20", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 44, "R_LARCH_SOP_POP_32_S_0_5_10_16_S2", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 45, "R_LARCH_SOP_POP_32_S_0_10_10_16_S2", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 46, "R_LARCH_SOP_POP_32_U", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 47, "R_LARCH_ADD8", 8, RELOC_ADD },
++	{ EM_LOONGARCH, 48, "R_LARCH_ADD16", 16, RELOC_ADD },
++	{ EM_LOONGARCH, 49, "R_LARCH_ADD24", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 50, "R_LARCH_ADD32", 32, RELOC_ADD },
++	{ EM_LOONGARCH, 51, "R_LARCH_ADD64", 64, RELOC_ADD },
++	{ EM_LOONGARCH, 52, "R_LARCH_SUB8", 8, RELOC_SUB },
++	{ EM_LOONGARCH, 53, "R_LARCH_SUB16", 16, RELOC_SUB },
++	{ EM_LOONGARCH, 54, "R_LARCH_SUB24", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 55, "R_LARCH_SUB32", 32, RELOC_SUB },
++	{ EM_LOONGARCH, 56, "R_LARCH_SUB64", 64, RELOC_SUB },
++	{ EM_LOONGARCH, 57, "R_LARCH_GNU_VTINHERIT", 0, RELOC_NOTHING },
++	{ EM_LOONGARCH, 58, "R_LARCH_GNU_VTENTRY", 0, RELOC_NOTHING },
++	{ EM_LOONGARCH, 64, "R_LARCH_B16", 32, RELOC_LARCH_B16 },
++	{ EM_LOONGARCH, 65, "R_LARCH_B21", 32, RELOC_LARCH_B21 },
++	{ EM_LOONGARCH, 66, "R_LARCH_B26", 32, RELOC_LARCH_B26 },
++	{ EM_LOONGARCH, 67, "R_LARCH_ABS_HI20", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 68, "R_LARCH_ABS_LO12", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 69, "R_LARCH_ABS64_LO20", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 70, "R_LARCH_ABS64_HI12", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 71, "R_LARCH_PCALA_HI20", 32, RELOC_LARCH_PAGE },
++	{ EM_LOONGARCH, 72, "R_LARCH_PCALA_LO12", 32, RELOC_LARCH_PAGEOFF },
++	{ EM_LOONGARCH, 73, "R_LARCH_PCALA64_LO20", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 74, "R_LARCH_PCALA64_HI12", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 75, "R_LARCH_GOT_PC_HI20", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 76, "R_LARCH_GOT_PC_LO12", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 77, "R_LARCH_GOT64_PC_LO20", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 78, "R_LARCH_GOT64_PC_HI12", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 79, "R_LARCH_GOT_HI20", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 80, "R_LARCH_GOT_LO12", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 81, "R_LARCH_GOT64_LO20", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 82, "R_LARCH_GOT64_HI12", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 83, "R_LARCH_TLS_LE_HI20", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 84, "R_LARCH_TLS_LE_LO12", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 85, "R_LARCH_TLS_LE64_LO20", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 86, "R_LARCH_TLS_LE64_HI12", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 87, "R_LARCH_TLS_IE_PC_HI20", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 88, "R_LARCH_TLS_IE_PC_LO12", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 89, "R_LARCH_TLS_IE64_PC_LO20", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 90, "R_LARCH_TLS_IE64_PC_HI12", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 91, "R_LARCH_TLS_IE_HI20", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 92, "R_LARCH_TLS_IE_LO12", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 93, "R_LARCH_TLS_IE64_LO20", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 94, "R_LARCH_TLS_IE64_HI12", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 95, "R_LARCH_TLS_LD_PC_HI20", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 96, "R_LARCH_TLS_LD_HI20", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 97, "R_LARCH_TLS_GD_PC_HI20", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 98, "R_LARCH_TLS_GD_HI20", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 99, "R_LARCH_32_PCREL", 32, RELOC_PC },
++	{ EM_LOONGARCH, 100, "R_LARCH_RELAX", 0, RELOC_NOTHING },
++	{ EM_LOONGARCH, 102, "R_LARCH_ALIGN", 0, RELOC_NOTHING },
++	{ EM_LOONGARCH, 103, "R_LARCH_PCREL20_S2", 32, RELOC_LARCH_PC20 },
++	{ EM_LOONGARCH, 105, "R_LARCH_ADD6", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 106, "R_LARCH_SUB6", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 107, "R_LARCH_ADD_ULEB128", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 108, "R_LARCH_SUB_ULEB128", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 109, "R_LARCH_64_PCREL", 64, RELOC_PC },
++	{ EM_LOONGARCH, 110, "R_LARCH_CALL36", 64, RELOC_LARCH_CALL36 },
++	{ EM_LOONGARCH, 111, "R_LARCH_TLS_DESC_PC_HI20", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 112, "R_LARCH_TLS_DESC_PC_LO12", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 113, "R_LARCH_TLS_DESC64_PC_LO20", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 114, "R_LARCH_TLS_DESC64_PC_HI12", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 115, "R_LARCH_TLS_DESC_HI20", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 116, "R_LARCH_TLS_DESC_LO12", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 117, "R_LARCH_TLS_DESC64_LO20", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 118, "R_LARCH_TLS_DESC64_HI12", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 119, "R_LARCH_TLS_DESC_LD", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 120, "R_LARCH_TLS_DESC_CALL", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 121, "R_LARCH_TLS_LE_HI20_R", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 122, "R_LARCH_TLS_LE_ADD_R", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 123, "R_LARCH_TLS_LE_LO12_R", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 124, "R_LARCH_TLS_LD_PCREL20_S2", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 125, "R_LARCH_TLS_GD_PCREL20_S2", 0, RELOC_LISTED },
++	{ EM_LOONGARCH, 126, "R_LARCH_TLS_DESC_PCREL20_S2", 0, RELOC_LISTED },
++};
++// clang-format on
++
++RZ_IPI const RzBinElfRelocRow *rz_bin_elf_reloc_row(ut16 machine, ut32 type) {
++	for (size_t i = 0; i < RZ_ARRAY_SIZE(reloc_rows); i++) {
++		if (reloc_rows[i].machine == machine && reloc_rows[i].type == type) {
++			return &reloc_rows[i];
++		}
++	}
++	return NULL;
++}
+diff --git a/librz/bin/format/elf/elf_relocs_table.h b/librz/bin/format/elf/elf_relocs_table.h
+new file mode 100644
+index 00000000..de9d3e71
+--- /dev/null
++++ b/librz/bin/format/elf/elf_relocs_table.h
+@@ -0,0 +1,46 @@
++// SPDX-FileCopyrightText: 2026 RizinOrg <info@rizin.re>
++// SPDX-License-Identifier: LGPL-3.0-only
++
++#ifndef RZ_ELF_RELOCS_TABLE_H
++#define RZ_ELF_RELOCS_TABLE_H
++
++#include <rz_util.h>
++
++/**
++ * \file
++ * relocations of the machines without a function of their own: their names, and how the simple ones are written.
++ * `P` is the place, `S` the symbol, `A` the addend, `B` the base of the image.
++ */
++
++typedef enum {
++	RELOC_LISTED, ///< has a name, but is not written into the code
++	RELOC_NOTHING, ///< nothing to write
++	RELOC_ABS, ///< S + A
++	RELOC_BASE, ///< B + A
++	RELOC_PC, ///< S + A - P
++	RELOC_PC_HALF, ///< (S + A - P) / 2
++	RELOC_ADD, ///< what is there + S + A
++	RELOC_SUB, ///< what is there - (S + A)
++	RELOC_LARCH_B16,
++	RELOC_LARCH_B21,
++	RELOC_LARCH_B26,
++	RELOC_LARCH_PC20,
++	RELOC_LARCH_PAGE,
++	RELOC_LARCH_PAGEOFF,
++	RELOC_LARCH_CALL36,
++	RELOC_BPF_IMM64,
++	RELOC_BPF_CALL,
++	RELOC_XTENSA_SLOT0,
++} RzBinElfRelocHow;
++
++typedef struct rz_bin_elf_reloc_row_t {
++	ut16 machine;
++	ut16 type;
++	const char *name;
++	ut8 bits; ///< 0 for the size of a pointer
++	RzBinElfRelocHow how;
++} RzBinElfRelocRow;
++
++RZ_IPI const RzBinElfRelocRow *rz_bin_elf_reloc_row(ut16 machine, ut32 type);
++
++#endif
+diff --git a/librz/bin/meson.build b/librz/bin/meson.build
+index c83eb9b3..a4f42a42 100644
+--- a/librz/bin/meson.build
++++ b/librz/bin/meson.build
+@@ -213,6 +213,7 @@ rz_bin_sources = [
+   'format/elf/elf_relocs_conversion.c',
+   'format/elf/elf64_relocs_conversion.c',
+   'format/elf/elf_relocs_patching.c',
++  'format/elf/elf_relocs_table.c',
+   'format/elf/elf64_relocs_patching.c',
+   'format/elf/elf_sections.c',
+   'format/elf/elf64_sections.c',
+diff --git a/librz/bin/p/bin_elf.inc b/librz/bin/p/bin_elf.inc
+index 223b13ac..f1780633 100644
+--- a/librz/bin/p/bin_elf.inc
++++ b/librz/bin/p/bin_elf.inc
+@@ -848,6 +848,9 @@ static void patch_relocs_obj(ELFOBJ *bin, ut64 baddr, RzBuffer *patch_buf) {
+ 		reloc->target_vaddr = sym_addr;
+ 	}
+ 	rz_bin_reloc_target_builder_free(targets);
++	if (bin->relocs_unapplied) {
++		RZ_LOG_WARN("%" PFMTSZu " relocations are listed but not written into the code. These places show what the file has.\n", bin->relocs_unapplied);
++	}
+ 	// from now on, all writes should propagate through to the actual file
+ 	rz_buf_sparse_set_write_mode(bin->buf_patched, RZ_BUF_SPARSE_WRITE_MODE_THROUGH);
+ }

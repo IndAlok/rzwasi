@@ -1,0 +1,29 @@
+diff --git a/librz/core/cbin.c b/librz/core/cbin.c
+index baeda60..3243e7c 100644
+--- a/librz/core/cbin.c
++++ b/librz/core/cbin.c
+@@ -5980,23 +5980,10 @@ RZ_API bool rz_core_bin_archs_print(RZ_NONNULL RzCore *core, RZ_NONNULL RzBin *b
+ }
+ 
+ RZ_API bool rz_core_bin_pdb_load(RZ_NONNULL RzCore *core, RZ_NONNULL const char *filename) {
+-	rz_cons_push(core->cons);
+ 	RzPdb *pdb = rz_core_pdb_load_info(core, filename);
+ 	if (!pdb) {
+ 		return false;
+ 	}
+ 	rz_bin_pdb_free(pdb);
+-	const char *buf = rz_cons_get_buffer(core->cons);
+-	rz_cons_pop(core->cons);
+-	if (!buf) {
+-		return false;
+-	}
+-	char *s = rz_str_dup(buf);
+-	if (!s) {
+-		return false;
+-	}
+-
+-	RzCmdStatus status = rz_core_cmd_rzshell(core, s, 0);
+-	free(s);
+-	return status == RZ_CMD_STATUS_OK;
++	return true;
+ }

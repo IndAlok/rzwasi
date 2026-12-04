@@ -1,0 +1,200 @@
+diff --git a/librz/bin/format/pe/pe_info.c b/librz/bin/format/pe/pe_info.c
+index 80e38369..b772c9c7 100644
+--- a/librz/bin/format/pe/pe_info.c
++++ b/librz/bin/format/pe/pe_info.c
+@@ -16,8 +16,24 @@ static inline int is_thumb(const PeObj *bin) {
+ 	return bin->nt_headers->optional_header.AddressOfEntryPoint & 1;
+ }
+ 
++// a precompiled .net image mixes the number of its system into the one of its processor.
++static ut16 pe_machine(const PeObj *bin) {
++	static const ut16 systems[] = { 0x4644, 0xadc4, 0x7b79, 0x1993, 0x1992 }; // apple, freebsd, linux, netbsd, sunos
++	const ut16 machine = bin->nt_headers->file_header.Machine;
++	for (size_t i = 0; i < RZ_ARRAY_SIZE(systems); i++) {
++		switch (machine ^ systems[i]) {
++		case PE_IMAGE_FILE_MACHINE_I386:
++		case PE_IMAGE_FILE_MACHINE_AMD64:
++		case PE_IMAGE_FILE_MACHINE_ARMNT:
++		case PE_IMAGE_FILE_MACHINE_ARM64:
++			return machine ^ systems[i];
++		}
++	}
++	return machine;
++}
++
+ static inline int is_arm(const PeObj *bin) {
+-	switch (bin->nt_headers->file_header.Machine) {
++	switch (pe_machine(bin)) {
+ 	case PE_IMAGE_FILE_MACHINE_ARM:
+ 	case PE_IMAGE_FILE_MACHINE_ARM64:
+ 	case PE_IMAGE_FILE_MACHINE_ARMNT:
+@@ -117,7 +133,7 @@ char *PE_(bin_pe_get_machine)(const PeObj *bin) {
+ 	const char *machine = NULL;
+ 
+ 	if (bin && bin->nt_headers) {
+-		switch (bin->nt_headers->file_header.Machine) {
++		switch (pe_machine(bin)) {
+ 		case PE_IMAGE_FILE_MACHINE_ALPHA: machine = "Alpha"; break;
+ 		case PE_IMAGE_FILE_MACHINE_ALPHA64: machine = "Alpha 64"; break;
+ 		case PE_IMAGE_FILE_MACHINE_AM33: machine = "AM33"; break;
+@@ -130,6 +146,8 @@ char *PE_(bin_pe_get_machine)(const PeObj *bin) {
+ 		case PE_IMAGE_FILE_MACHINE_EBC: machine = "EBC"; break;
+ 		case PE_IMAGE_FILE_MACHINE_I386: machine = "i386"; break;
+ 		case PE_IMAGE_FILE_MACHINE_IA64: machine = "ia64"; break;
++		case PE_IMAGE_FILE_MACHINE_LOONGARCH32: machine = "LoongArch 32-bit"; break;
++		case PE_IMAGE_FILE_MACHINE_LOONGARCH64: machine = "LoongArch 64-bit"; break;
+ 		case PE_IMAGE_FILE_MACHINE_M32R: machine = "M32R"; break;
+ 		case PE_IMAGE_FILE_MACHINE_M68K: machine = "M68K"; break;
+ 		case PE_IMAGE_FILE_MACHINE_MIPS16: machine = "Mips 16"; break;
+@@ -227,7 +245,7 @@ char *PE_(bin_pe_get_arch)(const PeObj *bin) {
+ 	if (!bin || !bin->nt_headers) {
+ 		return rz_str_dup("x86");
+ 	}
+-	switch (bin->nt_headers->file_header.Machine) {
++	switch (pe_machine(bin)) {
+ 	case PE_IMAGE_FILE_MACHINE_ALPHA:
+ 	case PE_IMAGE_FILE_MACHINE_ALPHA64:
+ 		arch = rz_str_dup("alpha");
+@@ -265,8 +283,26 @@ char *PE_(bin_pe_get_arch)(const PeObj *bin) {
+ 	case PE_IMAGE_FILE_MACHINE_RISCV128:
+ 		arch = rz_str_dup("riscv");
+ 		break;
+-	default:
++	case PE_IMAGE_FILE_MACHINE_SH3:
++	case PE_IMAGE_FILE_MACHINE_SH3DSP:
++	case PE_IMAGE_FILE_MACHINE_SH3E:
++	case PE_IMAGE_FILE_MACHINE_SH4:
++	case PE_IMAGE_FILE_MACHINE_SH5:
++		arch = rz_str_dup("sh");
++		break;
++	case PE_IMAGE_FILE_MACHINE_LOONGARCH32:
++	case PE_IMAGE_FILE_MACHINE_LOONGARCH64:
++		arch = rz_str_dup("loongarch");
++		break;
++	case PE_IMAGE_FILE_MACHINE_TRICORE:
++		arch = rz_str_dup("tricore");
++		break;
++	case PE_IMAGE_FILE_MACHINE_I386:
++	case PE_IMAGE_FILE_MACHINE_AMD64:
+ 		arch = rz_str_dup("x86");
++		break;
++	default: // no processor here reads it
++		arch = rz_str_dup("null");
+ 	}
+ 	return arch;
+ }
+@@ -443,7 +479,7 @@ ut32 PE_(bin_pe_get_bits)(const PeObj *bin) {
+ 	if (!(bin && bin->nt_headers)) {
+ 		return 32;
+ 	}
+-	switch (bin->nt_headers->file_header.Machine) {
++	switch (pe_machine(bin)) {
+ 	case PE_IMAGE_FILE_MACHINE_ARM: return is_thumb(bin) ? 16 : 32; // Arm32
+ 	case PE_IMAGE_FILE_MACHINE_ARM64: return 64; // Aarch64
+ 	case PE_IMAGE_FILE_MACHINE_ARMNT: return 16; // ARM Thumb-2
+diff --git a/librz/bin/format/pe/pe_specs.h b/librz/bin/format/pe/pe_specs.h
+index 28a720f6..37c0c29a 100644
+--- a/librz/bin/format/pe/pe_specs.h
++++ b/librz/bin/format/pe/pe_specs.h
+@@ -99,7 +99,7 @@ typedef struct {
+ #define PE_IMAGE_FILE_MACHINE_I386        0x014c
+ #define PE_IMAGE_FILE_MACHINE_IA64        0x0200
+ #define PE_IMAGE_FILE_MACHINE_LOONGARCH32 0x6232
+-#define PE_IMAGE_FILE_MACHINE_LOONGARCH64 0x6234
++#define PE_IMAGE_FILE_MACHINE_LOONGARCH64 0x6264
+ #define PE_IMAGE_FILE_MACHINE_M32R        0x9041
+ #define PE_IMAGE_FILE_MACHINE_M68K        0x0268
+ #define PE_IMAGE_FILE_MACHINE_MIPS16      0x0266
+diff --git a/librz/bin/format/te/te.c b/librz/bin/format/te/te.c
+index bf1c4888..10c5db04 100644
+--- a/librz/bin/format/te/te.c
++++ b/librz/bin/format/te/te.c
+@@ -169,24 +169,51 @@ char *rz_bin_te_get_arch(struct rz_bin_te_obj_t *bin) {
+ 		return rz_str_dup("alpha");
+ 	case TE_IMAGE_FILE_MACHINE_ARM:
+ 	case TE_IMAGE_FILE_MACHINE_THUMB:
++	case TE_IMAGE_FILE_MACHINE_ARMNT:
++	case TE_IMAGE_FILE_MACHINE_ARM64:
+ 		return rz_str_dup("arm");
++	case TE_IMAGE_FILE_MACHINE_EBC:
++		return rz_str_dup("ebc");
++	case TE_IMAGE_FILE_MACHINE_SH3:
++	case TE_IMAGE_FILE_MACHINE_SH3DSP:
++	case TE_IMAGE_FILE_MACHINE_SH3E:
++	case TE_IMAGE_FILE_MACHINE_SH4:
++	case TE_IMAGE_FILE_MACHINE_SH5:
++		return rz_str_dup("sh");
++	case TE_IMAGE_FILE_MACHINE_TRICORE:
++		return rz_str_dup("tricore");
+ 	case TE_IMAGE_FILE_MACHINE_M68K:
+ 		return rz_str_dup("m68k");
+ 	case TE_IMAGE_FILE_MACHINE_MIPS16:
+ 	case TE_IMAGE_FILE_MACHINE_MIPSFPU:
+ 	case TE_IMAGE_FILE_MACHINE_MIPSFPU16:
+ 	case TE_IMAGE_FILE_MACHINE_WCEMIPSV2:
++	case TE_IMAGE_FILE_MACHINE_R10000:
++	case TE_IMAGE_FILE_MACHINE_R3000:
++	case TE_IMAGE_FILE_MACHINE_R4000:
+ 		return rz_str_dup("mips");
+ 	case TE_IMAGE_FILE_MACHINE_POWERPC:
+ 	case TE_IMAGE_FILE_MACHINE_POWERPCFP:
+ 		return rz_str_dup("ppc");
+-	default:
++	case TE_IMAGE_FILE_MACHINE_I386:
++	case TE_IMAGE_FILE_MACHINE_AMD64:
+ 		return rz_str_dup("x86");
++	default: // no processor here reads it
++		return rz_str_dup("null");
+ 	}
+ }
+ 
+ int rz_bin_te_get_bits(struct rz_bin_te_obj_t *bin) {
+-	return 32; // It is always 32 bit by now
++	switch (bin->header->Machine) {
++	case TE_IMAGE_FILE_MACHINE_AMD64:
++	case TE_IMAGE_FILE_MACHINE_ARM64:
++		return 64;
++	case TE_IMAGE_FILE_MACHINE_ARMNT:
++	case TE_IMAGE_FILE_MACHINE_THUMB:
++		return 16;
++	default:
++		return 32;
++	}
+ }
+ 
+ RzBinAddr *rz_bin_te_get_entrypoint(struct rz_bin_te_obj_t *bin) {
+diff --git a/librz/bin/format/te/te_specs.h b/librz/bin/format/te/te_specs.h
+index ae0b8155..fc36c237 100644
+--- a/librz/bin/format/te/te_specs.h
++++ b/librz/bin/format/te/te_specs.h
+@@ -23,6 +23,8 @@
+ #define TE_IMAGE_FILE_MACHINE_AM33      0x01d3
+ #define TE_IMAGE_FILE_MACHINE_AMD64     0x8664
+ #define TE_IMAGE_FILE_MACHINE_ARM       0x01c0
++#define TE_IMAGE_FILE_MACHINE_ARMNT     0x01c4
++#define TE_IMAGE_FILE_MACHINE_ARM64     0xaa64
+ #define TE_IMAGE_FILE_MACHINE_AXP64     TE_IMAGE_FILE_MACHINE_ALPHA64
+ #define TE_IMAGE_FILE_MACHINE_CEE       0xc0ee
+ #define TE_IMAGE_FILE_MACHINE_CEF       0x0cef
+diff --git a/librz/bin/p/bin_coff.c b/librz/bin/p/bin_coff.c
+index 6f5470a2..4f7ef0c6 100644
+--- a/librz/bin/p/bin_coff.c
++++ b/librz/bin/p/bin_coff.c
+@@ -551,7 +551,7 @@ static RzBinInfo *coff_info(RzBinFile *bf) {
+ 		break;
+ 	case COFF_FILE_MACHINE_IA64:
+ 		ret->machine = rz_str_dup("ia64");
+-		ret->arch = rz_str_dup("x86");
++		ret->arch = rz_str_dup("null");
+ 		ret->bits = 64;
+ 		break;
+ 	case COFF_FILE_MACHINE_M32R:
+@@ -627,7 +627,7 @@ static RzBinInfo *coff_info(RzBinFile *bf) {
+ 		/* fall-thru */
+ 	case COFF_FILE_MACHINE_I960RW:
+ 		ret->machine = rz_str_dup("i960");
+-		ret->arch = rz_str_dup("x86");
++		ret->arch = rz_str_dup("null");
+ 		ret->bits = 32;
+ 		break;
+ 	case COFF_FILE_MACHINE_R3000:

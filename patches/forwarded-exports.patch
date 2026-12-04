@@ -1,0 +1,77 @@
+diff --git a/librz/bin/format/mdmp/mdmp_pe.c b/librz/bin/format/mdmp/mdmp_pe.c
+index 54b9eb87..960b2700 100644
+--- a/librz/bin/format/mdmp/mdmp_pe.c
++++ b/librz/bin/format/mdmp/mdmp_pe.c
+@@ -233,7 +233,7 @@ RZ_IPI RZ_OWN RzPVector /*<RzBinSymbol *>*/ *PE_(mdmp_pe_get_symbols)(RZ_NONNULL
+ 			ptr->libname = RZ_STR_ISNOTEMPTY(symbols[i].libname) ? rz_str_dup((char *)symbols[i].libname) : NULL;
+ 			ptr->forwarder = rz_str_constpool_get(&rbin->constpool, (char *)symbols[i].forwarder);
+ 			ptr->bind = RZ_BIN_BIND_GLOBAL_STR;
+-			ptr->type = RZ_BIN_TYPE_FUNC_STR;
++			ptr->type = strcmp(ptr->forwarder, "NONE") ? RZ_BIN_TYPE_NOTYPE_STR : RZ_BIN_TYPE_FUNC_STR;
+ 			ptr->size = 0;
+ 			ptr->vaddr = offset + pe_bin->vaddr;
+ 			ptr->paddr = symbols[i].paddr + pe_bin->paddr;
+diff --git a/librz/bin/format/pe/pe_exports.c b/librz/bin/format/pe/pe_exports.c
+index 306437d8..79520be4 100644
+--- a/librz/bin/format/pe/pe_exports.c
++++ b/librz/bin/format/pe/pe_exports.c
+@@ -108,7 +108,7 @@ static RZ_OWN struct pe_export_t *parse_symbol_table(RZ_NONNULL const PeObj *bin
+ 		e->vaddr = PE_(bin_pe_rva_to_va)(bin, text_rva + sr.value);
+ 		e->paddr = text_off + sr.value;
+ 		e->ordinal = symctr;
+-		e->forwarder[0] = '\0';
++		pe_copy_name(e->forwarder, "NONE", PE_NAME_LENGTH);
+ 		e->last = 0;
+ 		symctr++;
+ 	}
+diff --git a/librz/bin/p/bin_pe.inc b/librz/bin/p/bin_pe.inc
+index ef0a92ca..41c89f84 100644
+--- a/librz/bin/p/bin_pe.inc
++++ b/librz/bin/p/bin_pe.inc
+@@ -324,7 +324,8 @@ static RzPVector /*<RzBinSymbol *>*/ *pe_symbols(RzBinFile *bf) {
+ 			ptr->forwarder = rz_str_constpool_get(&bf->rbin->constpool, (char *)symbols[i].forwarder);
+ 			// strncpy (ptr->bind, "NONE", RZ_BIN_SIZEOF_STRINGS);
+ 			ptr->bind = RZ_BIN_BIND_GLOBAL_STR;
+-			ptr->type = RZ_BIN_TYPE_FUNC_STR;
++			// what a forwarder names is in another library, at its address is only the name
++			ptr->type = strcmp(ptr->forwarder, "NONE") ? RZ_BIN_TYPE_NOTYPE_STR : RZ_BIN_TYPE_FUNC_STR;
+ 			ptr->size = 0;
+ 			if (is_thumb(bin, symbols[i].vaddr)) {
+ 				ptr->bits = 16;
+diff --git a/librz/core/cbin.c b/librz/core/cbin.c
+index b07ce6ab..ceb061d2 100644
+--- a/librz/core/cbin.c
++++ b/librz/core/cbin.c
+@@ -2292,6 +2292,8 @@ static bool symbols_print(RzCore *core, RzBinFile *bf, RzCmdStateOutput *state,
+ 		RzBinSymNames sn = { 0 };
+ 		rz_core_sym_name_init(&sn, symbol, demangle);
+ 		ut64 size = symbol->size;
++		char *name = NULL;
++		const char *forwarder = symbol->forwarder && strcmp(symbol->forwarder, "NONE") ? symbol->forwarder : NULL;
+ 
+ 		char addr_value[20];
+ 		if (addr == UT64_MAX) {
+@@ -2331,9 +2333,13 @@ static bool symbols_print(RzCore *core, RzBinFile *bf, RzCmdStateOutput *state,
+ 			}
+ 			pj_kb(state->d.pj, "is_imported", symbol->is_imported);
+ 			pj_ks(state->d.pj, "lib", rz_str_get(symbol->libname));
++			if (forwarder) {
++				pj_ks(state->d.pj, "forwarder", forwarder);
++			}
+ 			pj_end(state->d.pj);
+ 			break;
+ 		case RZ_OUTPUT_MODE_TABLE:
++			name = rz_str_newf(forwarder ? "%s -> %s" : "%s", rz_str_get(sn.symbolname), forwarder);
+ 			rz_table_add_rowf(state->d.t, "dXXssnss",
+ 				symbol->ordinal,
+ 				symbol->paddr,
+@@ -2342,7 +2348,8 @@ static bool symbols_print(RzCore *core, RzBinFile *bf, RzCmdStateOutput *state,
+ 				symbol->type ? symbol->type : "NONE",
+ 				size,
+ 				rz_str_get(symbol->libname),
+-				rz_str_get_null(sn.symbolname));
++				rz_str_get_null(name));
++			free(name);
+ 			break;
+ 		default:
+ 			rz_warn_if_reached();
