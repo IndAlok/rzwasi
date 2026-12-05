@@ -1,0 +1,115 @@
+diff --git a/librz/arch/p/analysis/analysis_ppc_cs.c b/librz/arch/p/analysis/analysis_ppc_cs.c
+index cc0bfe7..9387622 100644
+--- a/librz/arch/p/analysis/analysis_ppc_cs.c
++++ b/librz/arch/p/analysis/analysis_ppc_cs.c
+@@ -1184,25 +1184,64 @@ static int ppc_analyze_op(RzAnalysis *a, RzAnalysisOp *op, ut64 addr, const ut8
+ 			esilprintf(op, "0,$");
+ 			break;
+ 		case PPC_INS_EXTSB:
++		case PPC_INS_EXTSH:
++		case PPC_INS_EXTSW: {
+ 			op->sign = true;
+ 			op->type = RZ_ANALYSIS_OP_TYPE_MOV;
+-			if (a->bits == 64) {
+-				esilprintf(op, "%s,0x80,&,?{,0xFFFFFFFFFFFFFF00,%s,|,%s,=,}", ARG(1), ARG(1), ARG(0));
+-			} else {
+-				esilprintf(op, "%s,0x80,&,?{,0xFFFFFF00,%s,|,%s,=,}", ARG(1), ARG(1), ARG(0));
+-			}
++			const ut32 top = insn->id == PPC_INS_EXTSB ? 0x80 : insn->id == PPC_INS_EXTSH ? 0x8000
++												     : 0x80000000;
++			esilprintf(op, "0x%x,0x%x,0x%x,%s,&,^,-,%s,=", top, top, top | (top - 1), ARG(1), ARG(0));
+ 			break;
+-		case PPC_INS_EXTSH:
+-			op->sign = true;
+-			if (a->bits == 64) {
+-				esilprintf(op, "%s,0x8000,&,?{,0xFFFFFFFFFFFF0000,%s,|,%s,=,}", ARG(1), ARG(1), ARG(0));
+-			} else {
+-				esilprintf(op, "%s,0x8000,&,?{,0xFFFF0000,%s,|,%s,=,}", ARG(1), ARG(1), ARG(0));
+-			}
++		}
++		case PPC_INS_NEG:
++		case PPC_INS_SUBFE:
++		case PPC_INS_SUBFME:
++			op->type = RZ_ANALYSIS_OP_TYPE_SUB;
+ 			break;
+-		case PPC_INS_EXTSW:
+-			op->sign = true;
+-			esilprintf(op, "%s,0x80000000,&,?{,0xFFFFFFFF00000000,%s,|,%s,=,}", ARG(1), ARG(1), ARG(0));
++		case PPC_INS_CNTLZW:
++		case PPC_INS_CNTLZD:
++		case PPC_INS_CNTTZW:
++		case PPC_INS_CNTTZD:
++		case PPC_INS_POPCNTW:
++		case PPC_INS_POPCNTD:
++		case PPC_INS_ISEL:
++		case PPC_INS_MFCR:
++			op->type = RZ_ANALYSIS_OP_TYPE_MOV;
++			break;
++		case PPC_INS_SLD:
++			op->type = RZ_ANALYSIS_OP_TYPE_SHL;
++			break;
++		case PPC_INS_SRD:
++			op->type = RZ_ANALYSIS_OP_TYPE_SHR;
++			break;
++		case PPC_INS_SRAW:
++		case PPC_INS_SRAWI:
++		case PPC_INS_SRAD:
++		case PPC_INS_SRADI:
++			op->type = RZ_ANALYSIS_OP_TYPE_SAR;
++			break;
++		case PPC_INS_RLWNM:
++		case PPC_INS_RLDIC:
++			op->type = RZ_ANALYSIS_OP_TYPE_ROL;
++			break;
++		case PPC_INS_MULHW:
++		case PPC_INS_MULHWU:
++		case PPC_INS_MULHD:
++		case PPC_INS_MULHDU:
++			op->type = RZ_ANALYSIS_OP_TYPE_MUL;
++			break;
++		case PPC_INS_ANDC:
++			op->type = RZ_ANALYSIS_OP_TYPE_AND;
++			break;
++		case PPC_INS_ORC:
++			op->type = RZ_ANALYSIS_OP_TYPE_OR;
++			break;
++		case PPC_INS_EQV:
++			op->type = RZ_ANALYSIS_OP_TYPE_XOR;
++			break;
++		case PPC_INS_LHZX:
++		case PPC_INS_LHZUX:
++			op->type = RZ_ANALYSIS_OP_TYPE_LOAD;
+ 			break;
+ 		case PPC_INS_SYNC:
+ 		case PPC_INS_ISYNC:
+@@ -1235,7 +1274,7 @@ static int ppc_analyze_op(RzAnalysis *a, RzAnalysisOp *op, ut64 addr, const ut8
+ 				break;
+ 			}
+ 			esilprintf(op, "%s,%s,=[4],%s=", ARG(0), op1, op1);
+-			if (strstr(op1, "r1")) {
++			if (rz_str_endswith(op1, ",r1,+")) {
+ 				op->stackop = RZ_ANALYSIS_STACK_INC;
+ 				op->stackptr = -atoi(op1);
+ 			}
+@@ -1278,6 +1317,10 @@ static int ppc_analyze_op(RzAnalysis *a, RzAnalysisOp *op, ut64 addr, const ut8
+ 				break;
+ 			}
+ 			esilprintf(op, "%s,%s,=[8],%s=", ARG(0), op1, op1);
++			if (rz_str_endswith(op1, ",r1,+")) {
++				op->stackop = RZ_ANALYSIS_STACK_INC;
++				op->stackptr = -atoi(op1);
++			}
+ 			break;
+ 		case PPC_INS_LBZ:
+ 		case PPC_INS_LBZCIX:
+@@ -1397,6 +1440,10 @@ static int ppc_analyze_op(RzAnalysis *a, RzAnalysisOp *op, ut64 addr, const ut8
+ 			op->sign = true;
+ 			op->type = RZ_ANALYSIS_OP_TYPE_ADD;
+ 			esilprintf(op, "%" PFMT64d ",%s,+,%s,=", (st64)op->val, ARG(1), ARG(0));
++			if (RZ_STR_EQ(ARG(0), "r1") && RZ_STR_EQ(ARG(1), "r1")) {
++				op->stackop = RZ_ANALYSIS_STACK_INC;
++				op->stackptr = -(st64)op->val;
++			}
+ 			break;
+ 		case PPC_INS_ADD:
+ 			op->sign = true;

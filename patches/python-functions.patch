@@ -1,0 +1,14 @@
+diff --git a/librz/arch/isa/pyc/opcode_analysis.c b/librz/arch/isa/pyc/opcode_analysis.c
+index 6203ead1..0d07367b 100644
+--- a/librz/arch/isa/pyc/opcode_analysis.c
++++ b/librz/arch/isa/pyc/opcode_analysis.c
+@@ -775,7 +775,8 @@ static inline void analysis_PUSH_EXC_INFO(RzAnalysisOp *op, pyc_opcode_object *o
+ }
+ 
+ static inline void analysis_RESUME(RzAnalysisOp *op, pyc_opcode_object *op_obj, ut32 oparg) {
+-	op->type = RZ_ANALYSIS_OP_TYPE_NOP;
++	// a nop at the start would be taken for the padding before a function.
++	op->type = RZ_ANALYSIS_OP_TYPE_UNK;
+ }
+ 
+ static inline void analysis_JUMP_BACKWARD_NO_INTERRUPT(RzAnalysisOp *op, pyc_opcode_object *op_obj, ut32 oparg) {
