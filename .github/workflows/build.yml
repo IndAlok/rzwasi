@@ -49,14 +49,20 @@ jobs:
 
       - name: Determine Version
         id: version
+        env:
+          REQUESTED_RIZIN_VERSION: ${{ inputs.rizin_version }}
+          DEFAULT_RIZIN_VERSION: ${{ steps.read-version.outputs.FILE_VERSION }}
         run: |
-          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
-            echo "RIZIN_VERSION=${GITHUB_REF#refs/tags/v}" >> $GITHUB_ENV
-          elif [[ -n "${{ github.event.inputs.rizin_version }}" ]]; then
-            echo "RIZIN_VERSION=${{ github.event.inputs.rizin_version }}" >> $GITHUB_ENV
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF#refs/tags/v}"
           else
-            echo "RIZIN_VERSION=${{ steps.read-version.outputs.FILE_VERSION }}" >> $GITHUB_ENV
+            version="${REQUESTED_RIZIN_VERSION:-$DEFAULT_RIZIN_VERSION}"
           fi
+          if [[ ! "$version" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]; then
+            echo "Invalid Rizin version" >&2
+            exit 1
+          fi
+          printf 'RIZIN_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
 
       - name: Build Rizin WASM
         run: |
