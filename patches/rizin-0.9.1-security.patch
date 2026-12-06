@@ -8,6 +8,7 @@ ghsa-hpq2-24jp-rw63 02ff3d88c97fdadead61f6c1668025e4e3638dee
 ghsa-rpg6-74xm-jj28 335d4a209e258b527a26b5ffbb150ba9e5706436
 ghsa-27f8-wrv4-8589 fb8550e6e89877ed1e33c73282cd0f9524b9ebfc
 ghsa-frpw-9q94-56pv 3103a4fba9c61db0deacd15ded7a64b5799873d1
+file-copy follow-up 62e46d4310c90464db1eaf2d006022f60df1f888
 
 diff --git a/librz/bin/format/elf/elf_notes.c b/librz/bin/format/elf/elf_notes.c
 index b317af7..f999176 100644
@@ -406,7 +407,7 @@ index 40824e2..9469458 100644
   * \brief Get a string from the buffer
   * \param b RzBuffer pointer
 diff --git a/librz/util/file.c b/librz/util/file.c
-index a66ac8c..68b4cb1 100644
+index a66ac8c..456a747 100644
 --- a/librz/util/file.c
 +++ b/librz/util/file.c
 @@ -1206,8 +1206,17 @@ RZ_API char *rz_file_tmpdir(void) {
@@ -429,7 +430,7 @@ index a66ac8c..68b4cb1 100644
  	/* TODO: Use NO_CACHE for iOS dyldcache copying */
  #if HAVE_COPYFILE
  	return copyfile(src, dst, 0, COPYFILE_DATA | COPYFILE_XATTR) != -1;
-@@ -1250,15 +1259,80 @@ RZ_API bool rz_file_copy(const char *src, const char *dst) {
+@@ -1250,12 +1259,87 @@ RZ_API bool rz_file_copy(const char *src, const char *dst) {
  	free(d);
  	return ret;
  #else
@@ -439,7 +440,13 @@ index a66ac8c..68b4cb1 100644
 -	free(src2);
 -	free(dst2);
 -	return rc == 0;
-+	if (rz_file_exists(dst)) {
++	StructStat source_stat, destination_stat;
++	if (file_stat(dst, &destination_stat) == 0) {
++		if (file_stat(src, &source_stat) == 0 &&
++			source_stat.st_dev == destination_stat.st_dev &&
++			source_stat.st_ino == destination_stat.st_ino) {
++			return false;
++		}
 +		if (!rz_file_is_regular(dst)) {
 +			RZ_LOG_ERROR("rz_file_copy: '%s' is not a file\n", dst);
 +			return false;
@@ -463,20 +470,20 @@ index a66ac8c..68b4cb1 100644
 +		return false;
 +	}
 +
-+	do {
-+		ssize_t n_bytes = fread(buffer, 1, sizeof(buffer), input);
-+		if (n_bytes < 1) {
++	bool copied = true;
++	size_t n_bytes;
++	while ((n_bytes = fread(buffer, 1, sizeof(buffer), input)) > 0) {
++		if (fwrite(buffer, 1, n_bytes, output) != n_bytes) {
++			copied = false;
 +			break;
 +		}
-+		fwrite(buffer, 1, n_bytes, output);
-+	} while (n_bytes == sizeof(buffer));
-+
++	}
++	copied = copied && !ferror(input);
 +	fclose(input);
-+	fclose(output);
-+	return true;
- #endif
- }
- 
++	return fclose(output) == 0 && copied;
++#endif
++}
++
 +/**
 + * \brief      Moves a file from a source path to a destination by copying the contents and later removing the source.
 + *
@@ -488,6 +495,9 @@ index a66ac8c..68b4cb1 100644
 +RZ_API bool rz_file_move(RZ_NONNULL const char *src, RZ_NONNULL const char *dst) {
 +	rz_return_val_if_fail(src && dst, false);
 +
++#ifdef __EMSCRIPTEN__
++	return rename(src, dst) == 0;
++#else
 +	if (!rz_file_is_regular(src)) {
 +		RZ_LOG_ERROR("rz_file_move: '%s' is not a file\n", src);
 +		return false;
@@ -511,11 +521,9 @@ index a66ac8c..68b4cb1 100644
 +	}
 +
 +	return true;
-+}
-+
- static void recursive_search_glob(const char *path, const char *glob, RzList /*<char *>*/ *list, int depth) {
- 	if (depth < 1) {
- 		return;
+ #endif
+ }
+ 
 diff --git a/subprojects/rzgdb/include/gdbclient/responses.h b/subprojects/rzgdb/include/gdbclient/responses.h
 index 833aa38..8c9c2b2 100644
 --- a/subprojects/rzgdb/include/gdbclient/responses.h
