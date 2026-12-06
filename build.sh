@@ -177,6 +177,13 @@ if [ "$CLEAN" = true ] && [ -d "${BUILD_DIR}" ]; then
     rm -rf "${BUILD_DIR}"
 fi
 
+if [ "$RIZIN_VERSION" = "0.9.1" ]; then
+    SECURITY_PATCH="${SCRIPT_DIR}/patches/rizin-0.9.1-security.patch"
+    if ! git apply --reverse --check "$SECURITY_PATCH" 2>/dev/null; then
+        git apply "$SECURITY_PATCH"
+    fi
+fi
+
 print_status "Applying wasm analysis speedup..."
 WASM_SPEED_PATCH="${SCRIPT_DIR}/patches/wasm-analysis-speedup.patch"
 if [ ! -f "$WASM_SPEED_PATCH" ]; then
