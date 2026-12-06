@@ -76,13 +76,22 @@ jobs:
           path: dist/
           retention-days: 30
 
+      - name: Prepare Nightly Archive
+        if: github.ref == 'refs/heads/main'
+        run: cp -- "rizin-${RIZIN_VERSION}-wasm.zip" rizin-nightly-wasm.zip
+
       - name: Update Nightly Release
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v3
         with:
           name: Nightly Build
           tag_name: nightly
-          files: rizin-nightly-wasm.zip
+          files: |
+            rizin-nightly-wasm.zip
+            dist/rizin.js
+            dist/rizin.wasm
+            dist/VERSION
+          fail_on_unmatched_files: true
           prerelease: true
           replace_artifacts: true
           overwrite: true
