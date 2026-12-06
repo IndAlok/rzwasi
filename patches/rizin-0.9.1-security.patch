@@ -1,0 +1,581 @@
+upstream security fixes for rizin 0.9.1
+
+ghsa-6j4v-xwfj-vv92 6445bee45360e655a33c0ebade1d62d9b6f3cf86
+ghsa-qggm-24pf-48gm 8d47b88b2b792f9f1218730e71949d83a2083074
+ghsa-45fh-xx63-8qf5 aecbbc49750f28f0d7cf626a734a4f907f6a9bf1
+ghsa-qgfv-8q4x-jmw3 650b3016fc051b8077eaf6cc395df79f0262e0d6
+ghsa-hpq2-24jp-rw63 02ff3d88c97fdadead61f6c1668025e4e3638dee
+ghsa-rpg6-74xm-jj28 335d4a209e258b527a26b5ffbb150ba9e5706436
+ghsa-27f8-wrv4-8589 fb8550e6e89877ed1e33c73282cd0f9524b9ebfc
+ghsa-frpw-9q94-56pv 3103a4fba9c61db0deacd15ded7a64b5799873d1
+
+diff --git a/librz/bin/format/elf/elf_notes.c b/librz/bin/format/elf/elf_notes.c
+index b317af7..f999176 100644
+--- a/librz/bin/format/elf/elf_notes.c
++++ b/librz/bin/format/elf/elf_notes.c
+@@ -326,7 +326,7 @@ static bool parse_note_file(ELFOBJ *bin, RzVector /*<RzBinElfNote>*/ *notes, Elf
+ 			return false;
+ 		}
+ 
+-		char *name = rz_buf_get_nstring(bin->b, offset + strings_offset, note_segment_header->n_descsz);
++		char *name = rz_buf_get_nstring(bin->b, offset + strings_offset, note_segment_header->n_descsz, false);
+ 		if (!name) {
+ 			return false;
+ 		}
+diff --git a/librz/bin/format/mach0/mach0_chained_fixups.c b/librz/bin/format/mach0/mach0_chained_fixups.c
+index e7a27d3..36eb219 100644
+--- a/librz/bin/format/mach0/mach0_chained_fixups.c
++++ b/librz/bin/format/mach0/mach0_chained_fixups.c
+@@ -167,7 +167,7 @@ RZ_API RZ_OWN char *MACH0_(read_chained_symbol)(struct MACH0_(obj_t) * obj, ut32
+ 		return NULL;
+ 	}
+ 	paddr += name_offset;
+-	return rz_buf_get_nstring(obj->b, paddr, RZ_BIN_MACH0_STRING_LENGTH);
++	return rz_buf_get_nstring(obj->b, paddr, RZ_BIN_MACH0_STRING_LENGTH, false);
+ }
+ 
+ RZ_IPI bool MACH0_(parse_chained_fixups)(struct MACH0_(obj_t) * bin, ut32 offset, ut32 size) {
+diff --git a/librz/bin/pdb/pdb.h b/librz/bin/pdb/pdb.h
+index 9d8ec3a..28aaa73 100644
+--- a/librz/bin/pdb/pdb.h
++++ b/librz/bin/pdb/pdb.h
+@@ -56,11 +56,9 @@ static inline bool buf_read_u8_pascal_string(RzBuffer *b, char **result) {
+ 	if (!rz_buf_read8(b, &length)) {
+ 		return false;
+ 	}
+-	*result = RZ_NEWS0(char, length);
+-	if (!*result) {
+-		return false;
+-	}
+-	return rz_buf_read(b, (ut8 *)*result, length);
++	const size_t size = 1 + (size_t)length;
++	*result = rz_buf_get_nstring(b, rz_buf_tell(b), size, false);
++	return *result != NULL;
+ }
+ 
+ static inline bool buf_align(RzBuffer *b, ut64 alignment) {
+diff --git a/librz/bin/pdb/symbol.c b/librz/bin/pdb/symbol.c
+index ee8c6f5..6a90333 100644
+--- a/librz/bin/pdb/symbol.c
++++ b/librz/bin/pdb/symbol.c
+@@ -107,7 +107,9 @@ RZ_IPI bool PDBSymbol_parse(RzBuffer *b, PDBSymbol *symbol) {
+ 	}
+ 
+ 	return true;
++
+ err:
++	RZ_FREE(symbol->data);
+ 	return false;
+ }
+ 
+diff --git a/librz/bin/pdb/tpi.c b/librz/bin/pdb/tpi.c
+index 0839c97..fd9d1a3 100644
+--- a/librz/bin/pdb/tpi.c
++++ b/librz/bin/pdb/tpi.c
+@@ -1231,9 +1231,11 @@ static Tpi_LF_MethodList *methodlist_parse(RzBuffer *b) {
+ 			rz_pvector_push(&mlist->members, member));
+ 	}
+ 	return mlist;
++
+ err:
+ 	rz_warn_if_reached();
+-	tpi_data_free_with_kind(member, TpiKind_METHODLIST);
++	free(member);
++	tpi_data_free_with_kind(mlist, TpiKind_METHODLIST);
+ 	return NULL;
+ }
+ 
+@@ -1571,33 +1573,27 @@ RZ_IPI bool tpi_stream_parse(RzPdb *pdb, RzPdbMsfStream *stream) {
+ 		RZ_LOG_ERROR("Corrupted TPI stream.\n");
+ 		return false;
+ 	}
+-	RzPdbTpiType *type = NULL;
+-	RzBuffer *b = NULL;
+ 	for (ut32 index = s->header.TypeIndexBegin; index < s->header.TypeIndexEnd; index++) {
+ 		ut16 length = 0;
+ 		if (!rz_buf_read_le16(steam_buffer, &length)) {
+-			goto err;
++			return false;
+ 		}
+-		b = NULL;
+-		b = buf_take(steam_buffer, length);
++
++		RzBuffer *b = buf_take(steam_buffer, length);
+ 		if (!b) {
+-			goto err;
++			rz_buf_free(b);
++			return false;
+ 		}
+ 
+-		type = NULL;
+-		type = RzPdbTpiType_from_buf(b, index, length);
++		RzPdbTpiType *type = RzPdbTpiType_from_buf(b, index, length);
+ 		if (!type) {
+-			goto err;
++			rz_warn_if_reached();
++			rz_buf_free(b);
++			tpi_type_free(type);
++			return false;
+ 		}
+ 		rz_buf_free(b);
+-		b = NULL;
+ 		rz_rbtree_insert(&s->types, &type->index, &type->rb, tpi_type_node_cmp, NULL);
+-		continue;
+-	err:
+-		rz_warn_if_reached();
+-		rz_buf_free(b);
+-		tpi_type_free(type);
+-		return false;
+ 	}
+ 	return true;
+ }
+diff --git a/librz/core/cmd/cmd_shell.c b/librz/core/cmd/cmd_shell.c
+index 105515e..d1a828f 100644
+--- a/librz/core/cmd/cmd_shell.c
++++ b/librz/core/cmd/cmd_shell.c
+@@ -352,11 +352,48 @@ RZ_IPI RzCmdStatus rz_cmd_shell_echo_handler(RzCore *core, int argc, const char
+ 
+ // cp
+ RZ_IPI RzCmdStatus rz_cmd_shell_cp_handler(RzCore *core, int argc, const char **argv) {
+-	bool rc = rz_file_copy(argv[1], argv[2]);
+-	if (!rc) {
++	const char *src = argv[1];
++	const char *dst = argv[2];
++	char *tmp = NULL;
++
++	if (rz_file_is_directory(dst)) {
++		const char *basename = rz_file_basename(src);
++		dst = tmp = rz_str_newf(RZ_JOIN_2_PATHS("%s", "%s"), dst, basename);
++		if (!tmp) {
++			RZ_LOG_ERROR("Failed allocate memory for new destination path\n");
++			return RZ_CMD_STATUS_ERROR;
++		}
++	}
++
++	bool ok = rz_file_copy(src, dst);
++	if (!ok) {
+ 		RZ_LOG_ERROR("Failed to copy %s to %s\n", argv[1], argv[2]);
+ 	}
+-	return rc ? RZ_CMD_STATUS_OK : RZ_CMD_STATUS_ERROR;
++	free(tmp);
++
++	return ok ? RZ_CMD_STATUS_OK : RZ_CMD_STATUS_ERROR;
++}
++
++// mv
++RZ_IPI RzCmdStatus rz_cmd_shell_mv_handler(RzCore *core, int argc, const char **argv) {
++	const char *src = argv[1];
++	const char *dst = argv[2];
++	char *tmp = NULL;
++
++	if (rz_file_is_directory(dst)) {
++		const char *basename = rz_file_basename(src);
++		dst = tmp = rz_str_newf(RZ_JOIN_2_PATHS("%s", "%s"), dst, basename);
++		if (!tmp) {
++			RZ_LOG_ERROR("Failed allocate memory for new destination path\n");
++			return RZ_CMD_STATUS_ERROR;
++		}
++	}
++
++	// TODO: if we want to support directories we need to iterate over subdir and copy+delete the files they cointains.
++	bool ok = rz_file_move(src, dst);
++	free(tmp);
++
++	return ok ? RZ_CMD_STATUS_OK : RZ_CMD_STATUS_ERROR;
+ }
+ 
+ // cd
+@@ -416,14 +453,6 @@ RZ_IPI RzCmdStatus rz_cmd_shell_cat_handler(RzCore *core, int argc, const char *
+ 	return RZ_CMD_STATUS_OK;
+ }
+ 
+-// mv
+-RZ_IPI RzCmdStatus rz_cmd_shell_mv_handler(RzCore *core, int argc, const char **argv) {
+-	char *input = rz_str_newf("mv %s %s", argv[1], argv[2]);
+-	int ec = rz_sys_system(input);
+-	free(input);
+-	return ec == 0 ? RZ_CMD_STATUS_OK : RZ_CMD_STATUS_ERROR;
+-}
+-
+ // mkdir
+ RZ_IPI RzCmdStatus rz_cmd_shell_mkdir_handler(RzCore *core, int argc, const char **argv) {
+ 	RzStrBuf *buf = rz_strbuf_new(NULL);
+diff --git a/librz/core/rtr.c b/librz/core/rtr.c
+index ca9fa2c..20abda0 100644
+--- a/librz/core/rtr.c
++++ b/librz/core/rtr.c
+@@ -397,6 +397,11 @@ static int rz_core_rtr_gdb_cb(libgdbr_t *g, void *core_ptr, const char *cmd,
+ 		break;
+ 	case 'm':
+ 		sscanf(cmd + 1, "%" PFMT64x ",%x", &m_off, &ret);
++		if (ret < 1) {
++			return -1;
++		} else if (ret > max_len) {
++			ret = max_len;
++		}
+ 		if (rz_io_read_at_mapped(core->io, m_off, (ut8 *)out_buf, ret)) {
+ 			return ret;
+ 		}
+diff --git a/librz/core/rtr_http.c b/librz/core/rtr_http.c
+index 3e824e5..79989bc 100644
+--- a/librz/core/rtr_http.c
++++ b/librz/core/rtr_http.c
+@@ -489,6 +489,8 @@ static int rz_core_rtr_http_run(RzCore *core, bool open_browser) {
+ 
+ 		if (!rs->auth) {
+ 			rz_socket_http_response(rs, 401, "", 0, NULL);
++			rz_socket_http_close(rs);
++			continue;
+ 		}
+ 
+ 		if (rz_config_get_i(core->config, "http.verbose")) {
+diff --git a/librz/include/rz_util/rz_buf.h b/librz/include/rz_util/rz_buf.h
+index 4963304..a78275f 100644
+--- a/librz/include/rz_util/rz_buf.h
++++ b/librz/include/rz_util/rz_buf.h
+@@ -119,8 +119,8 @@ RZ_API RZ_OWN RzBuffer *rz_buf_new_with_string(RZ_NONNULL const char *msg);
+ 
+ /* methods */
+ 
+-RZ_API RZ_OWN char *rz_buf_get_nstring(RZ_NONNULL RzBuffer *b, ut64 addr, size_t size);
+-RZ_API RZ_OWN char *rz_buf_get_string(RZ_NONNULL RzBuffer *b, ut64 addr);
++#define rz_buf_get_string(b, addr) rz_buf_get_nstring(b, addr, rz_buf_size(b), true)
++RZ_API RZ_OWN char *rz_buf_get_nstring(RZ_NONNULL RzBuffer *b, ut64 addr, size_t size, bool must_find_null);
+ RZ_API ut64 rz_buf_read_string(RZ_NONNULL RzBuffer *b, RZ_BORROW RZ_NULLABLE char **s);
+ RZ_API RZ_OWN char *rz_buf_to_string(RZ_NONNULL RzBuffer *b);
+ RZ_API RzBuffer *rz_buf_ref(RzBuffer *b);
+diff --git a/librz/include/rz_util/rz_file.h b/librz/include/rz_util/rz_file.h
+index 33e53c4..a3473a8 100644
+--- a/librz/include/rz_util/rz_file.h
++++ b/librz/include/rz_util/rz_file.h
+@@ -70,7 +70,8 @@ RZ_API RZ_OWN char *rz_file_slurp_lines_from_bottom(const char *file, int line);
+ RZ_API int rz_file_mkstemp(RZ_NULLABLE const char *prefix, char **oname);
+ RZ_API char *rz_file_tmpdir(void);
+ RZ_API char *rz_file_readlink(const char *path);
+-RZ_API bool rz_file_copy(const char *src, const char *dst);
++RZ_API bool rz_file_copy(RZ_NONNULL const char *src, RZ_NONNULL const char *dst);
++RZ_API bool rz_file_move(RZ_NONNULL const char *src, RZ_NONNULL const char *dst);
+ RZ_API RzList /*<char *>*/ *rz_file_globsearch(const char *globbed_path, int maxdepth);
+ RZ_API bool rz_file_deflate(RZ_NONNULL const char *src, RZ_NONNULL const char *dst);
+ RZ_API bool rz_file_inflate(RZ_NONNULL const char *src, RZ_NONNULL const char *dst);
+diff --git a/librz/sign/flirt.c b/librz/sign/flirt.c
+index 7c1083c..3a8d36a 100644
+--- a/librz/sign/flirt.c
++++ b/librz/sign/flirt.c
+@@ -558,13 +558,19 @@ static bool node_match_functions(RzAnalysis *analysis, const RzFlirtNode *root_n
+ 	return ret;
+ }
+ 
++/**
++ * \brief      Parses a module tail bytes of the signature
++ *
++ * \param      module  The module to fill
++ * \param      b       The parsing status
++ *
++ * \return     On success returns true, otherwise false
++ */
+ static ut8 read_module_tail_bytes(RzFlirtModule *module, ParseStatus *b) {
+-	/* parses a module tail bytes */
+-	/* returns false on parsing error */
+-	int i;
+-	ut32 number_of_tail_bytes;
+ 	RzFlirtTailByte *tail_byte = NULL;
+-	if (!(module->tail_bytes = rz_list_newf((RzListFree)free))) {
++	size_t number_of_tail_bytes = 0;
++	RzList *tail_bytes = rz_list_newf((RzListFree)free);
++	if (!tail_bytes) {
+ 		RZ_LOG_ERROR("FLIRT: failed to allocate tail bytes list.\n");
+ 		goto err_exit;
+ 	}
+@@ -583,14 +589,16 @@ static ut8 read_module_tail_bytes(RzFlirtModule *module, ParseStatus *b) {
+ 			RZ_LOG_ERROR("FLIRT: failed to read referenced function count because EOF (version > 9).\n");
+ 			goto err_exit;
+ 		}
+-	} else { // suppose there's only one
++	} else {
++		// there is only one tail byte pre v8
+ 		number_of_tail_bytes = 1;
+ 	}
+ 
+-	for (i = 0; i < number_of_tail_bytes; i++) {
++	for (size_t i = 0; i < number_of_tail_bytes; i++) {
+ 		tail_byte = RZ_NEW0(RzFlirtTailByte);
+ 		if (!tail_byte) {
+-			return false;
++			RZ_LOG_ERROR("FLIRT: failed to allocate memory for tail byte.\n");
++			goto err_exit;
+ 		}
+ 		if (b->version >= 9) {
+ 			/*/!\ XXX don't trust ./zipsig output because it will write a version 9 header, but keep the old version offsets*/
+@@ -611,15 +619,16 @@ static ut8 read_module_tail_bytes(RzFlirtModule *module, ParseStatus *b) {
+ 			RZ_LOG_ERROR("FLIRT: failed to read tail byte value because EOF.\n");
+ 			goto err_exit;
+ 		}
+-		rz_list_append(module->tail_bytes, tail_byte);
++		rz_list_append(tail_bytes, tail_byte);
+ 		sig_dbg("dbg: read tail byte: %04X: %02X\n", tail_byte->offset, tail_byte->value);
+ 	}
+ 
++	module->tail_bytes = tail_bytes;
+ 	return true;
+ 
+ err_exit:
+ 	free(tail_byte);
+-	rz_list_free(module->tail_bytes);
++	rz_list_free(tail_bytes);
+ 	return false;
+ }
+ 
+diff --git a/librz/util/buf.c b/librz/util/buf.c
+index 40824e2..9469458 100644
+--- a/librz/util/buf.c
++++ b/librz/util/buf.c
+@@ -676,33 +676,31 @@ RZ_API RZ_OWN RzBuffer *rz_buf_new_with_string(RZ_NONNULL const char *msg) {
+  * \param b RzBuffer pointer
+  * \param addr The address of the string
+  * \param size The max length authorized
++ * \param must_find_null When true, it must find the `\0` terminator to consider the string as valid.
+  * \return A string with a length <= size or NULL
+  *
+- * Return an heap-allocated string read from the RzBuffer b at address addr. The
+- * length depends on the first '\0' found and the arguments size in the buffer.
+- * If there is no '\0' in the buffer, there is no string, thus NULL is returned.
++ * Return an heap-allocated string read from the RzBuffer b at address addr.
+  */
+-RZ_API RZ_OWN char *rz_buf_get_nstring(RZ_NONNULL RzBuffer *b, ut64 addr, size_t size) {
++RZ_API RZ_OWN char *rz_buf_get_nstring(RZ_NONNULL RzBuffer *b, ut64 addr, size_t size, bool must_find_null) {
+ 	rz_return_val_if_fail(b, NULL);
+ 
++	bool found_null = false;
+ 	RzStrBuf *buf = rz_strbuf_new(NULL);
+ 
+-	while (true) {
++	while (size > 0) {
+ 		char tmp[GET_STRING_BUFFER_SIZE + 1];
+ 		st64 r = rz_buf_read_at(b, addr, (ut8 *)tmp, sizeof(tmp) - 1);
+ 		if (r < 1) {
+-			rz_strbuf_free(buf);
+-			return NULL;
++			break;
+ 		}
+ 
+ 		size_t count = rz_str_nlen(tmp, r);
+-		rz_strbuf_append_n(buf, tmp, count);
+-
++		found_null = count != r;
+ 		if (count > size) {
+-			rz_strbuf_free(buf);
+-			return NULL;
++			count = size;
+ 		}
+ 
++		rz_strbuf_append_n(buf, tmp, count);
+ 		if (count != r) {
+ 			break;
+ 		}
+@@ -711,26 +709,15 @@ RZ_API RZ_OWN char *rz_buf_get_nstring(RZ_NONNULL RzBuffer *b, ut64 addr, size_t
+ 		size -= count;
+ 	}
+ 
++	if (must_find_null && !found_null) {
++		rz_strbuf_free(buf);
++		return NULL;
++	}
++
+ 	char *result = rz_strbuf_drain(buf);
+ 	return result;
+ }
+ 
+-/**
+- * \brief Get a string from the buffer
+- * \param b RzBuffer pointer
+- * \param addr The address of the string
+- * \return A string with a length <= size or NULL
+- *
+- * Return an heap-allocated string read from the RzBuffer b at address addr. The
+- * length depends on the first '\0' found in the buffer. If there is no '\0' in
+- * the buffer, there is no string, thus NULL is returned.
+- */
+-RZ_API RZ_OWN char *rz_buf_get_string(RZ_NONNULL RzBuffer *b, ut64 addr) {
+-	rz_return_val_if_fail(b, NULL);
+-
+-	return rz_buf_get_nstring(b, addr, rz_buf_size(b));
+-}
+-
+ /**
+  * \brief Get a string from the buffer
+  * \param b RzBuffer pointer
+diff --git a/librz/util/file.c b/librz/util/file.c
+index a66ac8c..68b4cb1 100644
+--- a/librz/util/file.c
++++ b/librz/util/file.c
+@@ -1206,8 +1206,17 @@ RZ_API char *rz_file_tmpdir(void) {
+ 	return path;
+ }
+ 
+-RZ_API bool rz_file_copy(const char *src, const char *dst) {
+-	/* TODO: implement in C */
++/**
++ * \brief      Copies a file from a source path to a destination.
++ *
++ * \param[in]  src   The source path
++ * \param[in]  dst   The destination ath
++ *
++ * \return     On success returns true, otherwise false.
++ */
++RZ_API bool rz_file_copy(RZ_NONNULL const char *src, RZ_NONNULL const char *dst) {
++	rz_return_val_if_fail(src && dst, false);
++
+ 	/* TODO: Use NO_CACHE for iOS dyldcache copying */
+ #if HAVE_COPYFILE
+ 	return copyfile(src, dst, 0, COPYFILE_DATA | COPYFILE_XATTR) != -1;
+@@ -1250,15 +1259,80 @@ RZ_API bool rz_file_copy(const char *src, const char *dst) {
+ 	free(d);
+ 	return ret;
+ #else
+-	char *src2 = rz_str_replace(rz_str_dup(src), "'", "\\'", 1);
+-	char *dst2 = rz_str_replace(rz_str_dup(dst), "'", "\\'", 1);
+-	int rc = rz_sys_cmdf("cp -f '%s' '%s'", src2, dst2);
+-	free(src2);
+-	free(dst2);
+-	return rc == 0;
++	if (rz_file_exists(dst)) {
++		if (!rz_file_is_regular(dst)) {
++			RZ_LOG_ERROR("rz_file_copy: '%s' is not a file\n", dst);
++			return false;
++		} else if (!rz_file_rm(dst)) {
++			RZ_LOG_ERROR("rz_file_copy: cannot remove '%s' before copying\n", dst);
++			return false;
++		}
++	}
++
++	ut8 buffer[0x100000]; // 1mb
++	FILE *input = fopen(src, "rb");
++	if (!input) {
++		RZ_LOG_ERROR("rz_file_copy: Failed to open %s\n", src);
++		return false;
++	}
++
++	FILE *output = fopen(dst, "wb");
++	if (!output) {
++		RZ_LOG_ERROR("rz_file_copy: Failed to open %s\n", dst);
++		fclose(input);
++		return false;
++	}
++
++	do {
++		ssize_t n_bytes = fread(buffer, 1, sizeof(buffer), input);
++		if (n_bytes < 1) {
++			break;
++		}
++		fwrite(buffer, 1, n_bytes, output);
++	} while (n_bytes == sizeof(buffer));
++
++	fclose(input);
++	fclose(output);
++	return true;
+ #endif
+ }
+ 
++/**
++ * \brief      Moves a file from a source path to a destination by copying the contents and later removing the source.
++ *
++ * \param[in]  src   The source path
++ * \param[in]  dst   The destination ath
++ *
++ * \return     On success returns true, otherwise false.
++ */
++RZ_API bool rz_file_move(RZ_NONNULL const char *src, RZ_NONNULL const char *dst) {
++	rz_return_val_if_fail(src && dst, false);
++
++	if (!rz_file_is_regular(src)) {
++		RZ_LOG_ERROR("rz_file_move: '%s' is not a file\n", src);
++		return false;
++	}
++
++	if (rz_file_exists(dst)) {
++		if (!rz_file_is_regular(dst)) {
++			RZ_LOG_ERROR("rz_file_move: '%s' is not a file\n", dst);
++			return false;
++		} else if (!rz_file_rm(dst)) {
++			RZ_LOG_ERROR("rz_file_move: cannot remove '%s' before moving\n", dst);
++			return false;
++		}
++	}
++
++	if (!rz_file_copy(src, dst)) {
++		RZ_LOG_ERROR("rz_file_move: cannot copy '%s' to '%s'\n", src, dst);
++		return false;
++	} else if (!rz_file_rm(src)) {
++		RZ_LOG_WARN("rz_file_move: cannot remove '%s'\n", src);
++	}
++
++	return true;
++}
++
+ static void recursive_search_glob(const char *path, const char *glob, RzList /*<char *>*/ *list, int depth) {
+ 	if (depth < 1) {
+ 		return;
+diff --git a/subprojects/rzgdb/include/gdbclient/responses.h b/subprojects/rzgdb/include/gdbclient/responses.h
+index 833aa38..8c9c2b2 100644
+--- a/subprojects/rzgdb/include/gdbclient/responses.h
++++ b/subprojects/rzgdb/include/gdbclient/responses.h
+@@ -30,7 +30,7 @@ int handle_setbp(libgdbr_t *g);
+ int handle_removebp(libgdbr_t *g);
+ int handle_attach(libgdbr_t *g);
+ int handle_vFile_open(libgdbr_t *g);
+-int handle_vFile_pread(libgdbr_t *g, ut8 *buf);
++int handle_vFile_pread(libgdbr_t *g, ut8 *buf, size_t buf_len);
+ int handle_vFile_close(libgdbr_t *g);
+ int handle_stop_reason(libgdbr_t *g);
+ 
+diff --git a/subprojects/rzgdb/src/gdbclient/core.c b/subprojects/rzgdb/src/gdbclient/core.c
+index 7a30aad..7cc74dc 100644
+--- a/subprojects/rzgdb/src/gdbclient/core.c
++++ b/subprojects/rzgdb/src/gdbclient/core.c
+@@ -1546,7 +1546,7 @@ int gdbr_read_file(libgdbr_t *g, ut8 *buf, ut64 max_len) {
+ 			ret = -1;
+ 			goto end;
+ 		}
+-		if ((ret1 = handle_vFile_pread(g, buf + ret)) < 0) {
++		if ((ret1 = handle_vFile_pread(g, buf + ret, max_len - ret)) < 0) {
+ 			ret = ret1;
+ 			goto end;
+ 		}
+diff --git a/subprojects/rzgdb/src/gdbclient/responses.c b/subprojects/rzgdb/src/gdbclient/responses.c
+index 3ddff5d..ca594d1 100644
+--- a/subprojects/rzgdb/src/gdbclient/responses.c
++++ b/subprojects/rzgdb/src/gdbclient/responses.c
+@@ -142,7 +142,7 @@ int handle_vFile_open(libgdbr_t *g) {
+ 	return send_ack(g);
+ }
+ 
+-int handle_vFile_pread(libgdbr_t *g, ut8 *buf) {
++int handle_vFile_pread(libgdbr_t *g, ut8 *buf, size_t buf_len) {
+ 	send_ack(g);
+ 	char *ptr;
+ 	int len;
+@@ -163,6 +163,8 @@ int handle_vFile_pread(libgdbr_t *g, ut8 *buf) {
+ 	// Again, this is probably the end of file
+ 	if (len == 0) {
+ 		return 0;
++	} else if (len > buf_len) {
++		len = buf_len;
+ 	}
+ 	if (!(ptr = strchr(g->data, ';')) || ptr >= g->data + g->data_len) {
+ 		return -1;
+diff --git a/subprojects/rzgdb/src/gdbclient/xml.c b/subprojects/rzgdb/src/gdbclient/xml.c
+index 25a24e1..a6d1c5e 100644
+--- a/subprojects/rzgdb/src/gdbclient/xml.c
++++ b/subprojects/rzgdb/src/gdbclient/xml.c
+@@ -391,6 +391,10 @@ static int gdbr_parse_processes_xml(libgdbr_t *g, char *xml_data, ut64 len, int
+ 		column += sizeof("<column name=\"pid\">") - 1;
+ 		column_data_len = column_end - column;
+ 
++		if (column_data_len > MAX_PID_CHARS) {
++			column_data_len = MAX_PID_CHARS;
++		}
++
+ 		memcpy(pidstr, column, column_data_len);
+ 		pidstr[column_data_len] = '\0';
+ 
