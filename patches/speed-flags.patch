@@ -1,0 +1,146 @@
+diff --git a/librz/flag/flag.c b/librz/flag/flag.c
+index f8183d1..30012c9 100644
+--- a/librz/flag/flag.c
++++ b/librz/flag/flag.c
+@@ -93,6 +93,52 @@ static RzFlagItem *find_named(const RzFlag *f, const char *name) {
+ 	return item && !strcmp(item->name, name) ? item : NULL;
+ }
+ 
++static ut32 home_slot(const RzFlag *f, ut64 off) {
++	return (ut32)((off * 0x9e3779b97f4a7c15ULL) >> 32) & (f->at_off_size - 1);
++}
++
++// the slot of the flags at off, or the empty one where they belong. a quarter to a half of the slots is in use.
++static RzFlagsAtOffset **find_slot(const RzFlag *f, ut64 off) {
++	ut32 i = home_slot(f, off);
++	while (f->at_off[i] && f->at_off[i]->off != off) {
++		i = (i + 1) & (f->at_off_size - 1);
++	}
++	return &f->at_off[i];
++}
++
++static bool add_slot(RzFlag *f, RzFlagsAtOffset *flags) {
++	if (rz_skiplist_length(f->by_off) >= f->at_off_size / 2) {
++		RzFlag grown = { .at_off_size = f->at_off_size * 2 };
++		grown.at_off = RZ_NEWS0(RzFlagsAtOffset *, grown.at_off_size);
++		if (!grown.at_off) {
++			return false;
++		}
++		for (ut32 i = 0; i < f->at_off_size; i++) {
++			if (f->at_off[i]) {
++				*find_slot(&grown, f->at_off[i]->off) = f->at_off[i];
++			}
++		}
++		free(f->at_off);
++		f->at_off = grown.at_off;
++		f->at_off_size = grown.at_off_size;
++	}
++	*find_slot(f, flags->off) = flags;
++	return true;
++}
++
++static void remove_slot(RzFlag *f, ut64 off) {
++	const ut32 mask = f->at_off_size - 1;
++	ut32 gap = find_slot(f, off) - f->at_off;
++	for (ut32 i = (gap + 1) & mask; f->at_off[i]; i = (i + 1) & mask) {
++		// a search that starts behind the gap doesn't need the entry in it.
++		if (((i - home_slot(f, f->at_off[i]->off)) & mask) >= ((i - gap) & mask)) {
++			f->at_off[gap] = f->at_off[i];
++			gap = i;
++		}
++	}
++	f->at_off[gap] = NULL;
++}
++
+ /**
+  * \brief Find an offset entry in the manager's skiplist.
+  * \param dir -1 for an offset <= off, 0 for an exact match, 1 for an offset >= off.
+@@ -101,10 +147,10 @@ static RzFlagItem *find_named(const RzFlag *f, const char *name) {
+ static RZ_BORROW RzFlagsAtOffset *rz_flag_get_nearest_list(RZ_BORROW RZ_NONNULL RzFlag *f, ut64 off, int dir) {
+ 	rz_return_val_if_fail(f, NULL);
+ 	RzFlagsAtOffset key = { .off = off };
+-	RzFlagsAtOffset *flags = (dir >= 0)
+-		? rz_skiplist_get_geq(f->by_off, &key)
+-		: rz_skiplist_get_leq(f->by_off, &key);
+-	return (dir == 0 && flags && flags->off != off) ? NULL : flags;
++	if (!dir) {
++		return *find_slot(f, off);
++	}
++	return dir > 0 ? rz_skiplist_get_geq(f->by_off, &key) : rz_skiplist_get_leq(f->by_off, &key);
+ }
+ 
+ static bool remove_from_offset(RzFlag *f, RzFlagsAtOffset *flags, RzFlagItem *item) {
+@@ -112,6 +158,7 @@ static bool remove_from_offset(RzFlag *f, RzFlagsAtOffset *flags, RzFlagItem *it
+ 		return false;
+ 	}
+ 	if (rz_list_empty(flags->flags)) {
++		remove_slot(f, flags->off);
+ 		rz_skiplist_delete(f->by_off, flags);
+ 	}
+ 	return true;
+@@ -149,13 +196,14 @@ static RZ_BORROW RzFlagsAtOffset *flags_at_offset(RZ_BORROW RZ_NONNULL RzFlag *f
+ 		return NULL;
+ 	}
+ 
++	res->off = off;
+ 	res->flags = rz_list_new();
+-	if (!res->flags) {
++	if (!res->flags || !add_slot(f, res)) {
++		rz_list_free(res->flags);
+ 		free(res);
+ 		return NULL;
+ 	}
+ 
+-	res->off = off;
+ 	rz_skiplist_insert(f->by_off, res);
+ 	return res;
+ }
+@@ -273,8 +321,10 @@ RZ_API RZ_OWN RzFlag *rz_flag_new(void) {
+ 	if (!f) {
+ 		return NULL;
+ 	}
++	f->at_off_size = 64;
++	f->at_off = RZ_NEWS0(RzFlagsAtOffset *, f->at_off_size);
+ 	f->num = rz_num_new(&num_callback, &str_callback, f);
+-	if (!f->num) {
++	if (!f->num || !f->at_off) {
+ 		rz_flag_free(f);
+ 		return NULL;
+ 	}
+@@ -350,6 +400,7 @@ RZ_API void rz_flag_free(RZ_OWN RZ_NULLABLE RzFlag *f) {
+ 		return;
+ 	}
+ 	rz_skiplist_free(f->by_off);
++	free(f->at_off);
+ 	ht_sp_free(f->ht_name);
+ 	sdb_free(f->tags);
+ 	rz_spaces_fini(&f->spaces);
+@@ -997,6 +1048,7 @@ RZ_API bool rz_flag_unset_all_off(RzFlag *f, ut64 off) {
+ 		ht_sp_delete(f->ht_name, item->name);
+ 		unset = true;
+ 	}
++	remove_slot(f, off);
+ 	rz_skiplist_delete(f->by_off, flags);
+ 	return unset;
+ }
+@@ -1041,6 +1093,7 @@ RZ_API void rz_flag_unset_all(RzFlag *f) {
+ 	ht_sp_free(f->ht_name);
+ 	f->ht_name = ht_sp_new(HT_STR_DUP, NULL, (HtSPFreeValue)rz_flag_item_free);
+ 	rz_skiplist_purge(f->by_off);
++	memset(f->at_off, 0, f->at_off_size * sizeof(*f->at_off));
+ 	rz_spaces_fini(&f->spaces);
+ 	new_spaces(f);
+ }
+diff --git a/librz/include/rz_flag.h b/librz/include/rz_flag.h
+index deca8a4..f11ae85 100644
+--- a/librz/include/rz_flag.h
++++ b/librz/include/rz_flag.h
+@@ -51,6 +51,8 @@ typedef struct rz_flag_t {
+ 	Sdb *tags;
+ 	RzNum *num;
+ 	RzSkipList *by_off; /* flags sorted by offset, value=RzFlagsAtOffset */
++	RzFlagsAtOffset **at_off; /* hash table of the values in by_off */
++	ut32 at_off_size; /* slots in at_off, a power of two */
+ 	HtSP *ht_name; /* hashmap key=item name, value=RzFlagItem * */
+ 	RzList /*<RzFlagZoneItem *>*/ *zones;
+ } RzFlag;
