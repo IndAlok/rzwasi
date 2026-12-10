@@ -1,0 +1,121 @@
+diff --git a/src/core_ghidra.cpp b/src/core_ghidra.cpp
+index 2575cb8..4342d70 100644
+--- a/src/core_ghidra.cpp
++++ b/src/core_ghidra.cpp
+@@ -308,6 +308,90 @@ static bool AddReadArguments(Funcdata *func)
+ 	return true;
+ }
+ 
++// rizin ends a function at the jump when a load stands before it, so what the slot behind that jump reads is no argument for it.
++static bool LosesSlot(Funcdata *func)
++{
++	RzCoreLock core(dynamic_cast<RizinArchitecture *>(func->getArch())->getCore());
++	const RzAnalysisFunction *function = rz_analysis_get_function_at(core->analysis, func->getAddress().getOffset());
++	void **it;
++	if(!function)
++		return false;
++	rz_pvector_foreach(function->bbs, it)
++	{
++		RzAnalysisBlock *block = static_cast<RzAnalysisBlock *>(*it);
++		const ut64 last = block->ninstr > 0 ? rz_analysis_block_get_op_addr(block, block->ninstr - 1) : UT64_MAX;
++		RzAnalysisOp *op = last == UT64_MAX ? nullptr : rz_core_analysis_op(core, last, RZ_ANALYSIS_OP_MASK_BASIC);
++		const bool loses = op && (op->type & RZ_ANALYSIS_OP_TYPE_MASK) == RZ_ANALYSIS_OP_TYPE_RET && op->delay > 0
++			&& last + op->size == block->addr + block->size;
++		rz_analysis_op_free(op);
++		if(loses)
++			return true;
++	}
++	return false;
++}
++
++// a function of another file has only a place here, without code.
++static bool HasCode(Funcdata *func)
++{
++	RzCoreLock core(dynamic_cast<RizinArchitecture *>(func->getArch())->getCore());
++	return rz_io_is_valid_offset(core->io, func->getAddress().getOffset(), RZ_PERM_X);
++}
++
++// a function whose arguments rizin does not know takes the registers that its code reads. calls that were given others get those.
++static bool AddArgumentsOfCalls(Funcdata *func, Action *action)
++{
++	std::map<Funcdata *, std::vector<FuncCallSpecs *>> callees;
++	for(int4 i = 0; i < func->numCalls(); i++)
++	{
++		FuncCallSpecs *call = func->getCallSpecs(i);
++		Funcdata *callee = call->getFuncdata();
++		if(callee && callee != func && HasCode(callee) && (!callee->getFuncProto().isInputLocked() || LosesSlot(callee)))
++			callees[callee].push_back(call);
++	}
++	bool changed = false;
++	for(const auto &[callee, calls] : callees)
++	{
++		FuncProto &proto = callee->getFuncProto();
++		try
++		{
++			action->reset(*callee);
++			const bool read = action->perform(*callee) >= 0;
++			if(proto.isInputLocked())
++			{
++				changed |= read && AddReadArguments(callee);
++				func->getArch()->clearAnalysis(callee);
++				continue;
++			}
++			bool done = read && proto.numParams() > 0, differs = false;
++			for(FuncCallSpecs *call : calls)
++			{
++				ParamActive *given = call->getActiveInput();
++				int4 found = 0;
++				for(int4 i = 0; i < given->getNumTrials(); i++)
++				{
++					const ParamTrial &trial = given->getTrial(i);
++					for(int4 j = 0; j < proto.numParams(); j++)
++						found += proto.getParam(j)->getAddress() == trial.getAddress();
++				}
++				differs |= found != proto.numParams() || found != given->getNumTrials();
++				// one that calls others may hand on what it does not read itself.
++				done &= !callee->numCalls() || found == given->getNumTrials();
++			}
++			if(done)
++			{
++				proto.setInputLock(true);
++				changed |= differs;
++			}
++		}
++		catch(const LowlevelError &)
++		{
++			// its own text says why, the call stays as it was.
++		}
++		func->getArch()->clearAnalysis(callee);
++	}
++	return changed;
++}
++
+ static void Decompile(RzCore *core, ut64 addr, DecompileMode mode, std::stringstream &out_stream, RzAnnotatedCode **out_code)
+ {
+ 	RzAnalysisFunction *function = rz_analysis_get_fcn_in(core->analysis, addr, RZ_ANALYSIS_FCN_TYPE_NULL);
+@@ -331,13 +415,15 @@ static void Decompile(RzCore *core, ut64 addr, DecompileMode mode, std::stringst
+ 	arch.getCore()->sleepBegin();
+ 	auto action = arch.allacts.getCurrent();
+ 	int res;
++	std::vector<std::string> warnings; // of this function, not of those it calls
+ #ifndef DEBUG_EXCEPTIONS
+ 	try
+ 	{
+ #endif
+ 		action->reset(*func);
+ 		res = action->perform(*func);
+-		if(res >= 0 && AddReadArguments(func))
++		warnings = arch.getWarnings();
++		if(res >= 0 && (AddReadArguments(func) | AddArgumentsOfCalls(func, action)))
+ 		{
+ 			arch.clearAnalysis(func);
+ 			action->reset(*func);
+@@ -362,7 +448,7 @@ static void Decompile(RzCore *core, ut64 addr, DecompileMode mode, std::stringst
+ 	}*/
+ 	if(cfg_var_verbose.Get(core->config))
+ 	{
+-		for(const auto &warning : arch.getWarnings())
++		for(const auto &warning : warnings)
+ 			func->warningHeader("[rz-ghidra] " + warning);
+ 	}
+ 	switch (mode)

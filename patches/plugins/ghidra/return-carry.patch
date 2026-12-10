@@ -1,0 +1,69 @@
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/expression.hh b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/expression.hh
+index e476310..f53cb6a 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/expression.hh
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/expression.hh
+@@ -64,7 +64,8 @@ struct TraverseNode {
+     indirect = 2,	///< Main path traverses an INDIRECT
+     indirectalt = 4,	///< Alternate path traverses an INDIRECT
+     lsb_truncated = 8,	///< Least significant byte(s) of original value have been truncated
+-    concat_high = 0x10	///< Original value has been concatented as \e most significant portion
++    concat_high = 0x10,	///< Original value has been concatented as \e most significant portion
++    carry = 0x20	///< Alternate path is the carry of the addition that made the original value
+   };
+   const Varnode *vn;		///< Varnode at the point of traversal
+   uint4 flags;			///< Flags associated with the node
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/funcdata_varnode.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/funcdata_varnode.cc
+index a19a859..d891f0c 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/funcdata_varnode.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/funcdata_varnode.cc
+@@ -1812,6 +1812,28 @@ bool Funcdata::checkCallDoubleUse(const PcodeOp *opmatch,const PcodeOp *op,const
+   return false;
+ }
+ 
++/// \brief test if a comparison is the carry of the addition that made the given Varnode
++///
++/// a processor without a carry flag compares the sum with what was added. the half above gets it.
++/// \param vn is the given Varnode
++/// \param op is a PcodeOp that reads it
++static bool isCarryOf(const Varnode *vn,const PcodeOp *op)
++
++{
++  if (op->code() != CPUI_INT_LESS || op->getIn(0) != vn || !vn->isWritten()) return false;
++  const PcodeOp *sum = vn->getDef();
++  if (sum->code() != CPUI_INT_ADD) return false;
++  const Varnode *added = op->getIn(1);
++  while(added->isWritten() && added->getDef()->code() == CPUI_COPY)
++    added = added->getDef()->getIn(0);
++  for(int4 i=0;i<2;++i) {
++    const Varnode *part = sum->getIn(i);
++    if (part == added) return true;
++    if (part->isConstant() && added->isConstant() && part->getOffset() == added->getOffset()) return true;
++  }
++  return false;
++}
++
+ /// \brief Test if the given Varnode seems to only be used by a CALL
+ ///
+ /// Part of testing whether a Varnode makes sense as parameter passing storage is looking for
+@@ -1869,6 +1891,10 @@ bool Funcdata::onlyOpUse(const Varnode *invn,const PcodeOp *opmatch,const ParamT
+ 	if (opmatch->code()==CPUI_RETURN) { // Are we in a different return
+ 	  if (op->getIn(trial.getSlot())==vn) // But at the same slot
+ 	    continue;
++	  // or in the half above. the carry alone in the half below is a result of its own.
++	  if ((curFlags & TraverseNode::carry) != 0 &&
++	      trial.getSlot() == (trial.getAddress().isBigEndian() ? 2 : 1))
++	    continue;
+ 	}
+ 	else if (activeoutput != (ParamActive *)0) {	// Are we in the middle of analyzing returns
+ 	  if (op->getIn(0) != vn) {		// Unless we hold actual return value
+@@ -1898,6 +1924,10 @@ bool Funcdata::onlyOpUse(const Varnode *invn,const PcodeOp *opmatch,const ParamT
+ 	    curFlags |= TraverseNode::lsb_truncated;		// Byte(s) of original value have been thrown away
+ 	}
+ 	break;
++      case CPUI_INT_LESS:
++	if (vn == invn && isCarryOf(vn,op))
++	  curFlags |= TraverseNode::carry;
++	// fallthru
+       default:
+ 	curFlags |= TraverseNode::actionalt;
+ 	break;

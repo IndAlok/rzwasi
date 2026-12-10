@@ -1,0 +1,48 @@
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/sleigh_arch.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/sleigh_arch.cc
+index a75de00..e2a8aa6 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/sleigh_arch.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/sleigh_arch.cc
+@@ -152,6 +152,8 @@ void SleighArchitecture::loadLanguageDescription(const string &specfile,ostream
+ SleighArchitecture::~SleighArchitecture(void)
+ 
+ {
++  if (translate == (const Translate *)0)
++    translators.erase(languageindex);	// not read to the end, so the next one reads it again
+   translate = (const Translate *)0;
+ }
+ 
+@@ -439,6 +441,7 @@ SleighArchitecture::SleighArchitecture(const string &fname,const string &targ,os
+   : Architecture()
+ 
+ {
++  languageindex = -1;
+   filename = fname;
+   target = targ;
+   errorstream = estream;
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/slghsymbol.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/slghsymbol.cc
+index e62c470..c5a9a0f 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/slghsymbol.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/slghsymbol.cc
+@@ -945,7 +945,8 @@ void OperandSymbol::defineOperand(TripleSymbol *tri)
+ OperandSymbol::~OperandSymbol(void)
+ 
+ {
+-  PatternExpression::release(localexp);
++  if (localexp != (OperandValue *)0)
++    PatternExpression::release(localexp);
+   if (defexp != (PatternExpression *)0)
+     PatternExpression::release(defexp);
+ }
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/slghsymbol.hh b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/slghsymbol.hh
+index 5e8b4d3..63a17da 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/slghsymbol.hh
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/slghsymbol.hh
+@@ -326,7 +326,7 @@ private:
+   void setVariableLength(void) { flags |= variable_len; }
+   bool isVariableLength(void) const { return ((flags&variable_len)!=0); }
+ public:
+-  OperandSymbol(void) {}	// For use with decode
++  OperandSymbol(void) { localexp = (OperandValue *)0; defexp = (PatternExpression *)0; }	// For use with decode
+   OperandSymbol(const string &nm,int4 index,Constructor *ct);
+   uint4 getRelativeOffset(void) const { return reloffset; }
+   int4 getOffsetBase(void) const { return offsetbase; }

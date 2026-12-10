@@ -1,0 +1,43 @@
+diff --git a/src/core_ghidra.cpp b/src/core_ghidra.cpp
+index 1d39ba3..012615b 100644
+--- a/src/core_ghidra.cpp
++++ b/src/core_ghidra.cpp
+@@ -136,6 +136,30 @@ class Stoppable
+ 		}
+ };
+ 
++// which registers are arguments depends on asm.bits, and at a function of arm the session may still have those of thumb.
++class BitsOfFunction
++{
++	private:
++		RzCore *core;
++		const ut64 bits;
++
++		void Set(ut64 value)
++		{
++			if(rz_config_get_i(core->config, "asm.bits") != value)
++				rz_config_set_i(core->config, "asm.bits", value);
++		}
++
++	public:
++		BitsOfFunction(RzCore *core, const RzAnalysisFunction *function)
++			: core(core), bits(rz_config_get_i(core->config, "asm.bits"))
++		{
++			if(RZ_STR_EQ(rz_config_get(core->config, "asm.arch"), "arm") && bits != 64 && function->bits != 64 && function->bits > 0)
++				Set(function->bits);
++		}
++
++		~BitsOfFunction() { Set(bits); }
++};
++
+ #ifdef __EMSCRIPTEN__
+ #include <emscripten/heap.h>
+ 
+@@ -209,6 +233,7 @@ static void Decompile(RzCore *core, ut64 addr, DecompileMode mode, std::stringst
+ 	if(!function)
+ 		throw LowlevelError("No function at this offset");
+ 	Stoppable stoppable(core);
++	BitsOfFunction bits(core, function);
+ 	RizinArchitecture arch(core, cfg_var_sleighid.Get(core->config));
+ 	DocumentStorage store;
+ 	arch.max_implied_ref = cfg_var_maximplref.Get(core->config);

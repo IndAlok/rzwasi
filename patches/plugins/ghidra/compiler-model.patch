@@ -1,0 +1,110 @@
+diff --git a/src/ArchMap.cpp b/src/ArchMap.cpp
+index 4b7d225..cff1769 100644
+--- a/src/ArchMap.cpp
++++ b/src/ArchMap.cpp
+@@ -244,15 +244,22 @@ static bool LanguageHasCompiler(const std::string &base_id,
+ 	return false;
+ }
+ 
++// what code without a known format is made for, as far as the convention of rizin tells it.
++static std::string CompilerFromConvention(RzCore *core)
++{
++	const char *cc = rz_analysis_cc_default(core->analysis);
++	return cc && RZ_STR_EQ(cc, "amd64") ? "gcc" : "";
++}
++
+ std::string CompilerFromCore(RzCore *core, const std::string &base_id,
+ 			     const std::vector<LanguageDescription> &langs)
+ {
+ 	RzBinObject *bobj = rz_bin_cur_object(core->bin);
+ 	if (!bobj)
+-		return std::string();
++		return CompilerFromConvention(core);
+ 	const RzBinInfo *info = rz_bin_object_get_info(bobj);
+ 	if (!info)
+-		return std::string();
++		return CompilerFromConvention(core);
+ 
+ 	if (info->lang && RZ_STR_EQ(info->lang, "go") &&
+ 	    LanguageHasCompiler(base_id, "golang", langs)) {
+@@ -260,11 +267,11 @@ std::string CompilerFromCore(RzCore *core, const std::string &base_id,
+ 	}
+ 
+ 	if (!info->rclass)
+-		return std::string();
++		return CompilerFromConvention(core);
+ 
+ 	auto comp_it = compiler_map.find(info->rclass);
+ 	if (comp_it == compiler_map.end())
+-		return std::string();
++		return CompilerFromConvention(core);
+ 
+ 	return comp_it->second;
+ }
+diff --git a/src/RizinArchitecture.cpp b/src/RizinArchitecture.cpp
+index 6b68da1..38686db 100644
+--- a/src/RizinArchitecture.cpp
++++ b/src/RizinArchitecture.cpp
+@@ -46,6 +46,19 @@ RizinArchitecture::RizinArchitecture(RzCore *core, const std::string &sleigh_id)
+ {
+ }
+ 
++// the model of the compiler, when it begins with the same register as the convention of rizin.
++ProtoModel *RizinArchitecture::compilerModelOf(const char *cc)
++{
++	RzCoreLock core(getCore());
++	const char *first = rz_analysis_cc_exist(core->analysis, cc) && rz_analysis_cc_max_arg(core->analysis, cc) > 0
++		? rz_analysis_cc_arg(core->analysis, cc, 0) : nullptr;
++	if (!first)
++		return defaultfp;
++	const Address addr = registerAddressFromRizinReg(first);
++	const RzRegItem *reg = rz_reg_get(rz_analysis_get_reg(core->analysis), first, RZ_REG_TYPE_ANY);
++	return !addr.isInvalid() && reg && defaultfp->possibleInputParam(addr, reg->size / 8) ? defaultfp : nullptr;
++}
++
+ ProtoModel *RizinArchitecture::protoModelFromRizinCC(const char *cc)
+ {
+ 	if (!cc) {
+@@ -54,7 +67,7 @@ ProtoModel *RizinArchitecture::protoModelFromRizinCC(const char *cc)
+ 
+ 	auto it = cc_map.find(cc);
+ 	if (it == cc_map.end()) {
+-		return nullptr;
++		return compilerModelOf(cc);
+ 	}
+ 
+ 	auto protoIt = protoModels.find(it->second);
+diff --git a/src/RizinArchitecture.h b/src/RizinArchitecture.h
+index 8891b05..5a75ac1 100644
+--- a/src/RizinArchitecture.h
++++ b/src/RizinArchitecture.h
+@@ -24,6 +24,7 @@ class RizinArchitecture : public ghidra::SleighArchitecture
+ 		bool rawptr = false;
+ 
+ 		void loadRegisters(const ghidra::Translate *translate);
++		ghidra::ProtoModel *compilerModelOf(const char *cc);
+ 
+ 	public:
+ 		explicit RizinArchitecture(RzCore *core, const std::string &sleigh_id);
+diff --git a/src/RizinTypeFactory.cpp b/src/RizinTypeFactory.cpp
+index 4771ee3..1b1f77b 100644
+--- a/src/RizinTypeFactory.cpp
++++ b/src/RizinTypeFactory.cpp
+@@ -132,8 +132,6 @@ static type_metatype metatypeOfTypeclass(RzTypeTypeclass tc)
+ 			return TYPE_INT;
+ 		case RZ_TYPE_TYPECLASS_FLOATING:
+ 			return TYPE_FLOAT;
+-		case RZ_TYPE_TYPECLASS_NONE:
+-			return TYPE_VOID;
+ 		default:
+ 			return TYPE_UNKNOWN;
+ 	}
+@@ -278,7 +276,7 @@ Datatype *RizinTypeFactory::fromRzTypeInternal(const RzType *ctype, string *erro
+ 				rz_mem_free(tstr);
+ 				return nullptr;
+ 			}
+-			Datatype *outtype = nullptr;
++			Datatype *outtype = getTypeVoid(); // debug information names no result for `void`
+ 			if(callable->ret)
+ 			{
+ 				outtype = fromRzTypeInternal(callable->ret, error, stack_types, prototype, refd);

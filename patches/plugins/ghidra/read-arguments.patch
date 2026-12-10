@@ -1,0 +1,100 @@
+diff --git a/src/core_ghidra.cpp b/src/core_ghidra.cpp
+index cfff0ff..2575cb8 100644
+--- a/src/core_ghidra.cpp
++++ b/src/core_ghidra.cpp
+@@ -232,6 +232,82 @@ static void ApplyPrintCConfig(RzConfig *cfg, PrintC *print_c)
+ 	print_c->setMaxLineSize(cfg_var_linelen.Get(cfg));
+ }
+ 
++// adds the arguments that the code reads from registers and rizin has not seen, as behind a table of jumps.
++static bool AddReadArguments(Funcdata *func)
++{
++	FuncProto &proto = func->getFuncProto();
++	if(!proto.isInputLocked() || proto.isModelUnknown())
++		return false;
++	const ProtoModel *model = func->getArch()->getModel(proto.getModelName());
++	ParamActive active(false);
++	auto add = [&active](const Address &addr, int4 size) {
++		active.registerTrial(addr, size);
++		active.getTrial(active.getNumTrials() - 1).markActive();
++	};
++	const int4 known = proto.numParams();
++	for(int4 i = 0; i < known; i++)
++		add(proto.getParam(i)->getAddress(), proto.getParam(i)->getSize());
++	for(auto it = func->beginDef(Varnode::input); it != func->endDef(Varnode::input); ++it)
++	{
++		const Varnode *vn = *it;
++		bool named = vn->hasNoDescend() || vn->getSpace()->getType() != IPTR_PROCESSOR
++			|| !model->possibleInputParam(vn->getAddr(), vn->getSize());
++		for(int4 i = 0; i < known && !named; i++)
++			named = vn->overlap(proto.getParam(i)->getAddress(), proto.getParam(i)->getSize()) >= 0
++				|| proto.getParam(i)->getAddress().overlap(0, vn->getAddr(), vn->getSize()) >= 0;
++		if(!named)
++			add(vn->getAddr(), vn->getSize());
++	}
++	if(active.getNumTrials() == known)
++		return false;
++	proto.deriveInputMap(&active);
++	// all of them in the order of the calling convention, those that it does not place stay behind.
++	std::vector<std::pair<std::string, ParameterPieces>> params;
++	std::vector<bool> placed(known, false);
++	auto keep = [&proto](int4 i) {
++		const ProtoParameter *param = proto.getParam(i);
++		ParameterPieces piece;
++		piece.addr = param->getAddress();
++		piece.type = param->getType();
++		piece.flags = (param->isTypeLocked() ? ParameterPieces::typelock : 0) | (param->isNameLocked() ? ParameterPieces::namelock : 0)
++			| (param->isIndirectStorage() ? ParameterPieces::indirectstorage : 0) | (param->isHiddenReturn() ? ParameterPieces::hiddenretparm : 0);
++		return std::make_pair(param->getName(), piece);
++	};
++	bool added = false;
++	for(int4 i = 0; i < active.getNumTrials(); i++)
++	{
++		const ParamTrial &trial = active.getTrial(i);
++		int4 at = 0;
++		while(at < known && proto.getParam(at)->getAddress().overlap(0, trial.getAddress(), trial.getSize()) < 0)
++			at++;
++		if(at < known)
++		{
++			if(!placed[at])
++				params.push_back(keep(at));
++			placed[at] = true;
++			continue;
++		}
++		if(!trial.isUsed() || trial.getEntry()->getType() != TYPECLASS_GENERAL)
++			continue;
++		ParameterPieces piece;
++		piece.addr = trial.getAddress();
++		piece.type = func->getArch()->types->getBase(trial.getSize(), TYPE_UNKNOWN);
++		piece.flags = ParameterPieces::typelock | ParameterPieces::namelock;
++		params.emplace_back("placeholder_" + std::to_string(params.size()), piece);
++		added = true;
++	}
++	if(!added)
++		return false;
++	for(int4 i = 0; i < known; i++)
++	{
++		if(!placed[i])
++			params.push_back(keep(i));
++	}
++	for(size_t i = 0; i < params.size(); i++)
++		proto.setParam(i, params[i].first, params[i].second);
++	return true;
++}
++
+ static void Decompile(RzCore *core, ut64 addr, DecompileMode mode, std::stringstream &out_stream, RzAnnotatedCode **out_code)
+ {
+ 	RzAnalysisFunction *function = rz_analysis_get_fcn_in(core->analysis, addr, RZ_ANALYSIS_FCN_TYPE_NULL);
+@@ -261,6 +337,12 @@ static void Decompile(RzCore *core, ut64 addr, DecompileMode mode, std::stringst
+ #endif
+ 		action->reset(*func);
+ 		res = action->perform(*func);
++		if(res >= 0 && AddReadArguments(func))
++		{
++			arch.clearAnalysis(func);
++			action->reset(*func);
++			res = action->perform(*func);
++		}
+ #ifndef DEBUG_EXCEPTIONS
+ 	}
+ 	catch(...)

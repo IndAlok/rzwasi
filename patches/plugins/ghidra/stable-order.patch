@@ -1,0 +1,260 @@
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/bitfield.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/bitfield.cc
+index add61c7..bcd5149 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/bitfield.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/bitfield.cc
+@@ -61,7 +61,7 @@ void BitFieldTransform::establishFields(Varnode *vn,bool followHoles)
+   BitRange bitrange(initialOffset,vn->getSize(),0,vnBitSize,isBigEndian);
+   vector<BitFieldTriple> overlap;
+   parentStruct->collectBitFields(0, overlap, initialOffset, vn->getSize());
+-  sort(overlap.begin(),overlap.end(),BitFieldTriple::compare);
++  stable_sort(overlap.begin(),overlap.end(),BitFieldTriple::compare);
+   int4 pos = 0;
+   for(int4 i=0;i<overlap.size();++i) {	// Iterate from least significant to most
+     BitFieldTriple &triple(overlap[i]);
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/block.hh b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/block.hh
+index 1a27abb..0e08ea4 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/block.hh
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/block.hh
+@@ -428,7 +428,7 @@ public:
+   BlockSwitch *newBlockSwitch(const vector<FlowBlock *> &cs,bool hasExit);	///< Build a new BlockSwitch
+ 
+   void orderBlocks(void) {	///< Sort blocks using the final ordering
+-    if (list.size()!=1) sort(list.begin(),list.end(),compareFinalOrder); }
++    if (list.size()!=1) stable_sort(list.begin(),list.end(),compareFinalOrder); }
+   void buildCopy(const BlockGraph &graph);					///< Build a copy of a BlockGraph
+   void clearVisitCount(void);							///< Clear the visit count in all node FlowBlocks
+   void calcForwardDominator(const vector<FlowBlock *> &rootlist);		///< Calculate forward dominators
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/blockaction.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/blockaction.cc
+index d559aab..ff418b6 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/blockaction.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/blockaction.cc
+@@ -1141,7 +1141,7 @@ void CollapseStructure::labelLoops(vector<LoopBody *> &looporder)
+       }
+     }
+   }
+-  sort(looporder.begin(),looporder.end(),LoopBody::compare_ends);
++  stable_sort(looporder.begin(),looporder.end(),LoopBody::compare_ends);
+ }
+ 
+ /// Find the loop bodies, then:
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/constseq.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/constseq.cc
+index 2730443..939db1e 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/constseq.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/constseq.cc
+@@ -62,7 +62,7 @@ bool ArraySequence::interfereBetween(PcodeOp *startOp,PcodeOp *endOp)
+ bool ArraySequence::checkInterference(void)
+ 
+ {
+-  sort(moveOps.begin(),moveOps.end());		// Sort ops based on basic block order
++  stable_sort(moveOps.begin(),moveOps.end());		// Sort ops based on basic block order
+   int4 pos;
+   for(pos=0;pos<moveOps.size();++pos) {
+     if (moveOps[pos].op == rootOp) break;
+@@ -831,7 +831,7 @@ bool HeapSequence::deduplicatePairs(vector<IndirectPair> &pairs)
+   vector<IndirectPair *> copy(pairs.size(),(IndirectPair *)0);
+   for(int4 i=0;i<pairs.size();++i)
+     copy[i] = &pairs[i];
+-  sort(copy.begin(),copy.end(),IndirectPair::compareOutput);
++  stable_sort(copy.begin(),copy.end(),IndirectPair::compareOutput);
+ 
+   IndirectPair *head = copy[0];
+   int4 dupCount = 0;
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/coreaction.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/coreaction.cc
+index c4704cb..b8d2171 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/coreaction.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/coreaction.cc
+@@ -4135,7 +4135,7 @@ void ActionConditionalConst::clearMarks(const vector<PcodeOp *> &opList)
+ void ActionConditionalConst::collectReachable(Varnode *vn,vector<PcodeOpNode> &phiNodeEdges,vector<PcodeOp *> &reachable)
+ 
+ {
+-  sort(phiNodeEdges.begin(),phiNodeEdges.end());
++  stable_sort(phiNodeEdges.begin(),phiNodeEdges.end());
+   int4 count = 0;
+   if (vn->isWritten()) {
+     PcodeOp *op = vn->getDef();
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/cover.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/cover.cc
+index 67fa798..ee79748 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/cover.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/cover.cc
+@@ -628,7 +628,7 @@ void Cover::print(ostream &s) const
+ void PcodeOpSet::finalize(void)
+ 
+ {
+-  sort(opList.begin(),opList.end(),compareByBlock);
++  stable_sort(opList.begin(),opList.end(),compareByBlock);
+   int4 blockNum = -1;
+   for(int4 i=0;i<opList.size();++i) {
+     int4 newBlockNum = opList[i]->getParent()->getIndex();
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/dynamic.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/dynamic.cc
+index 5ba36b3..762e929 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/dynamic.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/dynamic.cc
+@@ -145,7 +145,7 @@ void DynamicHash::buildVnDown(const Varnode *vn)
+     opedge.push_back(ToOpEdge(op,slot));
+   }
+   if ((uint4)opedge.size()-insize > 1)
+-    sort(opedge.begin()+insize,opedge.end());
++    stable_sort(opedge.begin()+insize,opedge.end());
+ }
+ 
+ /// \param op is the given PcodeOp thats already in the sub-graph
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/expression.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/expression.cc
+index 796b410..7858805 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/expression.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/expression.cc
+@@ -290,7 +290,7 @@ void TermOrder::sortTerms(void)
+   for(vector<AdditiveEdge>::iterator iter=terms.begin();iter!=terms.end();++iter)
+     sorter.push_back( &(*iter) );
+ 
+-  sort(sorter.begin(),sorter.end(),additiveCompare);
++  stable_sort(sorter.begin(),sorter.end(),additiveCompare);
+ }
+ 
+ /// The value \b true is returned if it can be proven that two terms add the same value to their
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/fspec.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/fspec.cc
+index 25c1fe9..bc001e3 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/fspec.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/fspec.cc
+@@ -2690,7 +2690,7 @@ void ProtoModel::decode(Decoder &decoder)
+     // Provide the default return address, if there isn't a specific one for the model
+     effectlist.push_back(EffectRecord(glb->defaultReturnAddr,EffectRecord::return_address));
+   }
+-  sort(effectlist.begin(),effectlist.end(),EffectRecord::compareByAddress);
++  stable_sort(effectlist.begin(),effectlist.end(),EffectRecord::compareByAddress);
+   sort(likelytrash.begin(),likelytrash.end());
+   sort(internalstorage.begin(),internalstorage.end());
+   if (!sawlocalrange)
+@@ -2738,7 +2738,7 @@ void ScoreProtoModel::addParameter(const Address &addr,int4 sz)
+ void ScoreProtoModel::doScore(void)
+ 
+ {
+-  sort(entry.begin(),entry.end()); // Sort our entries via slot
++  stable_sort(entry.begin(),entry.end()); // Sort our entries via slot
+ 
+   int4 nextfree = 0;		// Next slot we expect to see
+   int4 basescore = 0;
+@@ -3675,7 +3675,7 @@ void FuncProto::decodeEffect(void)
+     }
+   }
+   if (hasNew)
+-    sort(effectlist.begin(),effectlist.end(),EffectRecord::compareByAddress);
++    stable_sort(effectlist.begin(),effectlist.end(),EffectRecord::compareByAddress);
+ }
+ 
+ /// VarnodeData read into \e likelytrash by decode() are additional registers over
+@@ -5951,7 +5951,7 @@ void FuncCallSpecs::countMatchingCalls(const vector<FuncCallSpecs *> &qlst)
+ 
+ {
+   vector<FuncCallSpecs *> copyList(qlst);
+-  sort(copyList.begin(),copyList.end(),compareByEntryAddress);
++  stable_sort(copyList.begin(),copyList.end(),compareByEntryAddress);
+   int4 i;
+   for(i=0;i<copyList.size();++i) {
+     if (!copyList[i]->entryaddress.isInvalid()) break;
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/fspec.hh b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/fspec.hh
+index 6d1615b..0dd1d3f 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/fspec.hh
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/fspec.hh
+@@ -313,8 +313,8 @@ public:
+   int4 getMaxPass(void) const { return maxpass; }		///< What is the maximum number of passes
+   void setMaxPass(int4 val) { maxpass = val; }			///< Set the maximum number of passes
+   void finishPass(void) { numpasses += 1; }			///< Mark that an analysis pass has completed
+-  void sortTrials(void) { sort(trial.begin(),trial.end()); }	///< Sort the trials in formal parameter order
+-  void sortFixedPosition(void) {sort(trial.begin(),trial.end(),ParamTrial::fixedPositionCompare);}  ///< sort the trials by fixed position then <
++  void sortTrials(void) { stable_sort(trial.begin(),trial.end()); }	///< Sort the trials in formal parameter order
++  void sortFixedPosition(void) {stable_sort(trial.begin(),trial.end(),ParamTrial::fixedPositionCompare);}  ///< sort the trials by fixed position then <
+   void deleteUnusedTrials(void);				///< Remove trials that were found not to be parameters
+   void splitTrial(int4 i,int4 sz);				///< Split the given trial in two
+   void joinTrial(int4 slot,const Address &addr,int4 sz);	///< Join adjacent parameter trials
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/funcdata.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/funcdata.cc
+index f004922..852805b 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/funcdata.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/funcdata.cc
+@@ -516,7 +516,7 @@ bool Funcdata::compareCallspecs(const FuncCallSpecs *a,const FuncCallSpecs *b)
+ void Funcdata::sortCallSpecs(void)
+ 
+ {
+-  sort(qlst.begin(),qlst.end(),compareCallspecs);
++  stable_sort(qlst.begin(),qlst.end(),compareCallspecs);
+ }
+ 
+ /// This is used internally if a CALL is removed (because it is unreachable)
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/jumptable.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/jumptable.cc
+index 936bd5b..81dc01b 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/jumptable.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/jumptable.cc
+@@ -87,7 +87,7 @@ void LoadTable::collapseTable(vector<LoadTable> &table)
+     return;
+   }
+ 
+-  sort(table.begin(),table.end());
++  stable_sort(table.begin(),table.end());
+ 
+   int4 count = 1;
+   iter = table.begin();
+@@ -2560,7 +2560,7 @@ void JumpTable::switchOver(const FlowInfo &flow)
+     block2addr.push_back(IndexPair(pos,i));
+   }
+   lastBlock = block2addr.back().blockPosition;	// Out-edge of last address in table
+-  sort(block2addr.begin(),block2addr.end());
++  stable_sort(block2addr.begin(),block2addr.end());
+ 
+   defaultBlock = -1;			// There is no default case initially
+   int4 maxcount = 1;			// If the maxcount is less than 2
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/merge.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/merge.cc
+index aa106b0..e1e5d49 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/merge.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/merge.cc
+@@ -280,7 +280,7 @@ void Merge::mergeLinear(vector<HighVariable *> &highvec)
+   if (highvec.size() <= 1) return;
+   for(initer=highvec.begin();initer!=highvec.end();++initer)
+     testCache.updateHigh(*initer);
+-  sort(highvec.begin(),highvec.end(),compareHighByBlock);
++  stable_sort(highvec.begin(),highvec.end(),compareHighByBlock);
+   for(initer=highvec.begin();initer!=highvec.end();++initer) {
+     high = *initer;
+     for(outiter=highstack.begin();outiter!=highstack.end();++outiter) {
+@@ -820,7 +820,7 @@ bool Merge::snipOutputInterference(PcodeOp *indop)
+   if (correctable.empty())
+     return false;
+ 
+-  sort(correctable.begin(),correctable.end(),PcodeOpNode::compareByHigh);
++  stable_sort(correctable.begin(),correctable.end(),PcodeOpNode::compareByHigh);
+   PcodeOp *snipop = (PcodeOp *)0;
+   HighVariable *curHigh = (HighVariable *)0;
+   for(int4 i=0;i<correctable.size();++i) {
+@@ -1306,7 +1306,7 @@ void Merge::findAllIntoCopies(HighVariable *high,vector<PcodeOp *> &copyIns,bool
+     copyIns.push_back(op);
+   }
+   // Group COPYs based on the incoming Varnode then block order
+-  sort(copyIns.begin(),copyIns.end(),compareCopyByInVarnode);
++  stable_sort(copyIns.begin(),copyIns.end(),compareCopyByInVarnode);
+ }
+ 
+ /// \brief Try to replace COPYs into the given HighVariable with a single dominant COPY
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/prefersplit.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/prefersplit.cc
+index 826ff06..4031967 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/prefersplit.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/prefersplit.cc
+@@ -552,7 +552,7 @@ const PreferSplitRecord *PreferSplitManager::findRecord(Varnode *vn) const
+ void PreferSplitManager::initialize(vector<PreferSplitRecord> &records)
+ 
+ {
+-  sort(records.begin(),records.end());
++  stable_sort(records.begin(),records.end());
+ }
+ 
+ void PreferSplitManager::split(void)
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/ruleaction.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/ruleaction.cc
+index 9b92b3e..9596248 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/ruleaction.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/ruleaction.cc
+@@ -9350,7 +9350,7 @@ Varnode *RuleConditionalMove::constructBool(Varnode *vn,PcodeOp *insertop,vector
+ {
+   Varnode *resvn;
+   if (!ops.empty()) {
+-    sort(ops.begin(),ops.end(),compareOp);
++    stable_sort(ops.begin(),ops.end(),compareOp);
+     CloneBlockOps cloner(data);
+     resvn = cloner.cloneExpression(ops, insertop);
+   }

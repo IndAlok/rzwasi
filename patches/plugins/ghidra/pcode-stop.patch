@@ -1,0 +1,20 @@
+diff --git a/src/core_ghidra.cpp b/src/core_ghidra.cpp
+index 07deec9..cfff0ff 100644
+--- a/src/core_ghidra.cpp
++++ b/src/core_ghidra.cpp
+@@ -532,6 +532,7 @@ static void Disassemble(RzCore *core, ut64 ops)
+ 	if(!ops)
+ 		ops = 10; // random default value
+ 
++	Stoppable stoppable(core);
+ 	RizinArchitecture arch(core, cfg_var_sleighid.Get(core->config));
+ 	DocumentStorage store;
+ 	arch.init(store);
+@@ -542,6 +543,7 @@ static void Disassemble(RzCore *core, ut64 ops)
+ 	Address addr(trans->getDefaultCodeSpace(), core->offset);
+ 	for(ut64 i=0; i<ops; i++)
+ 	{
++		checkStop();
+ 		try
+ 		{
+ 			trans->printAssembly(assememit, addr);

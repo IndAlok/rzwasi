@@ -1,0 +1,488 @@
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/block.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/block.cc
+index bf7103d..07e25bb 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/block.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/block.cc
+@@ -64,6 +64,7 @@ FlowBlock::FlowBlock(void)
+   flags = 0;
+   index = 0;
+   visitcount = 0;
++  nesting = 0;
+   parent = (FlowBlock *)0;
+   immed_dom = (FlowBlock *)0;
+ }
+@@ -948,6 +949,7 @@ void BlockGraph::identifyInternal(BlockGraph *ident,const vector<FlowBlock *> &n
+ #endif
+     (*iter)->setMark();
+     ident->addBlock(*iter);	// Maintain order of blocks
++    ident->nesting = max(ident->nesting,(*iter)->nesting + 1);
+     ident->flags |= ((*iter)->flags & (f_interior_gotoout | f_interior_gotoin));
+   }
+   vector<FlowBlock *> newlist;
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/block.hh b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/block.hh
+index 0e08ea4..2bbd3ea 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/block.hh
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/block.hh
+@@ -124,6 +124,7 @@ private:
+   int4 index;			///< Reference index for this block (reverse post order)
+   int4 visitcount;		///< A count of visits of this node for various algorithms
+   int4 numdesc;			///< Number of descendants of this block in spanning tree (+1)
++  int4 nesting;			///< Levels of blocks below this one
+   vector<BlockEdge> intothis;	///< Blocks which (can) fall into this block
+   vector<BlockEdge> outofthis;	///< Blocks into which this block (can) fall
+ 				// If there are two possible outputs as the
+@@ -280,6 +281,7 @@ public:
+   void decode(Decoder &decoder,BlockMap &resolver);	///< Decode \b this from a stream
+   const FlowBlock *nextInFlow(void) const;		///< Return next block to be executed in flow
+   void setVisitCount(int4 i) { visitcount = i; }	///< Set the number of times this block has been visited
++  int4 getNesting(void) const { return nesting; }	///< Get the number of levels below \b this
+   int4 getVisitCount(void) const { return visitcount; }	///< Get the count of visits
+   void setGotoBranch(int4 i);				///< Mark a \e goto branch
+   void setDefaultSwitch(int4 pos);			///< Mark an edge as the switch default
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/blockaction.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/blockaction.cc
+index ff418b6..121bf37 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/blockaction.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/blockaction.cc
+@@ -1445,6 +1445,30 @@ bool CollapseStructure::ruleBlockIfElse(FlowBlock *bl)
+   return true;
+ }
+ 
++/// the block is printed on its own then, and everything that leads to it or away from it as \e goto.
++/// \param bl is the given block
++/// \return \b true if an edge was marked
++bool CollapseStructure::cutEdges(FlowBlock *bl)
++
++{
++  if (bl->getNesting() < max_nesting) return false;
++  bool res = false;
++  for(int4 i=0;i<bl->sizeIn();++i) {
++    if (bl->isGotoIn(i)) continue;
++    bl->getIn(i)->setGotoBranch(bl->getInRevIndex(i));
++    res = true;
++  }
++  if (!bl->isSwitchOut()) {	// the switch itself still has to be formed
++    for(int4 i=0;i<bl->sizeOut();++i) {
++      if (bl->isGotoOut(i)) continue;
++      bl->setGotoBranch(i);
++      res = true;
++    }
++  }
++  if (res) cut = true;
++  return res;
++}
++
+ /// For the given FlowBlock, look for an outgoing edge marked as \e unstructured.
+ /// Create or update the BlockGoto or BlockMultiGoto structure.
+ /// \param bl is the given FlowBlock
+@@ -1801,6 +1825,13 @@ int4 CollapseStructure::collapseInternal(FlowBlock *targetbl)
+ 	  change = true;
+ 	  continue;
+ 	}
++	bool cutnow = cutEdges(bl);
++	for(int4 i=0;i<bl->sizeOut();++i)
++	  if (cutEdges(bl->getOut(i))) cutnow = true;
++	if (cutnow) {
++	  change = true;
++	  continue;
++	}
+ 	if (ruleBlockCat(bl)) {
+ 	  change = true;
+ 	  continue;
+@@ -1861,7 +1892,10 @@ void CollapseStructure::collapseConditions(void)
+   do {
+     change = false;
+     for(int4 i=0;i<graph.getSize();++i) {
+-      if (ruleBlockOr(graph.getBlock(i)))
++      FlowBlock *bl = graph.getBlock(i);
++      if (max(bl->getNesting(),bl->sizeOut() == 2 ? max(bl->getOut(0)->getNesting(),bl->getOut(1)->getNesting()) : 0) >= max_nesting)
++	continue;
++      if (ruleBlockOr(bl))
+ 	change = true;
+     }
+   } while(change);
+@@ -1874,6 +1908,7 @@ CollapseStructure::CollapseStructure(BlockGraph &g)
+   : graph(g)
+ {
+   dataflow_changecount = 0;
++  cut = false;
+ }
+ 
+ /// Collapse everything in the control-flow graph to isolated blocks with no inputs and outputs.
+@@ -2182,6 +2217,8 @@ int4 ActionBlockStructure::apply(Funcdata &data)
+   CollapseStructure collapse(graph);
+   collapse.collapseAll();
+   count += collapse.getChangeCount();
++  if (collapse.isCut())
++    data.warningHeader("Blocks deeper than " + to_string(CollapseStructure::max_nesting) + " levels are printed on their own and reached with goto");
+ 
+   return 0;
+ }
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/blockaction.hh b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/blockaction.hh
+index 5339244..f2df13e 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/blockaction.hh
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/blockaction.hh
+@@ -198,6 +198,7 @@ class CollapseStructure {
+   list<LoopBody>::iterator loopbodyiter;	///< Current (innermost) loop being structured
+   BlockGraph &graph;				///< The control-flow graph
+   int4 dataflow_changecount;			///< Number of data-flow changes made during structuring
++  bool cut;					///< Was a block too deep to be put into another one
+   bool checkSwitchSkips(FlowBlock *switchbl,FlowBlock *exitblock);
+   void onlyReachableFromRoot(FlowBlock *root,vector<FlowBlock *> &body);
+   int4 markExitsAsGotos(vector<FlowBlock *> &body);	///< Mark edges exiting the body as \e unstructured gotos
+@@ -206,6 +207,7 @@ class CollapseStructure {
+   void orderLoopBodies(void);			///< Identify and label all loop structure for this graph
+   bool updateLoopBody(void);			///< Find likely \e unstructured edges within the innermost loop body
+   FlowBlock *selectGoto(void);			///< Select an edge to mark as  \e unstructured
++  bool cutEdges(FlowBlock *bl);			///< Mark the edges of a block that is too deep as \e unstructured
+   bool ruleBlockGoto(FlowBlock *bl);		///< Attempt to apply the BlockGoto structure
+   bool ruleBlockCat(FlowBlock *bl);		///< Attempt to apply a BlockList structure
+   bool ruleBlockOr(FlowBlock *bl);		///< Attempt to apply a BlockCondition structure
+@@ -223,6 +225,8 @@ public:
+   CollapseStructure(BlockGraph &g);		///< Construct given a control-flow graph
+   int4 getChangeCount(void) const { return dataflow_changecount; }	///< Get number of data-flow changes
+   void collapseAll(void);			///< Run the whole algorithm
++  static const int4 max_nesting = 600;		///< Levels of blocks that later passes can walk on a small stack
++  bool isCut(void) const { return cut; }	///< Was a block too deep to be put into another one
+ };
+ 
+ /// \brief Discover and eliminate \e split conditions
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/cover.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/cover.cc
+index ee79748..99eea4d 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/cover.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/cover.cc
+@@ -527,34 +527,36 @@ void Cover::addRefRecurse(const FlowBlock *bl)
+ {
+   int4 j;
+   uintm ustart,ustop;
++  vector<const FlowBlock *> waiting(1,bl);
++
++  while(!waiting.empty()) {
++    bl = waiting.back();
++    waiting.pop_back();
++    CoverBlock &block(cover[bl->getIndex()]);
++    if (block.empty()) {
++      block.setAll();		// No cover encountered, fill in entire block
++      //    if (bl->InSize()==0)
++      //      throw LowlevelError("Ref point is not in flow of defpoint");
++      for(j=bl->sizeIn()-1;j>=0;--j)	// all blocks that fall into bl, the first one is taken next
++	waiting.push_back(bl->getIn(j));
++    }
++    else {
++      const PcodeOp *op = block.getStop();
++      ustart = CoverBlock::getUIndex(block.getStart());
++      ustop = CoverBlock::getUIndex(op);
++      if ((ustop != ~((uintm)0))&&( ustop >= ustart))
++	block.setEnd((const PcodeOp *)1); // Fill in to the bottom
+ 
+-  CoverBlock &block(cover[bl->getIndex()]);
+-  if (block.empty()) {
+-    block.setAll();		// No cover encountered, fill in entire block
+-    //    if (bl->InSize()==0)
+-    //      throw LowlevelError("Ref point is not in flow of defpoint");
+-    for(j=0;j<bl->sizeIn();++j)	// Recurse to all blocks that fall into bl
+-      addRefRecurse(bl->getIn(j));
+-  }
+-  else {
+-    const PcodeOp *op = block.getStop();
+-    ustart = CoverBlock::getUIndex(block.getStart());
+-    ustop = CoverBlock::getUIndex(op);
+-    if ((ustop != ~((uintm)0))&&( ustop >= ustart))
+-      block.setEnd((const PcodeOp *)1); // Fill in to the bottom
+-
+-
+-    if ((ustop==(uintm)0)&&(block.getStart() == (const PcodeOp *)0)) {
+-      if ((op != (const PcodeOp *)0)&&(op->code()==CPUI_MULTIEQUAL)) {
++      if ((ustop==(uintm)0)&&(block.getStart() == (const PcodeOp *)0)) {
++	if ((op != (const PcodeOp *)0)&&(op->code()==CPUI_MULTIEQUAL)) {
+ 				// This block contains only an infinitesimal tip
+ 				// of cover through one branch of a MULTIEQUAL
+ 				// we still need to traverse through branches
+-	for(j=0;j<bl->sizeIn();++j)
+-	  addRefRecurse(bl->getIn(j));
++	  for(j=bl->sizeIn()-1;j>=0;--j)
++	    waiting.push_back(bl->getIn(j));
++	}
+       }
+     }
+-
+-
+   }
+ }
+ 
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/heritage.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/heritage.cc
+index 7a740d2..0ef5b97 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/heritage.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/heritage.cc
+@@ -2386,16 +2386,17 @@ void Heritage::buildADT(void)
+ 
+ /// \brief The heart of the phi-node placement algorithm
+ ///
+-/// Recursively walk the dominance tree starting from a given block.
++/// visit one block of the dominance tree.
+ /// Calculate any children that are in the dominance frontier and add
+ /// them to the \b merge array.
+-/// \param qnode is the parent of the given block
++/// \param qnode is the block where the walk of the tree began
+ /// \param vnode is the given block
+-void Heritage::visitIncr(FlowBlock *qnode,FlowBlock *vnode)
++/// \param waiting gets the children that have to be visited, the first one at the end
++void Heritage::visitIncr(FlowBlock *qnode,FlowBlock *vnode,vector<FlowBlock *> &waiting)
+ 
+ {
+   int4 i,j,k;
+-  FlowBlock *v,*child;
++  FlowBlock *v;
+   vector<FlowBlock *>::iterator iter,enditer;
+   
+   i = vnode->getIndex();
+@@ -2419,11 +2420,8 @@ void Heritage::visitIncr(FlowBlock *qnode,FlowBlock *vnode)
+       break;
+   }
+   if ((flags[i]&boundary_node)==0) { // If vnode is not a boundary node
+-    for(j=0;j<domchild[i].size();++j) {
+-      child = domchild[i][j];
+-      if ((flags[child->getIndex()]&mark_node)==0)	// If the child is not marked
+-	visitIncr(qnode,child);
+-    }
++    for(j=domchild[i].size()-1;j>=0;--j)
++      waiting.push_back(domchild[i][j]);
+   }
+ }
+ 
+@@ -2459,7 +2457,13 @@ void Heritage::calcMultiequals(const vector<Varnode *> &write)
+ 
+   while(!pq.empty()) {
+     bl = pq.extract();		// Extract the next block
+-    visitIncr(bl,bl);
++    vector<FlowBlock *> waiting(1,bl);
++    while(!waiting.empty()) {
++      FlowBlock *vnode = waiting.back();
++      waiting.pop_back();
++      if (vnode == bl || (flags[vnode->getIndex()]&mark_node)==0)	// If the child is not marked
++	visitIncr(bl,vnode,waiting);
++    }
+   }
+   for(i=0;i<flags.size();++i)
+     flags[i] &= ~(mark_node|merged_node); // Clear marks from nodes
+@@ -2479,7 +2483,39 @@ void Heritage::calcMultiequals(const vector<Varnode *> &write)
+ void Heritage::renameRecurse(BlockBasic *bl,VariableStack &varstack)
+ 
+ {
+-  vector<Varnode *> writelist;	// List varnodes that are written in this block
++  struct Step {
++    BlockBasic *bl;
++    vector<Varnode *> writelist;	// List varnodes that are written in this block
++    int4 child;			// next subtree
++  };
++  vector<Step> path;		// from the root to the current block
++
++  path.push_back({ bl, {}, 0 });
++  renameBlock(bl,varstack,path.back().writelist);
++  while(!path.empty()) {
++    Step &step(path.back());
++    const vector<FlowBlock *> &children(domchild[step.bl->getIndex()]);
++    if (step.child < children.size()) {
++      bl = (BlockBasic *)children[step.child++];
++      path.push_back({ bl, {}, 0 });
++      renameBlock(bl,varstack,path.back().writelist);
++      continue;
++    }
++				// Now we pop this blocks writes of the stack
++    for(int4 i=0;i<step.writelist.size();++i)
++      varstack[step.writelist[i]->getAddr()].pop_back();
++    path.pop_back();
++  }
++}
++
++/// \brief rename the Varnodes of one block, without the blocks below it
++///
++/// \param bl is the block
++/// \param varstack is the system of stacks, organized by address
++/// \param writelist collects the Varnodes that were pushed on a stack
++void Heritage::renameBlock(BlockBasic *bl,VariableStack &varstack,vector<Varnode *> &writelist)
++
++{
+   BlockBasic *subbl;
+   list<PcodeOp *>::iterator oiter,suboiter;
+   PcodeOp *op,*multiop;
+@@ -2550,15 +2586,6 @@ void Heritage::renameRecurse(BlockBasic *bl,VariableStack &varstack)
+ 	  fd->deleteVarnode(vnin);
+       }
+     }
+-  }
+-				// Now we recurse to subtrees
+-  i = bl->getIndex();
+-  for(slot=0;slot<domchild[i].size();++slot)
+-    renameRecurse((BlockBasic *)domchild[i][slot],varstack);
+-				// Now we pop this blocks writes of the stack
+-  for(i=0;i<writelist.size();++i) {
+-    vnout = writelist[i];
+-    varstack[vnout->getAddr()].pop_back();
+   }
+ }
+ 
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/heritage.hh b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/heritage.hh
+index 804c96a..74f925d 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/heritage.hh
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/heritage.hh
+@@ -307,9 +307,10 @@ class Heritage {
+   void remove13Refinement(vector<int4> &refine);
+   TaskList::iterator refinement(TaskList::iterator memiter,const vector<Varnode *> &readvars,
+ 				const vector<Varnode *> &writevars,const vector<Varnode *> &inputvars);
+-  void visitIncr(FlowBlock *qnode,FlowBlock *vnode);
++  void visitIncr(FlowBlock *qnode,FlowBlock *vnode,vector<FlowBlock *> &waiting);
+   void calcMultiequals(const vector<Varnode *> &write);
+   void renameRecurse(BlockBasic *bl,VariableStack &varstack);
++  void renameBlock(BlockBasic *bl,VariableStack &varstack,vector<Varnode *> &writelist);
+   void bumpDeadcodeDelay(AddrSpace *spc);
+   void placeMultiequals(void);
+   void rename(void);
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/rangeutil.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/rangeutil.cc
+index 4613c60..4350439 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/rangeutil.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/rangeutil.cc
+@@ -1967,68 +1967,72 @@ void ValueSetSolver::partitionSurround(Partition &part)
+   part.startNode->partHead = &recordStorage.back();
+ }
+ 
+-/// Knowing that the given Varnode is the head of a partition, generate
+-/// the partition recursively and generate the formal Partition object.
+-/// \param vertex is the given ValueSet (attached to the head Varnode)
+-/// \param part will hold the constructed Partition
+-void ValueSetSolver::component(ValueSet *vertex,Partition &part)
+-
+-{
+-  ValueSetEdge edgeIterator(vertex,rootNodes);
+-  ValueSet *succ = edgeIterator.getNext();
+-  while(succ != (ValueSet *)0) {
+-    if (succ->count == 0)
+-      visit(succ,part);
+-    succ = edgeIterator.getNext();
+-  }
+-  partitionPrepend(vertex, part);
+-  partitionSurround(part);
+-}
+-
+-/// \param vertex is the current Varnode being walked
+-/// \param part is the current Partition being constructed
+-/// \return the index of calculated head ValueSet for the current Parition
+-int4 ValueSetSolver::visit(ValueSet *vertex,Partition &part)
+-
+-{
+-  nodeStack.push_back(vertex);
+-  depthFirstIndex += 1;
+-  vertex->count = depthFirstIndex;
+-  int4 head = depthFirstIndex;
+-  bool loop = false;
+-  ValueSetEdge edgeIterator(vertex,rootNodes);
+-  ValueSet *succ = edgeIterator.getNext();
+-  while(succ != (ValueSet *)0) {
+-    int4 min;
+-    if (succ->count == 0)
+-      min = visit(succ,part);
+-    else
+-      min = succ->count;
+-    if (min <= head) {
+-      head = min;
+-      loop = true;
+-    }
+-    succ = edgeIterator.getNext();
+-  }
+-  if (head == vertex->count) {
+-    vertex->count = 0x7fffffff;	// Set to "infinity"
+-    ValueSet *element = nodeStack.back();
+-    nodeStack.pop_back();
+-    if (loop) {
+-      while(element != vertex) {
+-	element->count = 0;
+-	element = nodeStack.back();
+-	nodeStack.pop_back();
+-      }
+-      Partition compPart;			// empty partition
+-      component(vertex,compPart);
+-      partitionPrepend(compPart, part);
++/// every node gets the depth first index of the highest node it can reach. a node that reaches
++/// itself is the head of a component, whose nodes are then walked once more for a Partition of their own.
++/// \param vertex is the Varnode where the walk begins
++/// \param part is the Partition being constructed
++void ValueSetSolver::visit(ValueSet *vertex,Partition &part)
++
++{
++  struct Step {
++    ValueSet *vertex;
++    Partition *part;		// Partition that gets the node
++    int4 head;			// index of calculated head ValueSet
++    bool loop;
++    bool isComponent;		// the nodes below go to \b inner
++    ValueSetEdge edge;
++    Partition inner;
++  };
++  list<Step> path;		// from the root to the current node, a list keeps inner in its place
++  auto enter = [&](ValueSet *node,Partition *to) {
++    nodeStack.push_back(node);
++    depthFirstIndex += 1;
++    node->count = depthFirstIndex;
++    path.push_back({ node, to, depthFirstIndex, false, false, ValueSetEdge(node,rootNodes), Partition() });
++  };
++  auto reached = [](Step &step,int4 min) {
++    if (step.isComponent || min > step.head) return;
++    step.head = min;
++    step.loop = true;
++  };
++
++  enter(vertex,&part);
++  while(!path.empty()) {
++    Step &step(path.back());
++    ValueSet *succ = step.edge.getNext();
++    if (succ != (ValueSet *)0) {
++      if (succ->count == 0)
++	enter(succ,step.isComponent ? &step.inner : step.part);
++      else
++	reached(step,succ->count);
++      continue;
+     }
+-    else {
+-      partitionPrepend(vertex, part);
++    if (step.isComponent) {
++      partitionPrepend(step.vertex, step.inner);
++      partitionSurround(step.inner);
++      partitionPrepend(step.inner, *step.part);
++    }
++    else if (step.head == step.vertex->count) {
++      step.vertex->count = 0x7fffffff;	// Set to "infinity"
++      ValueSet *element = nodeStack.back();
++      nodeStack.pop_back();
++      if (step.loop) {
++	while(element != step.vertex) {
++	  element->count = 0;
++	  element = nodeStack.back();
++	  nodeStack.pop_back();
++	}
++	step.isComponent = true;
++	step.edge = ValueSetEdge(step.vertex,rootNodes);
++	continue;
++      }
++      partitionPrepend(step.vertex, *step.part);
+     }
++    int4 head = step.head;
++    path.pop_back();
++    if (!path.empty())
++      reached(path.back(),head);
+   }
+-  return head;
+ }
+ 
+ /// \brief Establish the recursive node ordering for iteratively solving the value set system.
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/rangeutil.hh b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/rangeutil.hh
+index 6c7cc05..abc043e 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/rangeutil.hh
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/rangeutil.hh
+@@ -301,8 +301,7 @@ class ValueSetSolver {
+   static void partitionPrepend(ValueSet *vertex,Partition &part);	///< Prepend a vertex to a partition
+   static void partitionPrepend(const Partition &head,Partition &part);	///< Prepend full Partition to given Partition
+   void partitionSurround(Partition &part);				///< Create a full partition component
+-  void component(ValueSet *vertex,Partition &part);		///< Generate a partition component given its head
+-  int4 visit(ValueSet *vertex,Partition &part);			///< Recursively walk the data-flow graph finding partitions
++  void visit(ValueSet *vertex,Partition &part);			///< Walk the data-flow graph finding partitions
+   void establishTopologicalOrder(void);				///< Find the optimal order for iterating through the ValueSets
+   void generateTrueEquation(Varnode *vn,PcodeOp *op,int4 slot,int4 type,const CircleRange &range);
+   void generateFalseEquation(Varnode *vn,PcodeOp *op,int4 slot,int4 type,const CircleRange &range);

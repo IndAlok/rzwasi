@@ -1,0 +1,58 @@
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/coreaction.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/coreaction.cc
+index 557ff8f..441b078 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/coreaction.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/coreaction.cc
+@@ -1935,6 +1935,32 @@ void ActionReturnRecovery::buildReturnOutput(ParamActive *active,PcodeOp *retop,
+   }
+ }
+ 
++/// nothing is returned in the second register alone. what the first one holds is the other half
++/// of the result then, even when it is an argument or is read elsewhere.
++/// \param active describes the output trials
++/// \param data is the function being analyzed
++void ActionReturnRecovery::deriveOutput(ParamActive *active,Funcdata &data)
++
++{
++  vector<int4> found,rest;
++  for(int4 i=0;i<active->getNumTrials();++i)
++    (active->getTrial(i).isActive() ? found : rest).push_back(active->getTrial(i).getSlot());
++  data.getFuncProto().deriveOutputMap(active);
++  if (found.size() != 1) return;
++  for(int4 other=-1;;++other) {
++    int4 used = 0;
++    for(int4 i=0;i<active->getNumTrials();++i)
++      if (active->getTrial(i).isUsed()) used += 1;
++    if (used != 0 || other + 1 >= rest.size()) return;
++    for(int4 i=0;i<active->getNumTrials();++i) {
++      ParamTrial &trial(active->getTrial(i));
++      if (trial.getSlot() == found[0] || trial.getSlot() == rest[other + 1])
++	trial.markActive();
++    }
++    data.getFuncProto().deriveOutputMap(active);
++  }
++}
++
+ int4 ActionReturnRecovery::apply(Funcdata &data)
+ 
+ {
+@@ -1969,7 +1995,7 @@ int4 ActionReturnRecovery::apply(Funcdata &data)
+       active->markFullyChecked();
+ 
+     if (active->isFullyChecked()) {
+-      data.getFuncProto().deriveOutputMap(active);
++      deriveOutput(active,data);
+       iterend = data.endOp(CPUI_RETURN);
+       for(iter=data.beginOp(CPUI_RETURN);iter!=iterend;++iter) {
+ 	op = *iter;
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/coreaction.hh b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/coreaction.hh
+index d974875..8cd6e35 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/coreaction.hh
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/coreaction.hh
+@@ -795,6 +795,7 @@ public:
+ /// \brief Determine data-flow holding the \e return \e value of the function.
+ class ActionReturnRecovery : public Action {
+   static void buildReturnOutput(ParamActive *active,PcodeOp *retop,Funcdata &data);
++  static void deriveOutput(ParamActive *active,Funcdata &data);	///< Decide which registers hold the result
+ public:
+   ActionReturnRecovery(const string &g) : Action( 0, "returnrecovery",g) {}	///< Constructor
+   virtual Action *clone(const ActionGroupList &grouplist) const {

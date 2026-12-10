@@ -1,0 +1,16 @@
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/flow.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/flow.cc
+index fd1a209..00128fe 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/flow.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/flow.cc
+@@ -722,6 +722,11 @@ void FlowInfo::queryCall(FuncCallSpecs &fspecs)
+ {
+   if (!fspecs.getEntryAddress().isInvalid()) { // If this is a direct call
+     Funcdata *otherfunc = data.getScopeLocal()->getParent()->queryFunction( fspecs.getEntryAddress() );
++    // a function of ppc64 that calls itself leaves out the two instructions that find its data.
++    const Address &entry(data.getAddress());
++    if (otherfunc == (Funcdata *)0 && entry < fspecs.getEntryAddress() && fspecs.getEntryAddress() <= entry + 8 &&
++	fspecs.getEntryAddress() < fspecs.getOp()->getAddr())
++      otherfunc = &data;
+     if (otherfunc != (Funcdata *)0) {
+       fspecs.setFuncdata(otherfunc); // Associate the symbol with the callsite
+       if (!fspecs.hasModel() || otherfunc->getFuncProto().isInline()) {	// If the prototype was not overridden

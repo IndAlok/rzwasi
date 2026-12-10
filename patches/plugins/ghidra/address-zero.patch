@@ -1,0 +1,14 @@
+diff --git a/src/RizinScope.cpp b/src/RizinScope.cpp
+index 16877a7..dba27f8 100644
+--- a/src/RizinScope.cpp
++++ b/src/RizinScope.cpp
+@@ -512,7 +512,8 @@ FunctionSymbol *RizinScope::registerFunction(RzAnalysisFunction *fcn) const
+ 		// This prevents the arg to be assigned as a local variable in the decompiled function,
+ 		// which can make the code confusing to read.
+ 		// (Ghidra does the same)
+-		Address rangeAddr(arch->getDefaultCodeSpace(), fcn->addr > 0 ? fcn->addr - 1 : 0);
++		// in front of address 0 it is the end of the space, as Varnode::getUsePoint
++		Address rangeAddr = Address(arch->getDefaultCodeSpace(), fcn->addr) + -1;
+ 		child(e, "range", {
+ 				{ "space", rangeAddr.getSpace()->getName() },
+ 				{ "first", hex(rangeAddr.getOffset()) },

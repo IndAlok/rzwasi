@@ -1,0 +1,26 @@
+diff --git a/src/RizinScope.cpp b/src/RizinScope.cpp
+index e773101..79cf48c 100644
+--- a/src/RizinScope.cpp
++++ b/src/RizinScope.cpp
+@@ -622,12 +622,19 @@ FunctionSymbol *RizinScope::registerFunction(RzAnalysisFunction *fcn) const
+ 	});
+ 
+ 	// Add placeholder args in gaps
+-	for(size_t i=0; i<argsByIndex.size(); i++)
++	// an argument is counted without the registers that pass none, as those of floating point before r0.
++	std::vector<int4> used;
++	for(int4 i = 0; i < params.getNumTrials(); i++)
++	{
++		if(params.getTrial(i).isUsed())
++			used.push_back(i);
++	}
++	for(size_t i=0; i<argsByIndex.size() && i<used.size(); i++)
+ 	{
+ 		if(argsByIndex[i])
+ 			continue;
+ 
+-		auto trial = params.getTrial(i);
++		auto trial = params.getTrial(used[i]);
+ 
+ 		Datatype *type = arch->types->getBase(trial.getSize(), TYPE_UNKNOWN);
+ 		if(!type)

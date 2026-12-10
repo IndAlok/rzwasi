@@ -1,0 +1,116 @@
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/architecture.hh b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/architecture.hh
+index 98e04cf..55af517 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/architecture.hh
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/architecture.hh
+@@ -252,6 +252,7 @@ public:
+   virtual void restoreXml(DocumentStorage &store);	///< Restore the Architecture state from XML documents
+   virtual void nameFunction(const Address &addr,string &name) const;	///< Pick a default name for a function
+   virtual bool isExternal(const Address &addr) { return false; }	///< Does the code at the address lie outside of the program
++  virtual bool endsBefore(const Address &entry,const Address &addr) { return false; }	///< Does another function begin where this one would go on
+ #ifdef OPACTION_DEBUG
+   void setDebugStream(ostream *s) { debugstream = s; }	///< Establish the debug console stream
+   void printDebug(const string &message) const { *debugstream << message << endl; }	///< Print message to the debug stream
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/flow.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/flow.cc
+index 519ca51..fd1a209 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/flow.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/flow.cc
+@@ -410,6 +410,24 @@ void FlowInfo::leaveProgram(list<PcodeOp *>::const_iterator oiter,int4 step)
+   data.opDeadInsertAfter(ret,call);
+ }
+ 
++/// a function whose last instruction is a call, with another function behind it, does not get back from the call.
++/// \param addr is the address of the instruction
++/// \param step is the size of the instruction in bytes
++/// \return \b true if the function ends here
++bool FlowInfo::endWithCall(const Address &addr,int4 step)
++
++{
++  PcodeOp *op = *--obank.endDead();
++  if (op->code() != CPUI_CALL && op->code() != CPUI_CALLIND) return false;
++  FuncCallSpecs *fspecs = data.getCallSpecs(op);
++  const Address next = addr + step;
++  // a call of the next instruction reads where the program lies.
++  if (fspecs == (FuncCallSpecs *)0 || fspecs->isInline() || fspecs->getEntryAddress() == next) return false;
++  if (!glb->endsBefore(data.getAddress(),next)) return false;
++  fspecs->setNoReturn(true);
++  return checkForFlowModification(*fspecs);
++}
++
+ /// \brief Generate p-code for a single machine instruction and process discovered flow information
+ ///
+ /// P-code is generated (to the raw \e dead list in PcodeOpBank). Errors for unimplemented
+@@ -515,6 +533,10 @@ bool FlowInfo::processInstruction(const Address &curaddr,bool &startbasic)
+     else
+       leaveProgram(oiter,step);
+     xrefControlFlow(oiter,startbasic,isfallthru,(FuncCallSpecs *)0);
++    if (isfallthru && endWithCall(curaddr,step)) {
++      isfallthru = false;
++      startbasic = true;
++    }
+   }
+ 
+   if (isfallthru)
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/flow.hh b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/flow.hh
+index 0e67ba5..da53da6 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/flow.hh
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/flow.hh
+@@ -112,6 +112,7 @@ private:
+   void deleteRemainingOps(list<PcodeOp *>::const_iterator oiter);
+   PcodeOp *xrefControlFlow(list<PcodeOp *>::const_iterator oiter,bool &startbasic,bool &isfallthru,FuncCallSpecs *fc);
+   void leaveProgram(list<PcodeOp *>::const_iterator oiter,int4 step);	///< Turn a jump out of the program into a call
++  bool endWithCall(const Address &addr,int4 step);	///< End the function at a call that nothing of it follows
+   bool processInstruction(const Address &curaddr,bool &startbasic);
+   void fallthru(void);					///< Process (the next) sequence of instructions in fall-thru order
+   PcodeOp *findRelTarget(PcodeOp *op,Address &res) const;
+diff --git a/src/RizinArchitecture.cpp b/src/RizinArchitecture.cpp
+index d9a5185..6b68da1 100644
+--- a/src/RizinArchitecture.cpp
++++ b/src/RizinArchitecture.cpp
+@@ -121,6 +121,35 @@ bool RizinArchitecture::isExternal(const Address &addr)
+ 	return reloc && reloc->import;
+ }
+ 
++bool RizinArchitecture::endsBefore(const Address &entry, const Address &addr)
++{
++	if(addr.getSpace() != getDefaultCodeSpace())
++		return false;
++	RzCoreLock core(getCore());
++	RzAnalysisFunction *own = rz_analysis_get_function_at(core->analysis, entry.getOffset());
++	if(!own)
++		return false;
++	// decoding sets asm.bits for the place it reads.
++	const ut64 bits = rz_config_get_i(core->config, "asm.bits");
++	bool ends = false;
++	// what fills the space up to the next function belongs to none.
++	for(ut64 at = addr.getOffset(), end = at + 16; at < end;)
++	{
++		if(rz_analysis_get_function_at(core->analysis, at))
++		{
++			ends = at != own->addr && !rz_analysis_function_contains(own, at);
++			break;
++		}
++		RzAnalysisOp *op = rz_core_analysis_op(core, at, RZ_ANALYSIS_OP_MASK_BASIC);
++		const bool filler = op && op->type == RZ_ANALYSIS_OP_TYPE_NOP && op->size > 0;
++		at += filler ? op->size : 16;
++		rz_analysis_op_free(op);
++	}
++	if(rz_config_get_i(core->config, "asm.bits") != bits)
++		rz_config_set_i(core->config, "asm.bits", bits);
++	return ends;
++}
++
+ Translate *RizinArchitecture::buildTranslator(DocumentStorage &store)
+ {
+ 	Translate *ret = SleighArchitecture::buildTranslator(store);
+diff --git a/src/RizinArchitecture.h b/src/RizinArchitecture.h
+index 7faf2c4..8891b05 100644
+--- a/src/RizinArchitecture.h
++++ b/src/RizinArchitecture.h
+@@ -40,6 +40,7 @@ class RizinArchitecture : public ghidra::SleighArchitecture
+ 		ghidra::ContextDatabase *getContextDatabase();
+ 
+ 		bool isExternal(const ghidra::Address &addr) override;
++		bool endsBefore(const ghidra::Address &entry, const ghidra::Address &addr) override;
+ 
+ 		void setRawPtr(bool rawptr) { this->rawptr = rawptr; }
+ 

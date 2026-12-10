@@ -1,0 +1,14 @@
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/slghsymbol.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/slghsymbol.cc
+index e62c470..4ef280d 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/slghsymbol.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/slghsymbol.cc
+@@ -2072,7 +2072,8 @@ double DecisionNode::getScore(int4 low,int4 size,bool context)
+     double p = ((double)count[i])/total;
+     sc -= p * log(p);
+   }
+-  return ( sc / log(2.0) );
++  // the last digit of a logarithm differs between c libraries. of equal fields every machine takes the first one now.
++  return round(sc / log(2.0) * (1 << 20));
+ }
+ 
+ void DecisionNode::chooseOptimalField(void)
