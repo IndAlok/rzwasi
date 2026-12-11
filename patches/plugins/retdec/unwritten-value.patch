@@ -1,0 +1,27 @@
+diff --git a/retdec/src/bin2llvmir/optimizations/constants/constants.cpp b/retdec/src/bin2llvmir/optimizations/constants/constants.cpp
+index 38ba873..969751a 100644
+--- a/retdec/src/bin2llvmir/optimizations/constants/constants.cpp
++++ b/retdec/src/bin2llvmir/optimizations/constants/constants.cpp
+@@ -124,6 +124,13 @@ void ConstantsAnalysis::checkForGlobalInInstruction(
+ 	LOG << llvmObjToString(inst) << std::endl;
+ 
+ 	auto root = SymbolicTree::PrecomputedRda(RDA, val);
++	// a load that nobody wrote before stands in the tree with its place: what lies there is another value than the address of it.
++	bool unwritten = false;
++	for (auto* node : root.getPreOrder())
++	{
++		auto* l = dyn_cast<LoadInst>(node->value);
++		unwritten |= l && node->ops.size() == 1 && node->ops[0].value == l->getPointerOperand();
++	}
+ 	root.simplifyNode();
+ 
+ 	LOG << root << std::endl;
+@@ -162,7 +169,7 @@ void ConstantsAnalysis::checkForGlobalInInstruction(
+ 	}
+ 
+ 	auto* gv = dyn_cast<GlobalVariable>(root.value);
+-	if (isa<LoadInst>(inst) && gv && root.ops.size() <= 1)
++	if (isa<LoadInst>(inst) && gv && !unwritten && root.ops.size() <= 1)
+ 	{
+ 		auto* conv = IrModifier::convertConstantToType(gv, val->getType());
+ 		_toRemove.insert(val);
