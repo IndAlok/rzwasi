@@ -1,0 +1,47 @@
+diff --git a/c/jsdec-rizin.c b/c/jsdec-rizin.c
+--- a/c/jsdec-rizin.c
++++ b/c/jsdec-rizin.c
+@@ -587,6 +587,17 @@ static ut64 symbol_vaddr(RzCore *core, RzBinObject *obj, RzBinSymbol *symbol) {
+ 	return va ? rz_bin_object_get_vaddr(obj, symbol->paddr, symbol->vaddr) : symbol->paddr;
+ }
+ 
++// the name of a symbol, or the one that somebody gave to its function; the caller frees it.
++static char *current_name(RzCore *core, RzBinObject *obj, RzBinSymbol *symbol) {
++	RzAnalysisFunction *fcn = rz_analysis_get_function_at(core->analysis, symbol_vaddr(core, obj, symbol));
++	// afn puts its flag among the functions, as debug information does. the names out of the file have spaces of their own.
++	RzFlagItem *flag = fcn ? rz_flag_get(core->flags, fcn->name) : NULL;
++	if (flag && flag->space && !strcmp(flag->space->name, RZ_FLAGS_FS_FUNCTIONS) && !rz_str_startswith(fcn->name, "dbg.")) {
++		return rz_str_dup(fcn->name);
++	}
++	return symbol_name(symbol, rz_config_get_bool(core->config, "bin.demangle"));
++}
++
+ /**
+  * isj; { name, vaddr, paddr } of the symbol chosen for each virtual address
+  * (see symbol_rank()), so that each address has at most one symbol.
+@@ -615,7 +626,6 @@ RIZIN_NATIVE(symbols) {
+ 		}
+ 	}
+ 
+-	bool demangle = rz_config_get_bool(core->config, "bin.demangle");
+ 	st64 index = 0;
+ 	rz_pvector_foreach (symbols, it) {
+ 		RzBinSymbol *symbol = *it;
+@@ -623,7 +633,7 @@ RIZIN_NATIVE(symbols) {
+ 		if (ht_up_find(best, vaddr, NULL) != symbol) {
+ 			continue;
+ 		}
+-		char *name = symbol_name(symbol, demangle);
++		char *name = current_name(core, obj, symbol);
+ 		JSValue object = JS_NewObject(ctx);
+ 		js_set_string(ctx, object, "name", name);
+ 		js_set_ut64(ctx, object, "vaddr", vaddr);
+@@ -668,7 +678,7 @@ RIZIN_NATIVE(symbol_at) {
+ 	if (!found) {
+ 		return JS_NULL;
+ 	}
+-	char *name = symbol_name(found, rz_config_get_bool(core->config, "bin.demangle"));
++	char *name = current_name(core, obj, found);
+ 	JSValue result = JS_NewString(ctx, rz_str_get(name));
+ 	free(name);
+ 	return result;
