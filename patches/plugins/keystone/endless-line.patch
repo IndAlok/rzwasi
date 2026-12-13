@@ -1,0 +1,19 @@
+--- a/keystone/subprojects/keystone/llvm/lib/MC/MCParser/AsmParser.cpp
++++ b/keystone/subprojects/keystone/llvm/lib/MC/MCParser/AsmParser.cpp
+@@ -709,11 +709,16 @@ size_t AsmParser::Run(bool NoInitialText
+   // While we have input, parse each statement.
+   while (Lexer.isNot(AsmToken::Eof)) {
+     ParseStatementInfo Info;
++    const char *Start = getTok().getLoc().getPointer();
+     if (!parseStatement(Info, nullptr, Address)) {
+       count++;
+       continue;
+     }
+ 
++    // the same text would be refused again and again.
++    if (KsError && Lexer.isNot(AsmToken::Eof) && getTok().getLoc().getPointer() == Start)
++        return 0;
++
+     //printf(">> 222 error = %u\n", Info.KsError);
+     if (!KsError) {
+         KsError = Info.KsError;
