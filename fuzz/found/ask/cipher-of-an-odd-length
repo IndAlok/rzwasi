@@ -1,0 +1,6 @@
+osample
+:e io.cache=true
+:woE rc2 5a @! 1
+:woD aes-cbc 5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a 5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a @! 7
+:woE base91 00 @! 70000
+c
