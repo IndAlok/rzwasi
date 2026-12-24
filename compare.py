@@ -1,0 +1,811 @@
+"""compare a packaged engine with the pinned native release. prints one json line for each report.
+
+the official command line program is the reference. it cannot tell a command status or complete a line, so those two come
+from the session adapter linked with the official libraries. expected.json has the exact answers that differ on purpose.
+"""
+import argparse
+from collections import Counter, namedtuple
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from hashlib import sha256
+from itertools import cycle, groupby
+import json
+import os
+from pathlib import Path
+import re
+from shutil import copyfile
+import subprocess
+import sys
+from tempfile import TemporaryDirectory, TemporaryFile
+from threading import Timer, local
+from time import monotonic
+
+from formats import NEWER
+
+HERE = Path(__file__).resolve().parent
+# bin/rizin of the official static release. another build of the same commit has the same version line.
+RELEASE = 'ab5614cf137608cffc5a3f4f471a91c995cfa7c0c35465bfb73876e5b95561ba'
+# nothing of the person who runs this gets into an answer.
+ENVIRONMENT = {'HOME': '/nonexistent', 'TERM': 'dumb', 'PATH': os.environ['PATH']}
+MARK = 'rzweb_report_boundary'
+CORES = cycle(sorted(os.sched_getaffinity(0)))
+# seconds for one file in one engine. a search that never ends must not stop the run.
+LIMIT = 300
+
+STAGES = ('aa', 'aaa', 'aaaa')
+# what a file says about itself, in every output mode.
+OPENING = '''
+i ij iq it iA iAj iAq iAt iC iCj iDl iDlj iDlq iDlt iE iEj iEq iEt iE. iE.j iE.q iE.t iH iHj iI iIj iIq iIt iL iLj iLq
+iLt iM iMj iMq iMt iR iRj iRt iS iSj iSq iSt iS. iS.j iS.t iSS iSSj iSSt iSS. iSS.j iSS.t iT iTj iV iVj iZ iZj ic icj
+icq ict icf icfj icfq icft icm icmj icmq icmt ie iej ieq iet iee ieej ieeq ieet ih ihj ihq iht ii iij iiq iit il ilj ilq
+ilt im imj imq imt ir irj irq irt is isj isq ist is. is.j is.q is.t iw iwj iwt ix ixj ixf ixfj iz izj izq izt izz izzj
+izzq izzt oml omlj omlq fd fdj fdt fd. fd.j fd.t fi fij fiq fit fl flj flq flt fl. fl.j fl.q fl.t fsl fslj fslq fssl
+fsslj ftl t tj tc tcc tccj tcd te tej tf tfj tn tnj ts tsj tt ttc ttj tu tuj C Cj C. C.j CCl CClj CSl CSlj CSlq Cdl Cdlj
+Csl Cslj Cslq s shj
+'''.split() + ['px 64', 'pxw 32', 'pxj 16', 'p8 32', 'pd 8', 'pD 16', 'pf x4x2d2z', 'pfj x4x2d2z', 'ps']
+# a search waits for its worker a tenth of a second, so only some files are searched. three of them have addresses above 4 gib.
+SEARCHES = ['/x 55', '/xj 55', '/xt c3', '/xr 5.', '/z main', '/zj main', '/v1j 1', '/v4 1', '/v4j 1', '/v8j 1', '/V2j 1 3', '/m', '/mj']
+# these also show what an analysis says while it runs.
+SEARCHED = {'tiny', 'pe64.exe', 'high.elf', 'a64be.o', 'raw.bin', 'linked.macho'}
+CHARTS = ['p==', 'p==F', 'p=', 'p=e', 'p=rt']
+CHARTED = {'answer.class', 'constant.wasm', 'debug-pie', 'fixture.nes'}
+JAVA = ['javac', 'javacj', 'javaf', 'javafj', 'javai', 'javaij', 'javam', 'javamj', 'javap', 'javapj', 'javar 1', 'javas']
+# this one has no code to analyze.
+TEXTS = {'strings.wasm'}
+# read after each analysis at the seek, and then at every function the native release found.
+STAGED = ['afl', 'aflj', 'aflt', 'iSj', 'tj', 'tccj', 'fslj', 'flj', 'axl', 'axlj', 'afij', 'afbj', 'afvlj', 'agf json', 'agc json',
+          'agC json', 'aoj 8', 'axtj', 'axfj', 'afxj', 'izx', 'izxj', 'izxq', 'izxt', 'pd 8', 'pdj 8', 'pDj 8', 'pdfj', 'px 64',
+          'pxj 8', 'pf x4x2d2z']
+FUNCTION = ['afi', 'afij', 'afb', 'afbj', 'afvl', 'afvlj', 'afx', 'afxj', 'agf', 'agf json', 'agf json_disasm',
+            'agc json', 'axt', 'axtj', 'axf', 'axfj', 'pdf', 'pdfj', 'pdfs', 'aoj 8', 'ix.', 'ix.j']
+
+BROWSER_PATH = 'A path in the file system of the browser'
+NO_PROCESS = 'There is no host process to debug'
+# settings that differ on purpose: the value in the browser and the reason.
+SETTINGS = {
+    'cfg.fortunes': ('true', 'The native side runs quietly, which turns the tips off'),
+    'cfg.user': ('pid42', 'There is no host user'),
+    'dbg.backend': ('esil', NO_PROCESS),
+    'dbg.glibc.fc_offset': ('328', NO_PROCESS),
+    'dbg.glibc.ma_offset': ('0x001bb000', NO_PROCESS),
+    'dir.home': ('/home/web_user', BROWSER_PATH),
+    'dir.magic': ('/usr/local/share/rizin/magic', BROWSER_PATH),
+    'dir.plugins': ('/usr/local/lib/rizin/plugins', BROWSER_PATH),
+    'dir.prefix': ('/usr/local', BROWSER_PATH),
+    'dir.projects': ('/home/web_user/.local/share/rizin/projects', BROWSER_PATH),
+    'flirt.sigdb.load.system': ('true', 'The signature packs are not part of the package, so the native side runs without them'),
+    'http.browser': ('firefox', 'There is no host program that opens links'),
+    'http.homeroot': ('/home/web_user/.local/share/rizin/www', BROWSER_PATH),
+    'http.root': ('/usr/local/share/rizin/www', BROWSER_PATH),
+    'pdb.symstore': ('/home/web_user/.local/share/rizin/pdb', BROWSER_PATH),
+    'scr.fgets': ('true', 'Rizin 0.9.1 selects fgets for Emscripten at compile time. Native uses dietline.'),
+    'search.str.max_region_size': ('0x06400000', 'One thread reads the whole file, so the limit for a thread is 100 MiB'),
+}
+# host settings are left out: processes, command hooks, environment and paths.
+READ_GROUPS = ('analysis', 'asm', 'bin', 'elf', 'graph', 'hex', 'str', 'zoom', 'diff', 'time', 'io', 'scr',
+               'search', 'stack', 'emu', 'esil', 'rzil')
+READ_KEYS = ('cfg.bigendian', 'cfg.seek.histsize', 'cfg.seek.silent', 'cfg.wseek', 'cfg.fortunes',
+             'file.info', 'file.loadalign', 'file.offset', 'file.openmany', 'file.type',
+             'prj.compress', 'log.colors', 'log.events', 'log.level', 'log.show.sources')
+
+# the settings of the optional decompiler, which the official program does not have.
+JSDEC = ''.join(f'jsdec.{setting}\n' for setting in ('asm=false', 'blocks=false', 'casts=false', 'debug=false', 'highlight=default',
+                                                     'paddr=false', 'slow=false', 'xrefs=false'))
+
+Answer = namedtuple('Answer', 'status text')
+# steps with one label answer one row together.
+Step = namedtuple('Step', 'stage label command')
+
+
+def digest(data):
+    return sha256(data).hexdigest()
+
+
+def is_macho(sample):
+    return sample.read_bytes()[:4] in (b'\xfe\xed\xfa\xce', b'\xfe\xed\xfa\xcf', b'\xce\xfa\xed\xfe', b'\xcf\xfa\xed\xfe')
+
+
+def frames(stream, count):
+    """read "<status> <bytes>" and that many bytes for each command, until the engine stops."""
+    answers = []
+    while len(answers) < count and re.fullmatch(rb'\d \d+\n', header := stream.readline()):
+        status, size = map(int, header.split())
+        text = stream.read(size)
+        if len(text) != size:
+            break
+        answers.append(Answer(status, text))
+    return answers
+
+
+def apart(commands, macho, run):
+    """the pinned libraries print ihj for a mach-o file and then crash, so it runs alone there."""
+    alone = [at for at, cmd in enumerate(commands) if macho and cmd == 'ihj']
+    answers = run([cmd for at, cmd in enumerate(commands) if at not in alone])
+    for at in alone:
+        if at <= len(answers):
+            answers[at:at] = run(['ihj'], complete=True)
+    return answers
+
+
+class Engines:
+    def __init__(self, rizin, dist):
+        if digest(Path(rizin).read_bytes()) != RELEASE:
+            raise ValueError(f'{rizin} is not the program of the official static release')
+        self.rizin, self.dist, self.worker, self.log = Path(rizin).resolve(), Path(dist).resolve(), None, TemporaryFile()
+        metadata = (self.dist / 'manifest.json').read_bytes()
+        self.build, self.manifest = digest(metadata), json.loads(metadata)
+        self.jsdec = self.manifest['variant'] == 'jsdec'
+        # some commands leave files behind.
+        self.folder = TemporaryDirectory()
+        # with more than one core the native string scan cuts strings at multiples of 64 kib.
+        self.native = ['taskset', '-c', str(next(CORES))]
+        self.driver = self.rizin.with_name('rzweb-native-' + ('jsdec' if self.jsdec else 'session'))
+        version = subprocess.check_output([self.rizin, '-v'], text=True)
+        if f"rizin {self.manifest['version']} " not in version or 'commit: ' + self.manifest['source'] not in version:
+            raise ValueError('The native release and the package have different sources')
+        for name in ('rizin.js', 'rizin.wasm'):
+            if digest((self.dist / name).read_bytes()) != self.manifest['assets'][name]['sha256']:
+                raise ValueError('Asset mismatch: ' + name)
+
+    def command_line(self, program, sample, commands, options, messages):
+        """run the official program or the packaged one. returns the answers, or the messages with them, and the exit code."""
+        # the signature packs are not part of the package.
+        argv = ['-N', '-qq', '-e', 'scr.color=0', '-e', 'scr.interactive=false', '-e', 'flirt.sigdb.load.system=false', *options]
+        for command in commands:
+            # the mark is not a command, so as one it shows up between the messages.
+            argv += ['-c', MARK if messages else 'echo ' + MARK, '-c', command]
+        try:
+            run = subprocess.run([*map(str, program), *argv, str(sample)], stdin=subprocess.DEVNULL, capture_output=True,
+                                 cwd=self.folder.name, env=ENVIRONMENT, timeout=LIMIT)
+        except subprocess.TimeoutExpired as hung:
+            run = subprocess.CompletedProcess(hung.args, -1, hung.stdout or b'', hung.stderr or b'')
+        texts = (run.stderr.split(b"ERROR: Command '%s' does not exist.\n" % MARK.encode()) if messages else
+                 run.stdout.split(MARK.encode() + b'\n'))
+        return [Answer(None, text) for text in texts[1:]], run.returncode
+
+    def split(self, program, path, commands, options=(), messages=False, macho=False):
+        def run(commands, complete=False):
+            answers, code = self.command_line(program, path, commands, options, messages)
+            # the last answer of a program that crashed or never ended is cut short.
+            return answers if complete or not code else answers[:-1]
+        return apart(commands, macho, run)
+
+    def official(self, sample, commands, options=(), messages=False):
+        answers = self.split([*self.native, self.rizin], sample, commands, options, messages, is_macho(sample))
+        if len(answers) != len(commands):
+            raise ValueError(f'The native release stopped at {commands[len(answers)]!r} on {sample}')
+        return answers
+
+    def program(self, sample, commands, options=(), messages=False):
+        """the packaged program, which sees the file as /input/0."""
+        return self.split(['node', HERE / 'run-tool.cjs', self.dist, 'rizin', sample, '--'], '/input/0', commands, options, messages)
+
+    def adapter(self, sample, commands, *options):
+        def run(commands, complete=False):
+            argv = [*self.native, self.driver, self.manifest['version'], sample, '--status', *options,
+                    'e flirt.sigdb.load.system=false', *commands]
+            with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=self.folder.name, env=ENVIRONMENT) as process:
+                timer = Timer(LIMIT, process.kill)
+                timer.start()
+                answers = frames(process.stdout, len(commands) + 1)[1:]
+            timer.cancel()
+            if process.returncode and not complete and len(answers) == len(commands):
+                raise ValueError(f'The native adapter did not close {sample}')
+            return answers
+        answers = apart(commands, is_macho(sample), run)
+        if len(answers) != len(commands):
+            raise ValueError(f'The native adapter stopped at {commands[len(answers)]!r} on {sample}')
+        return answers
+
+    def with_status(self, answers, sample, commands, *options):
+        """official answers with the command status of the native adapter."""
+        return [Answer(status, text) for (status, _), (_, text) in zip(self.adapter(sample, commands, *options), answers)]
+
+    def browser(self, sample, commands, **options):
+        """steps of session.cjs in a fresh session. a trap or a hang ends the process, the next call starts another."""
+        if not self.worker:
+            self.worker = subprocess.Popen(['node', HERE / 'session.cjs', self.dist], stdin=subprocess.PIPE,
+                                           stdout=subprocess.PIPE, stderr=self.log)
+        steps = [*commands, '@close']
+        timer = Timer(LIMIT, self.worker.kill)
+        timer.start()
+        self.worker.stdin.write(json.dumps(dict(file=str(sample), steps=steps, **options)).encode() + b'\n')
+        self.worker.stdin.flush()
+        answers = frames(self.worker.stdout, len(steps))
+        timer.cancel()
+        if len(answers) != len(steps):
+            self.log.seek(max(0, self.log.seek(0, os.SEEK_END) - 400))
+            said = self.log.read().decode(errors='replace').strip('\0')
+            print(f'{sample.name}: the browser engine stopped at {steps[len(answers)]!r}\n{said}', file=sys.stderr)
+            self.close()
+            if len(answers) == len(commands):
+                raise ValueError('The browser session did not close')
+        return answers[:len(commands)]
+
+    def project(self, answer):
+        """a saved project as text, without the settings of the decompiler if the package has it."""
+        text = answer.text.decode(errors='replace')
+        return text.replace(JSDEC, '') if self.jsdec else text
+
+    def close(self):
+        if self.worker:
+            self.worker.stdin.close()
+            self.worker.kill()
+            self.worker.wait()
+            self.worker.stdout.close()
+            self.worker = None
+        self.log.truncate(0)
+
+
+def hollow(value):
+    """true for collections that hold nothing but empty collections."""
+    if isinstance(value, dict):
+        value = list(value.values())
+    return value is None or isinstance(value, list) and all(map(hollow, value))
+
+
+def parting(left, right, path=''):
+    """the first place where two parsed reports differ, with both values."""
+    if type(left) is type(right) and isinstance(left, (dict, list)) and left and right:
+        keys = [*left, *(right.keys() - left.keys())] if isinstance(left, dict) else range(max(len(left), len(right)))
+        get = lambda value, key: value.get(key) if isinstance(value, dict) else value[key] if key < len(value) else None
+        for key in keys:
+            if json.dumps(get(left, key)) != json.dumps(get(right, key)):
+                return parting(get(left, key), get(right, key), f'{path}/{key}')
+    return [path, json.dumps(left)[:160], json.dumps(right)[:160]]
+
+
+def first_line(left, right):
+    left, right = (text.decode(errors='replace').split('\n') for text in (left, right))
+    at = next((at for at, (a, b) in enumerate(zip(left, right)) if a != b), min(len(left), len(right)))
+    lines = [text[at] if at < len(text) else None for text in (left, right)]
+    start = max(0, len(os.path.commonprefix([line or '' for line in lines])) - 40)
+    return [f'line {at + 1}', *(line and line[start:start + 160] for line in lines)]
+
+
+def content(text):
+    """equal when an answer holds data, empty for a collection or a table without rows, unavailable for no report."""
+    if text.strip() in (b'', b'No source info available.'):
+        return 'unavailable'
+    try:
+        return 'empty' if hollow(json.loads(text)) else 'equal'
+    except ValueError:
+        # nothing follows the line below the header.
+        return 'empty' if re.search(rb'(^|\n)-+\n*$', text) else 'equal'
+
+
+def same_status(reference, answer):
+    """whether both commands ended alike, as far as both engines tell."""
+    return None in (reference.status, answer.status) or reference.status == answer.status
+
+
+def judge(reference, answer):
+    """compare two answers byte for byte. returns the outcome and, when they differ, where."""
+    if answer is None:
+        return 'different', ['engine', 'answers', 'stopped']
+    if not same_status(reference, answer):
+        return 'different', ['command status', reference.status, answer.status]
+    if reference.text != answer.text:
+        try:
+            return 'different', parting(json.loads(reference.text), json.loads(answer.text))
+        except ValueError:
+            return 'different', first_line(reference.text, answer.text)
+    return content(answer.text), None
+
+
+def written(answers):
+    """how expected.json records answers: short ones as they are, others by their digest."""
+    data = b'\0'.join(answers)
+    short = len(data) <= 240 and data.decode(errors='replace')
+    return short if short and short.encode() == data else digest(data)
+
+
+def settle(row, known, reason):
+    """a recorded answer has to match exactly, even where the pinned release has caught up."""
+    if known is None or row.get('answer') == known and row['status'] == 'different':
+        return dict(row, status='expected', reason=reason) if known is not None else row
+    return dict(row, status='different', first=['recorded answer', known, *(row.get('first') or [row['status']])])
+
+
+def rows(suite, steps, reference, answers, recorded={}):
+    """one row for each label. recorded maps (stage, label) to an answer that differs on purpose and its reason."""
+    rank = ('different', 'equal', 'empty', 'unavailable')
+    answers = [*answers, *[None] * (len(steps) - len(answers))]
+    for key, group in groupby(zip(steps, reference, answers, strict=True), key=lambda item: item[0][:2]):
+        _, theirs, mine = group = list(zip(*group))
+        results = [(*judge(left, right), step.command) for step, left, right in zip(*group)]
+        status, first, command = min(results, key=lambda result: rank.index(result[0]))
+        row = dict(suite=suite, stage=key[0], cmd=key[1], status=status)
+        if key[1].endswith('@ functions'):
+            row.update(functions=len(results), populated=sum(result[0] == 'equal' for result in results))
+        if status == 'different':
+            # another text can be on purpose, another command status cannot.
+            sound = None not in mine and all(map(same_status, theirs, mine))
+            row.update(first=[command, *first], answer=written(answer.text for answer in mine) if sound else None)
+        yield settle(row, *recorded.get(key, (None, None)))
+
+
+def too_slow(name, cmd):
+    """these take from seconds to a minute on two files, also in the official program."""
+    return name in ('pe64.exe', 'linked.macho') and cmd.startswith(('/m', '/p', 'pm', 'p-e'))
+
+
+def schedule(name, functions):
+    steps = [Step('open', cmd, cmd) for cmd in OPENING]
+    steps += [Step('open', cmd, cmd) for cmd in SEARCHES if name in SEARCHED and not too_slow(name, cmd)]
+    steps += [Step('open', cmd, cmd) for cmd in CHARTS if name in CHARTED]
+    steps += [Step('open', cmd, cmd) for cmd in JAVA if name == 'answer.class']
+    if name in TEXTS:
+        return steps
+    for stage in STAGES:
+        steps += [Step(stage, cmd, cmd) for cmd in (stage, *STAGED)]
+        steps += [Step(stage, cmd + ' @ functions', f'{cmd} @ {at:#x}') for cmd in FUNCTION for at in functions[stage]]
+    # the pinned release stores the signature it guesses for this report. the next analysis must still replace it.
+    steps += [Step('again', 'afsj @ functions', f'afsj @ {at:#x}') for at in functions['aaaa']]
+    # the header fields are read twice, because the first answer can look right and leave the next one broken.
+    return steps + [Step('again', cmd, cmd) for cmd in ('aaa', 'aflj', 'ihj')]
+
+
+def reports(engines, sample, recorded):
+    """the packaged program, a browser session and the native adapter, each against the official program."""
+    listing = engines.official(sample, [cmd for stage in STAGES for cmd in (stage, 'aflj')])[1::2]
+    functions = {stage: [f['offset'] for f in json.loads(answer.text or '[]')] for stage, answer in zip(STAGES, listing)}
+    moved = lambda answers: [Answer(None, answer.text.replace(str(sample).encode(), b'/input/0')) for answer in answers]
+    if sample.name in SEARCHED:
+        # with a prompt an analysis says what it is doing.
+        said = dict(options=['-e', 'scr.prompt=true'], messages=True)
+        yield from rows('progress', [Step(stage, stage, stage) for stage in STAGES],
+                        moved(engines.official(sample, STAGES, **said)), engines.program(sample, STAGES, **said))
+    steps = schedule(sample.name, functions)
+    commands = [step.command for step in steps]
+    official = engines.official(sample, commands)
+    yield from rows('matrix', steps, moved(official), engines.program(sample, commands), recorded)
+    adapter = engines.adapter(sample, commands)
+    yield from rows('adapter', steps, official, adapter)
+    browser = engines.browser(sample, commands)
+    yield from rows('session', steps, [Answer(status, text) for (status, _), (_, text) in zip(adapter, official)], browser, recorded)
+    if sample.name == 'flow.wasm' and len(browser) == len(steps):
+        yield from described(sample, json.loads(browser[commands.index('aflj', commands.index('aaa'))].text),
+                             lambda at: json.loads(browser[steps.index(Step('aaa', 'pdfj @ functions', f'pdfj @ {at:#x}'))].text))
+
+
+def described(sample, functions, listing):
+    """the pinned release is wrong about most webassembly functions. they begin and end where the code section says, and their
+    instructions are the ones that formats.py wrote."""
+    data, at, ends = sample.read_bytes(), 8, {}
+
+    def number():
+        nonlocal at
+        value = shift = 0
+        while True:
+            byte = data[at]
+            at += 1
+            value |= (byte & 127) << shift
+            shift += 7
+            if byte < 128:
+                return value
+
+    while at < len(data):
+        kind, at = data[at], at + 1
+        end = number() + at
+        if kind == 10:
+            for _ in range(number()):
+                body = number() + at
+                for _ in range(number()):
+                    number()
+                    at += 1
+                ends[at] = at = body
+        at = end
+    names = [name for name, _ in NEWER]
+    for cmd, right, found in [('aflj (every function)', ends, {f['offset']: f['offset'] + f['size'] for f in functions}),
+                              ('pdfj (newer instructions)', names, [op.get('disasm') for op in listing(list(ends)[3])['ops']])]:
+        row = dict(suite='known', stage='aaa', cmd=cmd, status='equal' if found == right else 'different')
+        yield row if found == right else dict(row, first=[str(right)[:160], str(found)[:160]])
+
+
+# an edit by its stage name, and the reports that show it. {f} is a function, {g} another one and {v} a variable of {f}.
+EDITS = [
+    ('renamed', ['afn renamed @ {f}'], ['afl', 'aflj', 'fl', 'flj', 'agC json', 'pdf @ {f}']),
+    ('commented', ['CC first note @ {f}', 'CCu second note @ {f}+1'], ['CCl', 'CClj', 'CC. @ {f}', 'CCfj @ {f}', 'pd 2 @ {f}', 'pdj 2 @ {f}']),
+    ('flagged', ['f spot 4 @ {f}+1', 'fr spot place', 'fN place Place', 'fC place note'], ['fl', 'flj', 'flt', 'fdj @ {f}+2', 'pd 2 @ {f}']),
+    ('marked', ['Cd 4 @ {f}', 'm+ mark_one {f}+4 "a note" @ {f}'], ['Cdl', 'Cdlj', 'ml', 'mlj', 'mdt @ {f}', 'pd 2 @ {f}', 'pdj 2 @ {f}']),
+    ('typed', ['td "struct pair_s { int a; char b[4]; };"', 'td "enum hue_e { red, green = 5, blue = 0x100000000 };"',
+               'td "typedef struct pair_s Pair;"'],
+     ['ts pair_s', 'tsj pair_s', 'te hue_e', 'tej hue_e', 'tec hue_e', 'tj', 'tsj', 'tej', 'ttj', 'pf ? (pair_s) pair', 'pfj ? (pair_s) pair']),
+    ('hinted', ['Cd- 4 @ {f}', 'ahi 10 @ {f}+1', 'ahh @ {f}', 'ahd nothing @ {f}'], ['ahl', 'ahlj', 'pd 3 @ {f}', 'pdj 3 @ {f}', 'aoj 1 @ {f}']),
+    ('variable', ['afvn count {v} @ {f}', 'afvt count "unsigned int" @ {f}'],
+     ['afvl @ {f}', 'afvlj @ {f}', 'afij @ {f}', 'pdf @ {f}', 'afvxj @ {f}']),
+    ('linked', ['axd {f} @ {g}', 'axC {f} @ {g}+1'], ['axl', 'axlj', 'axt @ {f}', 'axtj @ {f}', 'axfj @ {g}']),
+]
+
+
+def complete(project, types):
+    """add what the pinned release leaves out of a project: every argument of a function type but the last, which tfj lists,
+    and which functions have debug information."""
+    arguments = {f['name']: ''.join(f"func.{f['name']}.arg.{at}={arg['type']},{arg['name']}\n"
+                                    for at, arg in sorted(enumerate(f['args']), key=lambda item: str(item[0]))) for f in json.loads(types)}
+    project = re.sub(r'(?m)^func\.(.*)\.arg\.0=.*\n', lambda line: arguments[line[1]], project)
+    return re.sub(r'(?m)^(?=0x\w+=\{"name":"dbg\.|.*"origin":"DWARF")(.*?)(?=,"bbs":)', r'\1,"debuginfo":true', project)
+
+
+def as_released(project, native):
+    """a project of the browser without its marks on what a person named or typed, and with the native value of the settings that
+    differ on purpose."""
+    mark = r'"manual_\w+":true'
+    text = re.sub(f'{mark},|,{mark}', '', project)
+    for name, (value, _) in SETTINGS.items():
+        if own := re.search(rf'(?m)^{re.escape(name)}=.*$', native):
+            text = text.replace(f'\n{name}={value}\n', f'\n{own[0]}\n')
+    return text
+
+
+def marked(project):
+    """the functions that a person edited, as the browser marks them, so that a later analysis keeps names and types."""
+    return [(re.search(r'"name":"([^"]*)"', line)[1], *re.findall(r'"(manual_\w+)":true', line))
+            for line in project.split('\n') if '"manual_' in line]
+
+
+def unlike(native, browser):
+    """the lines that only one of two texts has."""
+    theirs, mine = (Counter(text.split('\n')) for text in (native, browser))
+    return ['-' + line for line in (theirs - mine).elements()] + ['+' + line for line in (mine - theirs).elements()]
+
+
+def compare_projects(native, browser, marks):
+    """a project saved by the browser against the completed one of the official program after the same commands."""
+    if marked(browser) != marks:
+        return dict(status='different', first=['marks', marks, marked(browser)])
+    text = as_released(browser, native)
+    if text == native:
+        return dict(status='equal')
+    return dict(status='different', answer=written(['\n'.join(unlike(native, text)).encode()]), first=first_line(native.encode(), text.encode()))
+
+
+def untyped(project):
+    """a pattern for the functions whose return type is unknown. the pinned release opens them as ones that return void."""
+    names = set(re.findall(r'(?m)^(.*)=func$', project)) - set(re.findall(r'(?m)^func\.(.*)\.ret=', project))
+    return '|'.join(map(re.escape, names)) or '(?!)'
+
+
+def opened(names, steps, reopened, shown, browser):
+    """answers that the pinned release changes when it opens a project. it also forgets which functions have debug
+    information. the browser keeps what the official program showed before."""
+    void = re.compile(rb'((?<![\w.])|(?<=\\n))void (?=(%s)\()' % names.encode())
+    return {step[:2]: (written([mine.text]), 'Opening a project keeps unknown return types and debug information')
+            for step, theirs, before, mine in zip(steps, reopened, shown, browser)
+            if theirs.text != mine.text and mine.text in (void.sub(b'', theirs.text), before.text)}
+
+
+def renamed(name, signature, steps, official, project):
+    """a function with debug information keeps its signature when it gets the name renamed. the pinned release drops it.
+    returns what the official answers are with the signature, and the same as recorded answers."""
+    kept = signature.replace(name + '(', 'renamed(', 1).encode() + b';'
+    shown = [Answer(status, re.sub(rb'\brenamed\([^)]*\);', kept, text)) for status, text in official]
+    lines = re.findall(rf'(?m)^(?:{re.escape(name)}=func|func\.{re.escape(name)}\..*)$', project)
+    known = {step[:2]: written([want.text]) for step, theirs, want in zip(steps, official, shown) if theirs != want}
+    known[steps[-1].stage, 'Ps'] = written(['\n'.join(sorted('+' + line.replace(name, 'renamed', 1) for line in lines)).encode()])
+    return shown, {key: (answer, 'A renamed function keeps the signature from its debug information') for key, answer in known.items()}
+
+
+def through_project(engines, suite, sample, before, after, recorded, marks=[], debugged=None):
+    """run steps and save. then both programs open the project of the browser, save it again and run more steps. debugged is
+    the name and signature of a function with debug information that is renamed."""
+    first, second = ([step.command for step in steps] for steps in (before, after))
+    with TemporaryDirectory() as folder:
+        path, again = Path(folder, 'saved.rzdb'), Path(folder, 'again.rzdb')
+
+        def saved(stage, native, answer):
+            row = dict(suite=suite, stage=stage, cmd='Ps', **compare_projects(native, engines.project(answer), marks))
+            return settle(row, *recorded.get((stage, 'Ps'), (None, None)))
+
+        shown = official = engines.official(sample, [*first, f'Ps {path}', 'tfj', *second])
+        native = complete(path.read_text(errors='replace'), official.pop(len(first) + 1).text)
+        if debugged:
+            shown, known = renamed(*debugged, before, official, native)
+            recorded = {**known, **recorded}
+        browser = engines.browser(sample, [*first, f'@project {path}'])
+        yield from rows(suite, before, engines.with_status(official, sample, first), browser[:len(first)], recorded)
+        if len(browser) <= len(first):
+            raise ValueError('The browser engine did not save the project')
+        yield saved(before[-1].stage, native, browser[-1])
+        path.write_bytes(browser[-1].text)
+        names = untyped(path.read_text(errors='replace'))
+        # the project brings the setting of the browser along.
+        _, _, types, _, *official = engines.official(sample, [f'Poo {path}', f'Ps {again}', 'tfj', 'e flirt.sigdb.load.system=false', *second])
+        native = re.sub(rf'(?m)^func\.({names})\.ret=void\n', '', complete(again.read_text(errors='replace'), types.text))
+        browser = engines.browser(sample, [f'@restore {path}', f'@project {again}', *second])[1:]
+        if browser:
+            yield saved('restored', native, browser.pop(0))
+        kept = opened(names, after, official, shown[len(first) + 1:], browser)
+        yield from rows(suite, after, engines.with_status(official, sample, second, '--resume', path), browser, {**kept, **recorded})
+
+
+def edits(engines, sample, recorded):
+    """names, comments, flags, marks, types, hints, variables and references set by hand, saved and opened again."""
+    functions = json.loads(engines.official(sample, ['aaa', 'aflj'])[1].text or '[]')
+    if not functions or sample.name in TEXTS:
+        return
+    # the first function with variables, if there is one.
+    variables = lambda f: [v['name'] for v in f['stackvars'] + f['regvars']]
+    f = max(functions, key=lambda f: bool(variables(f)))
+    names = dict(f=hex(f['offset']), g=hex(functions[-1]['offset']), v=(variables(f) or [None])[0])
+    before, after = [Step('edited', 'aaa', 'aaa')], {}
+    for stage, commands, shown in EDITS:
+        if stage == 'variable' and not names['v']:
+            continue
+        for text in commands + shown:
+            fill = lambda values: re.sub(r'\{([fgv])\}', lambda name: values[name[1]], text)
+            step = Step(stage, fill(dict(f='function', g='other', v='variable')), fill(names))
+            before.append(step)
+            if text in shown:
+                after[step.label] = step._replace(stage='restored')
+    marks = [('renamed', 'manual_name', *['manual_name', 'manual_type'] * bool(names['v']))]
+    debugged = (f['name'][4:], f['signature']) if f['name'].startswith('dbg.') else None
+    yield from through_project(engines, 'edits', sample, before, list(after.values()), recorded, marks, debugged)
+
+
+def resume(engines, sample, recorded):
+    """a project saved after a quick analysis, opened again and analysed further."""
+    if sample.name in TEXTS:
+        return
+    after = [Step('restored', cmd, cmd) for cmd in STAGED]
+    after += [Step(stage, cmd, cmd) for stage in STAGES[1:] for cmd in (stage, *STAGED)]
+    yield from through_project(engines, 'resume', sample, [Step('aa', 'aa', 'aa')], after, recorded)
+
+
+# reports that show what debug information says about a function.
+DEBUGGED = ['afi', 'afij', 'afs', 'afvl', 'afvlj', 'agf json', 'pdf', 'pdfj', 'ix.', 'ix.j']
+
+REOPENED = ['Ps saved.rzdb', 'Poo saved.rzdb']
+# what the browser engine does on purpose in its own way: the command it is about and a session of its own.
+OWN = [
+    ('afs', ['aa', 'afs char *pick(int a) @ sym.choose', 'afs @ sym.choose', 'afl']),
+    ('afs', ['aa', 'afs int choose(void) @ sym.choose', 'afs @ sym.choose']),
+    ('afs', ['aa', 'afs int sym.choose(int a, int b) @ sym.choose', 'afs @ sym.choose']),
+    ('afs', ['aa', 'afs int other @ sym.choose', 'afs @ sym.choose']),
+    ('afs', ['aa', 'afs int choose(const char *text, ...) @ sym.choose', *REOPENED, 'afs @ sym.choose']),
+    ('afs', ['aa', 'afs int choose(int (*pick)(int a, char *b)) @ sym.choose', *REOPENED, 'afs @ sym.choose']),
+    ('afs', ['aa', 'afs int choose(int (*rows)[3]) @ sym.choose', 'afvl @ sym.choose', *REOPENED, 'afs @ sym.choose']),
+    ('afs', ['aa', 'afs int (*pick(int which))(char name) @ sym.choose', 'afs @ sym.choose', 'afl']),
+    ('afvn', ['aaa', 'afn renamed @ sym.choose', 'afvn count arg1 @ sym.choose', 'aaa', 'afl', 'afvl @ renamed']),
+    ('afvn', ['aaa', 'afn renamed @ sym.choose', 'afvn count arg1 @ sym.choose', *REOPENED, 'aaa', 'afl', 'afvl @ renamed']),
+    ('afvt', ['aa', 'afvt var_1ch "int (*)[3]" @ entry0', 'afvl @ entry0']),
+    ('afvt', ['aa', 'td "struct grow_s { int a; };"', 'afvt var_10h "struct grow_s" @ entry0', 't- grow_s',
+              'td "struct grow_s { int a; int b; };"', *REOPENED, 'afvl @ entry0']),
+    ('te', ['td "enum sum_e { a = 1 << 4, b = (2 + 3) * 2 };"', 'te sum_e']),
+    ('te', ['td "enum low_e { low = -1 };"', *REOPENED, 'te low_e']),
+    ('te', ['td "enum top_e { top = 1u << 31, rest = ~top };"', 'te top_e']),
+    ('tec', ['td "enum long_names_e { one = 1 };"', 'tec long_names_e']),
+    ('tf', ['td "int (*choose(int which))(char name);"', 'tf choose', *REOPENED, 'tf choose']),
+    ('ts', ['td "struct room_s { char text[4 * 2]; };"', 'ts room_s']),
+    ('ts', ['td "struct size_s { char text[sizeof(int) * 2]; };"', 'ts size_s']),
+    ('ts', ['td "struct mix_s { int a, b[4], *c; };"', 'ts mix_s']),
+    ('ts', ['td "struct open_s { int read; int (*open)(int); };"', 'ts open_s']),
+    ('ts', ['td "typedef struct late_s late_s; struct late_s { int a; };"', 'ts late_s']),
+    ('ts', ['td "typedef struct node_s node_s;"', 'td "struct node_s { int a; };"', 'ts node_s']),
+    ('ts', ['td "struct wide_s { int größe; };"', *REOPENED, 'ts wide_s']),
+    ('ts', ['td "struct hook_s { int (*call)(int a, char *b); };"', *REOPENED, 'ts hook_s']),
+    ('tsc', ['td "struct look_s { const struct tm *when; };"', 'tsc look_s']),
+    ('tsc', ['td "struct grid_s { int (*rows)[3]; int *cells[3]; };"', 'tsc grid_s', *REOPENED, 'ts grid_s']),
+    ('tt', ['td "typedef struct both_s { int a; } both_s, *both_p;"', 'tt both_p']),
+    ('tt', ['td "typedef struct { int a; } plain_t;"', *REOPENED, 'tt plain_t']),
+    ('ttc', ['td "typedef int (*pick_t)(int a, char *b);"', *REOPENED, 'ttc pick_t']),
+    ('ahb', ['aa', 'ahb 16 @ 0x400212', 'pdj 4 @ 0x400204']),
+    ('ahb', ['aa', 'afs int puts(int number) @ sym.choose', 'tn- exit', 'ahb 32 @ sym.half', 'pd 1 @ sym.half', 'afs @ sym.choose', 'tn']),
+    ('tn', ['tn- exit', 'e asm.arch=arm', 'tn']),
+    ('afbet', ['aa', 'afbet main none', 'af-*', 'af @ main', 'afb @ main']),
+    ('f-', ['fa entry0 other', 'f- @ entry0', 'f new 1 @ 0x100', 'fl']),
+    ('pdj', ['aa', 'pdj 40 @! 16']),
+    ('abll', ['aa', 'abll']),
+    ('afM', ['aa', 'afb+ $F $S+0x90000000 16', 'afM']),
+    ('aau', ['aa', 'afb+ $F $S+0x90000000 16', 'aau']),
+    ('/ae', ['/ae 0x48,rbp']),
+    ('aoma', ['e asm.arch=ppc', 'aoma']),
+    ('wc', ['e io.cache=true', 'aaa', 'wc']),
+    ('fl=', ['fl=']),
+    ('cu', ['cu 0x10']),
+    ('pb', ['pb 8 65536 @ 0x400000']),
+]
+
+
+def session(engines, suite, sample, command, commands, name):
+    """one row for a whole session, because the pinned release does not survive all of them."""
+    reference = engines.split([*engines.native, engines.rizin], sample, commands)
+    answers = engines.browser(sample, commands)
+    row = dict(suite=suite, stage='open', cmd=name, command=command, status='equal')
+    mine, theirs = (b''.join(answer.text for answer in answers) for answers in (answers, reference))
+    if len(reference) < len(commands) or mine != theirs:
+        row.update(status='different', answer=written(b'%d %s' % answer for answer in answers), first=first_line(theirs, mine))
+        if len(reference) < len(commands):
+            row['first'][:2] = ['engine', f'stopped at {commands[len(reference)]}']
+    return row
+
+
+def own(engines, sample, recorded):
+    if sample.name != 'functions.elf':
+        return
+    with TemporaryDirectory() as folder:
+        copy = Path(folder, sample.name)
+        copyfile(sample, copy)
+        for command, case in OWN:
+            commands, name = [cmd.replace('saved.rzdb', f'{folder}/saved.rzdb') for cmd in case], '; '.join(case)
+            yield settle(session(engines, 'own', copy, command, commands, name), *recorded.get(('open', name), (None, None)))
+
+
+def debug(engines, sample, recorded):
+    """debug information with full source paths, and of a file that is opened at another base. the pinned release has neither,
+    so there the reference is its answer at the base of the file with every address moved."""
+    if sample.name not in ('dwarf4', 'edited'):
+        return
+    listing = engines.official(sample, ['aaa', 'aflj'])[1].text
+    if sample.name == 'edited':
+        # after aaa there is nothing left for aaS, but the pinned release seldom survives it.
+        commands = ['aaa', 'aaS', 'aaS', 'aflj']
+        row = session(engines, 'debug', sample, 'aaS', commands, '; '.join(commands))
+        yield row if row['status'] == 'equal' else settle(row, written([b'0 ', b'0 ', b'0 ', b'0 ' + listing]), 'The pinned release crashes')
+        return
+    commands = ['e asm.debuginfo.abspath=true', 'ix', 'ixj']
+    official = engines.official(sample, commands)
+    # the list in text has full paths in both programs.
+    path = official[1].text.split(b'\t')[1]
+    full = official[2].text.replace(b'"%s"' % path.split(b'/')[-1], b'"%s"' % path)
+    known = {('paths', 'ixj'): (written([full]), 'A setting asks for full source paths')}
+    yield from rows('debug', [Step('paths', cmd, cmd) for cmd in commands], official, engines.browser(sample, commands), known)
+
+    def moved(text):
+        text = re.sub(rb'\b0x(0*)4([0-9a-f]{5})\b', rb'0x\g<1>9\2', text)
+        return re.sub(rb'(?<=":)4[12]\d{5}\b', lambda at: b'%d' % (int(at[0]) + 0x500000), text)
+
+    at = next(f['offset'] for f in json.loads(listing) if f['name'] == 'dbg.area')
+    usual, base = ([*(Step('moved', cmd, cmd) for cmd in ('iSj', 'ix', 'ixj', 'aaa')),
+                    *(Step('moved', f'{cmd} @ area', f'{cmd} @ {start:#x}') for cmd in DEBUGGED)] for start in (at, at + 0x500000))
+    wanted = [moved(answer.text) for answer in engines.official(sample, [step.command for step in usual])]
+    commands = [step.command for step in base]
+    official = engines.official(sample, commands, ['-B', '0x900000'])
+    known = {step[:2]: (written([want]), 'Debug information follows a file that is opened at another base')
+             for step, want, theirs in zip(base, wanted, official) if want != theirs.text}
+    yield from rows('debug', base, official, engines.browser(sample, commands, base='0x900000'), known)
+
+
+# bytes changed through the cache at the seek, and in one file each at another place.
+WRITES = {
+    'functions.elf': ['wx 9090', 'wa inc eax @ $$+2', 'wz text @ 0x401350', 'wv4 0x11223344 @ 0x401360', 'wox 0x20 @ $$+8!4', 'w1+ 3 @ $$+16'],
+    'tiny': ['wx 9090', 'wa nop @ $$+2', 'wz text @ obj.data_start', 'wv8 0x1122334455667788 @ $$+16'],
+    'pe64.exe': ['wx cc', 'wv4 0x11223344 @ $$+4'],
+    'a64.o': ['wx 1f2003d5', 'wv4 0x11223344 @ sym.main+4'],
+    'raw.bin': ['wx ff00ff @ 0x10', 'wz text @ 0xf0', 'wv2 0x1234 @ 0x80'],
+}
+CACHED = ['wcj', 'p8 64', 'pxj 32', 'pd 6', 'pdj 6']
+
+
+def writes(engines, sample, recorded):
+    """edits stay in the cache until they are committed, and then reach the file like with the official program."""
+    if sample.name not in WRITES:
+        return
+    edits = WRITES[sample.name]
+    with TemporaryDirectory() as folder:
+        # both sides see the same path.
+        copy = Path(folder, sample.name)
+        copyfile(sample, copy)
+        cached = [*edits, *CACHED]
+        steps = [Step('cached', cmd, cmd) for cmd in cached]
+        official = engines.official(copy, cached, ['-e', 'io.cache=true'])
+        after = ['wci', *CACHED]
+        browser = engines.browser(copy, [*cached, '@file', '@commit', '@file', *after[1:]], write=1, cache=1)
+        yield from rows('writes', steps, official, browser[:len(cached)], recorded)
+        original = sample.read_bytes()
+        saved = engines.official(copy, [*edits, *after], ['-w', '-e', 'io.cache=true'])[len(edits):]
+        saved[0] = Answer(None, copy.read_bytes())
+        found = browser[len(cached):]
+        yield from rows('writes', [Step('cached', 'the file', 'p8')], [Answer(None, original)], found[:1], recorded)
+        emptied = {('committed', 'wcj'): ('\n', 'A commit empties the cache, so a later change of the file is not covered by an old one')}
+        yield from rows('writes', [Step('committed', 'wci (the file)', 'wci'), *(Step('committed', cmd, cmd) for cmd in CACHED)],
+                        saved, found[2:], emptied)
+
+
+# these hide or stop the output, and with it the marks between answers.
+UNCHANGED = ('scr.null', 'scr.pager', 'scr.tee', 'scr.breakword')
+
+
+def settings(engines, sample, recorded):
+    """every setting that is not about the host: its first value, and what it says after a change."""
+    if sample.name not in ('tiny', 'a64be.o'):
+        return
+    listed = sorted(json.loads(engines.official(sample, ['elJ'])[0].text), key=lambda case: case['name'])
+    listed = [case for case in listed if case['name'].split('.')[0] in READ_GROUPS or case['name'] in READ_KEYS]
+    steps = []
+    for case, answer in zip(listed, engines.official(sample, ['e ' + case['name'] for case in listed])):
+        read, old, kind = 'e ' + case['name'], answer.text.decode().strip(), case['flags'].split(',')[0]
+        steps.append(Step('open', read, read))
+        new = next((option for option in case['options'] if option != old), None if case['options'] else 'sample')
+        if kind == 'bool':
+            new = 'false' if old == 'true' else 'true'
+        elif kind == 'integer':
+            new = int(old, 0) + 1
+        if new is not None and case['name'] not in UNCHANGED:
+            steps += [Step('changed', read, cmd) for cmd in (f'{read}={new}', read, f'{read}={old}')]
+    commands = [step.command for step in steps]
+    official = engines.official(sample, commands)
+    known = {('open', 'e ' + name): (value + '\n', reason) for name, (value, reason) in SETTINGS.items()}
+    known['changed', 'e scr.interactive'] = '\0false\n\0', 'A view that waits for a key would never return'
+    known['changed', 'e scr.highlight'] = '\0sample\n\0', 'Words are highlighted on the way to a terminal, and a session has none'
+    for row in rows('settings', steps, engines.with_status(official, sample, commands), engines.browser(sample, commands), known):
+        # an empty value is a value.
+        yield dict(row, status='equal') if row['status'] == 'unavailable' else row
+
+
+INPUTS = ['', 'a', 'af', 'afl', 'afl~', 'aflj', 'pd', 'pdf @ ', 'pdf @ s', 's sym', 's nosuch', 'e asm', 'e asm.a', 'e asm.arch=a', 'iz', '?', 'zzz',
+          't', 'ts ', 'afn new @ en', 'CC note @ m', 'axt sec', 'pd 5; af', 'L']
+
+
+def completion(engines, sample, recorded):
+    """the pinned release completes a line on a terminal only, so its libraries answer through the adapter."""
+    if sample.name not in ('tiny', 'functions.elf'):
+        return
+    commands = ['aa', *('@complete ' + text for text in INPUTS)]
+    steps = [Step('aa', 'aa', 'aa'), *(Step('aa', f'completion of "{text}"', '@complete j') for text in INPUTS)]
+    yield from rows('completion', steps, engines.adapter(sample, commands), engines.browser(sample, commands), recorded)
+
+
+SUITES = dict(reports=reports, resume=resume, edits=edits, own=own, debug=debug, writes=writes, settings=settings, completion=completion)
+
+
+def tally(counts):
+    return ', '.join(f'{count} {status}' for status, count in sorted(counts.items()))
+
+
+def expected(suite, sample, jsdec=False):
+    """the recorded answers for a sample, by stage and command. the package with the decompiler has some of its own."""
+    data = json.loads((HERE / 'expected.json').read_text())
+    return {(stage, cmd): (answer, reason) for name in [suite, *[suite + ' with jsdec'] * jsdec] for reason, suites in data.items()
+            for stage, answers in suites.get(name, {}).get(sample.name, {}).items() for cmd, answer in answers.items()}
+
+
+def run(rizin, dist, jobs):
+    """work through (suite name, function, sample) two at a time. rows keep the order of the jobs."""
+    thread, opened, failed, totals = local(), [], [], Counter()
+
+    def work(job):
+        name, suite, sample = job
+        if not hasattr(thread, 'engines'):
+            thread.engines = Engines(rizin, dist)
+            opened.append(thread.engines)
+        start, found, recorded = monotonic(), [], expected(name, sample, thread.engines.jsdec)
+        try:
+            for row in suite(thread.engines, sample, recorded):
+                found.append(row)
+        except Exception as error:
+            failed.append(f'{sample.name}, {name}: {type(error).__name__}: {error}')
+        return sample, monotonic() - start, found, recorded
+
+    with ThreadPoolExecutor(2) as pool:
+        for sample, results in groupby(pool.map(work, jobs), key=lambda result: result[0]):
+            _, seconds, found, recorded = zip(*results)
+            found = [dict(name=sample.name, **row) for rows in found for row in rows]
+            head = dict(name=sample.name, sha256=digest(sample.read_bytes()), build=opened[0].build, seconds=round(sum(seconds), 1))
+            print(*map(partial(json.dumps, ensure_ascii=False), [head, *found]), sep='\n', flush=True)
+            counts = Counter(row['status'] for row in found)
+            totals += counts
+            print(f"{sample.name}, {head['seconds']} s:", tally(counts), file=sys.stderr)
+            for row in found:
+                if row['status'] == 'different':
+                    print('  ', json.dumps(row, ensure_ascii=False)[:600], file=sys.stderr)
+            unused = set().union(*recorded) - {(row['stage'], row['cmd']) for row in found}
+            failed += [f'{sample.name}: no report for the recorded answer to {", ".join(key)}' for key in sorted(unused)]
+    for engines in opened:
+        engines.close()
+    if not totals:
+        failed.append('no reports')
+    print(*failed, 'all: ' + tally(totals), sep='\n', file=sys.stderr)
+    return bool(failed or totals['different'])
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--suite', choices=SUITES, action='append', help='run only this one. it can be given more than once')
+    parser.add_argument('rizin', type=Path)
+    parser.add_argument('dist', type=Path)
+    parser.add_argument('samples', type=Path, nargs='+')
+    args = parser.parse_args()
+    jobs = [(name, SUITES[name], sample.resolve()) for sample in args.samples for name in args.suite or SUITES]
+    sys.exit(run(args.rizin, args.dist, jobs))

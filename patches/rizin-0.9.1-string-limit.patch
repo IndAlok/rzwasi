@@ -1,0 +1,14 @@
+diff --git a/librz/bin/bfile_string.c b/librz/bin/bfile_string.c
+index 4d9bfc1..bf91204 100644
+--- a/librz/bin/bfile_string.c
++++ b/librz/bin/bfile_string.c
+@@ -96,7 +96,8 @@ static RzPVector /*<RzBinString *>*/ *string_wildcard_search(
+ 	rz_search_opt_set_max_threads(search_opts, n_threads);
+ 	rz_search_opt_set_show_progress_from_str(search_opts, "no");
+ 	if (opt->max_region_size) {
+-		rz_search_opt_set_chunk_size(search_opts, opt->max_region_size);
++		// a chunk holds 64 elements and cannot pass 4 gib.
++		rz_search_opt_set_chunk_size(search_opts, RZ_MIN(opt->max_region_size, 1ull << 26));
+ 	}
+ 
+ 	// The find options allow to configure string specific settings.

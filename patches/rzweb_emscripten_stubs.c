@@ -8,21 +8,16 @@
 // which this build forces to 0. On Emscripten all of those branches are off, so
 // the five symbols below are left undefined.
 //
-// Because we link with -sERROR_ON_UNDEFINED_SYMBOLS=0 the link still succeeds,
-// but each missing symbol becomes a stub that aborts when first called. That
-// surfaces as an opaque "function signature mismatch" RuntimeError the moment
-// analysis runs: core/task.c masks signals around every task, and rz_stop_pipe
-// backs the remote protocol. Provide inert equivalents here. The browser has no
+// Provide inert equivalents for all linked tools. The browser has no
 // POSIX signals to mask and no sockets to interrupt, so doing nothing is correct.
 //
-// These are defined in the rizin executable's translation units (not librz), so
-// they only satisfy the one binary we actually ship (rizin.js/.wasm).
-
 #ifdef __EMSCRIPTEN__
 
 #include <rz_socket.h>
 #include <rz_util.h>
+#include <emscripten.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 RZ_API void rz_signal_sigmask(int how, const sigset_t *newmask, sigset_t *oldmask) {
@@ -53,6 +48,11 @@ RZ_API RzStopPipeSelectResult rz_stop_pipe_select_single(RzStopPipe *stop_pipe, 
 	(void)sock_write;
 	(void)timeout_ms;
 	return RZ_STOP_PIPE_STOPPED;
+}
+
+// a tool can return with text left in its buffer, which a native exit would write.
+EMSCRIPTEN_KEEPALIVE void rzweb_flush_output(void) {
+	fflush(NULL);
 }
 
 #endif // __EMSCRIPTEN__

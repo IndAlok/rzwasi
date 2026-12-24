@@ -1,0 +1,300 @@
+"""list the commands, settings, plug-ins, tools and files of a package with the evidence that they act like the pinned
+native release.
+"""
+import argparse
+from collections import Counter, defaultdict
+import json
+from pathlib import Path
+import re
+import sys
+
+from commands import SKIPPED, with_plain_names
+from compare import Engines, digest
+from matrix import load
+from verify_runtime import TOOLS, verify
+
+PLUGINS = {'Llj': 'language', 'LCj': 'crypto', 'Lcj': 'core', 'Ldj': 'debugger', 'Lhj': 'hash',
+           'Lij': 'binary', 'Loj': 'io', 'Lpj': 'parser', 'LDj': 'demangler'}
+LISTS = ['?*j', 'elJ', 'Laj', 'Laq', *PLUGINS]
+STATUSES = ('verified', 'partial', 'unverified', 'unsupported', 'regression')
+HOST = 'Host programs and native plug-ins cannot run in this build'
+
+
+def architecture_records(reports):
+    # rizin 0.9.1 writes the members of an object inside array brackets.
+    # accept this one envelope only when the independent quiet list agrees.
+    raw = reports['Laj'].strip()
+    if raw.startswith('["') and raw.endswith(']'):
+        raw = '{' + raw[1:-1] + '}'
+    rows = json.loads(raw)
+    names = reports['Laq'].split()
+    if not isinstance(rows, dict) or sorted(rows) != sorted(names) or not rows:
+        raise ValueError('Architecture catalog differs from Laq')
+    for name, rec in rows.items():
+        cpus = json.loads(reports['Lacj ' + name])
+        if not isinstance(cpus, list) or not all(isinstance(cpu, str) for cpu in cpus):
+            raise ValueError('Invalid CPU catalog for ' + name)
+        yield name, dict(bits=[int(n) for n in rec['bits'].split()], features=rec['features'],
+                         cpus=sorted(cpus), license=rec.get('license'))
+
+
+def declarations(reports):
+    items = {}
+
+    def add(kind, name, data):
+        if not isinstance(name, str) or not name:
+            raise ValueError('Missing identifier in ' + kind)
+        key = kind + '/' + name
+        if key in items:
+            raise ValueError('Duplicate inventory key ' + key)
+        items[key] = data
+
+    for name, row in with_plain_names(json.loads(reports['?*j'])).items():
+        if name != row['cmd']:
+            raise ValueError('Mismatched command name')
+        add('command', name, dict(summary=row['summary'], args=row['args_str'], description=row['description']))
+    for entry in json.loads(reports['elJ']):
+        # values can name this machine, so only the kind of each setting is listed.
+        add('setting', entry['name'], dict(flags=entry['flags'], options=sorted(entry['options'])))
+    for report, family in PLUGINS.items():
+        for entry in json.loads(reports[report]):
+            name = entry.get('name') or entry.get('language')
+            add('plugin.' + family, name, {key: entry[key] for key in ('license', 'version', 'bits', 'arch')
+                                          if key in entry})
+    for name, info in architecture_records(reports):
+        add('architecture', name, info)
+    return items
+
+
+def ask(query):
+    """the lists of one engine. query runs commands and returns their answers."""
+    texts = lambda commands: dict(zip(commands, (answer.text.decode() for answer in query(commands)), strict=True))
+    reports = texts(LISTS)
+    return declarations({**reports, **texts(['Lacj ' + name for name in reports['Laq'].split()])})
+
+
+def subject(suite, cmd, row):
+    """the inventory key that a compared report speaks for."""
+    if suite == 'settings':
+        return 'setting/' + cmd[2:]
+    if suite == 'completion':
+        return 'abi/rzweb_autocomplete'
+    return 'command/' + row.get('command', cmd.split()[0])
+
+
+def comparisons(lines, fixtures, build):
+    """the rows of compare.py and commands.py by inventory key, a report on one sample with all of its suites and stages."""
+    rows, samples = load(lines, fixtures)
+    if any(head['build'] != build for head in samples.values()):
+        raise ValueError('Rows of another build')
+    merged = {}
+    for (suite, stage, cmd), cells in rows.items():
+        # the adapter says nothing about the package, and the bytes of a file say nothing about the official program.
+        if suite in ('adapter', 'known'):
+            continue
+        for name, row in cells.items():
+            check = merged.setdefault((subject(suite, cmd, row), cmd, name, row['status'], row.get('reason')), ({}, {}))
+            check[0][suite] = check[1][stage] = None
+    proofs = defaultdict(list)
+    for (key, cmd, name, status, reason), (suites, stages) in merged.items():
+        proofs[key].append(dict(fixture=name, command=cmd, suite=', '.join(suites), stage=', '.join(stages), status=status,
+                                **dict(reason=reason) if reason else {}))
+    return proofs
+
+
+def assertions(directory, fixtures, build, functions, variant):
+    """what smoke.cjs and test-tools.cjs checked."""
+    proofs = defaultdict(list)
+    smoke, tools = (json.loads((directory / f'{suite}.json').read_bytes()) for suite in ('smoke', 'tools'))
+    for suite, report, names in [('smoke', smoke, functions), ('tools', tools, TOOLS)]:
+        if report['suite'] != suite or report['build'] != build or report['tiny'] != fixtures['tiny']:
+            raise ValueError(f'The {suite} evidence belongs to another suite, build or sample')
+        if report['checks'].keys() != set(names) or not all(report['checks'].values()):
+            raise ValueError(f'Incomplete {suite} evidence')
+    if smoke['jsdec'] is not (variant == 'jsdec'):
+        raise ValueError('Wrong decompiler variant')
+    for name, assertion in smoke['checks'].items():
+        proofs['abi/' + name].append(dict(suite='smoke', fixture='tiny', assertion=assertion, status='equal'))
+    for name, runs in tools['checks'].items():
+        proofs['tool/' + name] = [dict(suite='tools', fixture='tiny', command=' '.join([name, *run['args']]), assertion=run['covers'],
+                                       status='equal') for run in runs]
+    if variant == 'jsdec':
+        proofs['command/pddj'].append(dict(suite='smoke', fixture='tiny', command='pddj @ main', status='equal',
+                                           assertion='The line records match native jsdec before and after restoring a project'))
+    return proofs
+
+
+def listed(words, limit=8):
+    words = list(dict.fromkeys(words))
+    return ', '.join(words[:limit]) + (f' and {len(words) - limit} more' if len(words) > limit else '')
+
+
+def classify(key, wasm, native, checks):
+    kind, name = key.split('/', 1)
+    by = defaultdict(list)
+    for check in checks:
+        by[check['status']].append(check)
+    if by['different']:
+        return 'regression', 'Native and browser results differ: ' + listed(check['command'] for check in by['different'])
+    if wasm is None:
+        return 'unsupported', 'Absent from the compiled browser profile'
+    if kind == 'plugin.debugger' or name in ('!', '!!', 'L', 'L-') and kind == 'command':
+        return 'unsupported', HOST
+    if refusal := next((check['reason'] for check in by['unavailable'] if 'reason' in check), None):
+        return 'unsupported', refusal
+    if native is None:
+        return 'unverified', 'No corresponding declaration in the native reference'
+    if native != wasm:
+        return 'partial', 'The declaration differs from native'
+    if by['expected']:
+        reasons = defaultdict(list)
+        for check in by['expected']:
+            reasons[check['reason']].append(check['fixture'])
+        return 'partial', 'Differs on purpose. ' + '. '.join(f'{reason} ({listed(names)})' for reason, names in reasons.items())
+    if by['equal'] and kind == 'setting':
+        changed = any('changed' in check['stage'] for check in by['equal'])
+        return 'verified', 'The first value' + (' and a changed one match' if changed else ' matches') + ' native'
+    if by['equal']:
+        forms = listed(re.sub(' @ .*', '', check['command']) for check in by['equal'])
+        return 'verified', f"Matches native in {len({check['fixture'] for check in by['equal']})} of the samples: {forms}"
+    if by['empty']:
+        return 'partial', 'Native has no rows for it in any sample either'
+    if by['unavailable']:
+        return 'unverified', 'No example prints or changes anything in either engine'
+    if kind == 'setting':
+        return 'unverified', 'Settings about the host, processes, commands to run and the decompiler are not compared'
+    if kind == 'command' and (skipped := next((why for why, pattern in SKIPPED.items() if re.match(pattern, name)), None)):
+        return 'unverified', 'Not compared: ' + skipped
+    return 'unverified', 'Matching declarations alone do not test behavior'
+
+
+def records(wasm, native, proofs, manifest, build, functions):
+    rows = {}
+    for key in sorted(wasm.keys() | native.keys()):
+        checks = proofs.get(key, [])
+        status, reason = classify(key, wasm.get(key), native.get(key), checks)
+        kind, name = key.split('/', 1)
+        family = 'command.' + name[0] if kind == 'command' else kind
+        row = dict(family=family, interface='session', status=status, reason=reason,
+                   present=key in wasm, reference=key in native)
+        if status == 'verified':
+            row.update(lastPassingBuild=build, checks=[check for check in checks if check['status'] == 'equal'])
+        elif checks:
+            # readers of this file know three outcomes. an expected difference is a difference, and an empty one no answer.
+            outcome = dict(expected='different', empty='unavailable')
+            row['checks'] = [dict(check, status=outcome.get(check['status'], check['status'])) for check in checks]
+        if any(check['status'] == 'expected' for check in checks):
+            row['deliberate'] = True
+        if key in wasm:
+            row['declaration'] = wasm[key]
+        if native.get(key) != wasm.get(key):
+            row['nativeDeclaration'] = native.get(key)
+        rows[key] = row
+    for path in manifest['databases']:
+        rows['data/' + path] = dict(family='data.' + path.split('/')[0], interface='distribution', status='verified',
+                                    reason='Installed bytes match the native data tree', lastPassingBuild=build)
+    # both ways to open a project, and the projects saved after an analysis, edits and examples.
+    proofs['project/rzdb'] = [check for name in ('abi/rzweb_save_project', 'abi/rzweb_load_project', 'abi/rzweb_apply_project', 'command/Ps')
+                              for check in proofs.get(name, [])]
+    for prefix, family, interface, names in [('tool/', 'tools', 'cli', TOOLS), ('abi/', 'abi', 'session', functions),
+                                             ('project/', 'project', 'session', ['rzdb'])]:
+        for name in names:
+            checks = proofs.get(prefix + name, [])
+            wrong = [check for check in checks if check['status'] == 'different']
+            passed = [check for check in checks if check['status'] == 'equal']
+            row = dict(family=family, interface=interface, status='unverified', reason='Installed. Behavior requires a separate assertion.')
+            if wrong:
+                row.update(status='regression', reason='Native and browser results differ', checks=wrong)
+            elif passed:
+                row.update(status='verified', lastPassingBuild=build, checks=passed,
+                           reason=listed(check['assertion'] for check in passed if 'assertion' in check))
+            rows[prefix + name] = row
+    return rows
+
+
+def differences(previous, rows):
+    changes = {}
+    for key in sorted(rows.keys() | previous.keys()):
+        before, after = previous.get(key), rows.get(key)
+        if before is None:
+            changes[key] = 'added'
+        elif after is None:
+            changes[key] = 'removed'
+        elif before['status'] != after['status']:
+            changes[key] = before['status'] + ' -> ' + after['status']
+        elif before.get('declaration') != after.get('declaration'):
+            changes[key] = 'declaration changed'
+    return changes
+
+
+def compare_previous(before, variant, rows):
+    if before['variant'] != variant or before['schema'] != 1:
+        raise ValueError('Choose an inventory from the same profile and schema')
+    changes = differences(before['items'], rows)
+    for key, old in before['items'].items():
+        now = rows.get(key, {})
+        if old['status'] not in ('verified', 'regression') or now.get('status') == 'verified' or now.get('deliberate'):
+            continue
+        # a regression stays open across releases until the original check passes.
+        row = rows.setdefault(key, dict(family=old['family'], interface=old['interface'], present=False))
+        row.update(status='regression', reason='Previously verified coverage lost. ' + now.get('reason', ''),
+                   lastPassingBuild=old.get('lastPassingBuild', before['build']))
+    return changes
+
+
+def coverage(rows):
+    counts = defaultdict(Counter)
+    for row in rows.values():
+        counts[row['interface'] + '/' + row['family']][row['status']] += 1
+    return {name: {**{status: c[status] for status in STATUSES}, 'applicable': c.total() - c['unsupported']}
+            for name, c in sorted(counts.items())}
+
+
+def collect(directory, native, folder, reports, previous=None):
+    engines = Engines(native, directory)
+    manifest, build = engines.manifest, engines.build
+    verify(lambda name: (directory / name).read_bytes(), native.parent.parent / 'share/rizin')
+    fixtures = {f.name: digest(f.read_bytes()) for f in sorted(folder.iterdir()) if f.is_file()}
+    functions = manifest['sessionAbi']['functions']
+    sample = folder / 'tiny'
+    native_items = ask(lambda commands: engines.official(sample, commands))
+    if engines.jsdec:
+        # only the driver has the decompiler as well.
+        native_items = {**ask(lambda commands: engines.adapter(sample, commands)), **native_items}
+    wasm = ask(lambda commands: engines.browser(sample, commands))
+    engines.close()
+    proofs = assertions(reports, fixtures, build, functions, manifest['variant'])
+    lines = [line for name in ('matrix', 'commands') for line in (reports / f'{name}.jsonl').read_text().splitlines()]
+    for key, checks in comparisons(lines, fixtures, build).items():
+        proofs[key] += checks
+    rows = records(wasm, native_items, proofs, manifest, build, functions)
+    changes = compare_previous(json.loads(previous.read_bytes()), manifest['variant'], rows) if previous else {}
+    return dict(schema=1, version=manifest['version'], source=manifest['source'], variant=manifest['variant'],
+                build=build, owner='rzwasi', prerequisites='Pinned native release, generated fixtures and session driver',
+                fixtures=fixtures, coverage=coverage(rows), changes=changes, items=rows)
+
+
+def totals(items):
+    """how many items of each kind have which status. settings and data files are easy to verify, so they stand apart."""
+    counts = defaultdict(Counter)
+    for key, row in items.items():
+        counts[key.split('/')[0].split('.')[0]][row['status']] += 1
+    return counts
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('rizin', type=Path)
+    parser.add_argument('dist', type=Path)
+    parser.add_argument('fixtures', type=Path)
+    parser.add_argument('reports', type=Path, help='the folder with matrix.jsonl, commands.jsonl, smoke.json and tools.json')
+    parser.add_argument('output', type=Path)
+    parser.add_argument('--previous', type=Path, help='fail if something verified in this inventory no longer is')
+    args = parser.parse_args()
+    result = collect(args.dist.resolve(), args.rizin.resolve(), args.fixtures.resolve(), args.reports, args.previous)
+    args.output.write_text(json.dumps(result, sort_keys=True, separators=(',', ':')) + '\n')
+    for key, change in result['changes'].items():
+        print(f'{key}: {change}')
+    for kind, counts in totals(result['items']).items():
+        print(f'{kind}:', ', '.join(f'{counts[status]} {status}' for status in STATUSES if counts[status]))
+    sys.exit(int(any(row['status'] == 'regression' for row in result['items'].values())))

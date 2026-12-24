@@ -36,7 +36,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y python3-pip ninja-build
-          pip3 install meson
+          pip3 install meson==1.7.0
 
       - name: Setup Emscripten
         uses: mymindstorm/setup-emsdk@v16
@@ -69,6 +69,42 @@ jobs:
           chmod +x build.sh
           ./build.sh -v "$RIZIN_VERSION"
 
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Check packaged runtime on a local x86-64 ELF
+        run: |
+          echo 'static int inc(int x){return x+1;} int main(void){return inc(2);}' | cc -O0 -no-pie -x c - -o tiny
+          node smoke.cjs dist tiny
+          node test-tools.cjs dist tiny
+          python3 -m unittest test_verify_runtime test_pages test_matrix test_containers test_inventory
+          python3 verify_runtime.py dist "$RUNNER_TEMP/repacked.zip"
+          cmp "rizin-${RIZIN_VERSION}-wasm.zip" "$RUNNER_TEMP/repacked.zip"
+
+      - name: Compare stock 0.9.1 with the matching native release
+        if: env.RIZIN_VERSION == '0.9.1'
+        run: |
+          sudo apt-get install -y libllvm19 musl-tools
+          curl --fail --location --retry 3 -o native.tar.xz https://github.com/rizinorg/rizin/releases/download/v0.9.1/rizin-v0.9.1-static-x86_64.tar.xz
+          echo '9102249a9f0b6319c5334a2e5cf8d9cc3f2035e1d3def027c41f6a90f647e8cf  native.tar.xz' | sha256sum -c -
+          mkdir reference
+          tar -xf native.tar.xz -C reference
+          python3 verify_runtime.py dist --check-sources
+          CC=musl-gcc ./build-native-session.sh reference
+          bash test-profile.sh reference/bin/rizin dist reports
+        shell: bash
+
+      - name: Upload comparison reports
+        if: always() && hashFiles('reports/matrix.jsonl') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-comparison
+          path: |
+            reports/*.jsonl
+            reports/*.json
+            reports/*.csv
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
         with:
@@ -91,22 +127,21 @@ jobs:
             dist/rizin.js
             dist/rizin.wasm
             dist/VERSION
+            dist/manifest.json
+            dist/LICENSES.txt
+            session-abi.json
           fail_on_unmatched_files: true
           prerelease: true
           replace_artifacts: true
           overwrite: true
 
-      # Push to gh-pages branch for jsDelivr CDN access
+      # the summary names the digest that rzweb pins in engine.json.
       - name: Deploy to gh-pages for CDN
         if: github.ref == 'refs/heads/main'
         run: |
-          cd dist
-          git init
-          git config user.name "GitHub Actions"
-          git config user.email "actions@github.com"
-          git add .
-          git commit -m "Deploy WASM files to gh-pages"
-          git push --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:gh-pages
+          python3 pages.py dist "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" |
+            tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
 
       - name: Create Versioned Release
         if: startsWith(github.ref, 'refs/tags/')
@@ -114,6 +149,7 @@ jobs:
         with:
           files: |
             rizin-*-wasm.zip
+            session-abi.json
           generate_release_notes: true
 
   # Experimental (non-deploying yet)
@@ -132,7 +168,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y python3-pip ninja-build
-          pip3 install meson
+          pip3 install meson==1.7.0
 
       - name: Setup Emscripten
         uses: mymindstorm/setup-emsdk@v16
@@ -143,7 +179,34 @@ jobs:
       - name: Build Rizin WASM + jsdec
         run: |
           chmod +x build.sh
-          ENABLE_JSDEC=1 ./build.sh -v "${{ steps.read-version.outputs.FILE_VERSION }}"
+          ENABLE_JSDEC=1 ./build.sh -o dist -v "${{ steps.read-version.outputs.FILE_VERSION }}"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Verify jsdec before and after project restore
+        if: steps.read-version.outputs.FILE_VERSION == '0.9.1'
+        run: |
+          sudo apt-get install -y musl-tools libllvm19
+          curl --fail --location --retry 3 -o native.tar.xz https://github.com/rizinorg/rizin/releases/download/v0.9.1/rizin-v0.9.1-static-x86_64.tar.xz
+          echo '9102249a9f0b6319c5334a2e5cf8d9cc3f2035e1d3def027c41f6a90f647e8cf  native.tar.xz' | sha256sum -c -
+          mkdir reference
+          tar -xf native.tar.xz -C reference
+          JSDEC_DIR="$PWD/.jsdec-src" CC=musl-gcc ./build-native-session.sh reference
+          bash test-profile.sh reference/bin/rizin dist reports
+          python3 verify_runtime.py dist "$RUNNER_TEMP/repacked.zip" --native-data reference/share/rizin
+          cmp rizin-0.9.1-jsdec-wasm.zip "$RUNNER_TEMP/repacked.zip"
+
+      - name: Upload jsdec comparison reports
+        if: always() && hashFiles('reports/matrix.jsonl') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: jsdec-native-comparison
+          path: |
+            reports/*.jsonl
+            reports/*.json
+            reports/*.csv
 
       - name: Upload jsdec artifacts
         uses: actions/upload-artifact@v7

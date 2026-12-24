@@ -1,0 +1,347 @@
+import hashlib
+import base64
+import copy
+from package_runtime import LICENSES, PACK_START, TOOL_DATA, abi_manifest, build_inputs, digest, license_text
+import json
+from pathlib import Path
+import unittest
+import re
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
+
+from verify_runtime import (
+    ASSETS, FILES, PINS, WASM_TYPES, archive, compare_builds, exported_functions, verify, verify_archive)
+
+ROOT = Path(__file__).resolve().parent
+ABI = json.loads((ROOT / 'session-abi.json').read_text())
+
+
+def leb(value):
+    out = bytearray()
+    while value > 127:
+        out.append(value & 127 | 128)
+        value >>= 7
+    return bytes([*out, value])
+
+
+def vector(items):
+    return leb(len(items)) + b''.join(items)
+
+
+def named(text):
+    return leb(len(text)) + text.encode()
+
+
+def wasm_module(functions):
+    """A module that exports functions with the declared types after one of each import kind."""
+    types = [b'\x60' + vector([bytes([WASM_TYPES[kind]]) for _, kind in function['parameters']])
+             + vector([bytes([WASM_TYPES[function['result']]])]) for function in functions.values()]
+    imports = [named('env') + named('f') + b'\0' + leb(0), named('env') + named('t') + b'\1\x70\0\1',
+               named('env') + named('m') + b'\2\1\1\x80\2', named('env') + named('g') + b'\3\x7f\0']
+    exports = [named(name) + b'\0' + leb(i + 1) for i, name in enumerate(functions)] + [named('memory') + b'\2\0']
+    sections = {1: vector(types), 2: vector(imports), 3: vector([leb(i) for i in range(len(types))]),
+                5: b'\1\0\1', 7: vector(exports), 10: b'\0'}
+    return b'\0asm\1\0\0\0' + b''.join(bytes([kind]) + leb(len(body)) + body for kind, body in sections.items())
+
+
+def data_pack(files):
+    return (PACK_START + '\n})(Module, ' + json.dumps(files, separators=(',', ':')) + ');\n').encode() + b'var glue;'
+
+
+class SessionAbiTest(unittest.TestCase):
+    def test_module_reader(self):
+        found = exported_functions(wasm_module(ABI['functions']))
+        self.assertEqual(found.keys(), ABI['functions'].keys())
+        self.assertEqual(found['rzweb_map_raw'], ((0x7f, 0x7c, 0x7c, 0x7c), (0x7f,)))
+        self.assertEqual(found['rzweb_abi_version'], ((), (0x7f,)))
+
+    def test_declared_exports(self):
+        abi = ABI
+        self.assertEqual(abi['version'], 2)
+        types = {'utf8': 'const char *', 'i32': 'int ', 'f64': 'double ', 'bytes': 'const unsigned char *'}
+        expected = set()
+        for name, function in abi['functions'].items():
+            params = ', '.join(types[kind] + arg for arg, kind in function['parameters'])
+            result = types[function['result']]
+            expected.add(f"{result}{name}({params or 'void'})")
+        source = (ROOT / 'patches/rzweb_session_api.c').read_text()
+        declarations = re.findall(r'^EMSCRIPTEN_KEEPALIVE ([^{]+?)\s*\{', source, re.MULTILINE)
+        self.assertCountEqual(declarations, expected)
+
+
+class LicenseTest(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.source, self.emscripten = Path(folder.name) / 'rizin', Path(folder.name) / 'emscripten'
+        for name, text in {
+            'COPYING': 'gpl text', 'COPYING.LESSER': 'lesser text', 'REUSE.toml': 'annotations', 'LICENSES/MIT.txt': 'mit text',
+            'librz/a.c': '// SPDX-FileCopyrightText: 2020 first holder\n// SPDX-License-Identifier: MIT\n',
+            'subprojects/xz.wrap': '[wrap-file]\ndirectory = xz-5\n',
+            'subprojects/xz-5/COPYING': 'xz text\r\n', 'subprojects/xz-5/empty/LICENSE': '',
+            'subprojects/xz-5/xz.c': '// SPDX-FileCopyrightText: 2022 third holder\n',
+            'subprojects/lz.wrap': '[wrap-git]\nurl = x\n', 'subprojects/lz/lib/LICENSE': 'xz text\n',
+            'subprojects/zy.wrap': '[wrap-file]\n',
+            'subprojects/zy/zy.h': '/* zy, by its author. Permission is hereby granted */ int zy; /* other */',
+            'subprojects/own/own.h': '/* SPDX-FileCopyrightText: 2021 second holder */',
+        }.items():
+            path = self.source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        for name in ('LICENSE', 'system/lib/libc/musl/COPYRIGHT', 'system/lib/compiler-rt/LICENSE.TXT'):
+            path = self.emscripten / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f'emscripten {name}')
+
+    def collect(self, *names, plugins=()):
+        return license_text(self.source, names, dict(plugins), self.emscripten)
+
+    def test_every_linked_project(self):
+        text = self.collect('xz', 'lz', 'zy', 'own')
+        for part in ('gpl text', 'lesser text', 'annotations', 'mit text', '2020 first holder', '2021 second holder',
+                     'zy, by its author', 'emscripten system/lib/libc/musl/COPYRIGHT', 'emscripten LICENSE'):
+            self.assertIn(part, text)
+        self.assertEqual(text.count('xz text'), 1)
+        self.assertIn('lz: lib/LICENSE\nxz: COPYING\n', text)
+        self.assertRegex(text, r'xz: copyright holders named in its sources\n=+\n\n2022 third holder\n')
+        self.assertNotIn('empty/LICENSE', text)
+        self.assertNotIn('other', text)
+        self.assertEqual(text, self.collect('own', 'zy', 'lz', 'xz'))
+
+    def test_missing_text(self):
+        (self.source / 'subprojects/zy/zy.h').write_text('int zy;')
+        with self.assertRaisesRegex(SystemExit, 'zy'):
+            self.collect('xz', 'zy')
+        with self.assertRaisesRegex(SystemExit, 'jsdec'):
+            self.collect('xz', plugins={'jsdec': self.source / 'librz'})
+
+
+class RuntimePackageTest(unittest.TestCase):
+    def setUp(self):
+        self.files = {name: b'\0asm\1\0\0\0' if name.endswith('.wasm') else b'var Module;'
+                      for name in ASSETS}
+        databases = {'types/cc-x86-64.sdb': 'AQ==', 'types/types-atomic.sdb': 'Ag=='}
+        self.databases = databases
+        self.files['rizin.js'] = data_pack(databases)
+        self.manifest = {
+            'version': '1', 'source': 'a' * 40, 'variant': 'stock', 'databases': sorted(databases),
+            'assets': {name: {'sha256': hashlib.sha256(data).hexdigest(), 'bytes': len(data)}
+                       for name, data in self.files.items()},
+        }
+        self.files['VERSION'] = b'1\n'
+        self.files[LICENSES] = b'terms'
+        self.manifest['licenses'] = {'sha256': hashlib.sha256(b'terms').hexdigest(), 'bytes': 5}
+        self.files['manifest.json'] = json.dumps(self.manifest).encode()
+
+    def current(self):
+        """Give the package everything a build of this checkout records."""
+        source = PINS['0.9.1']['source']
+        databases = {**self.databases, 'magic/magic.sdb': 'Aw==', 'cons/theme': 'BA==',
+                     'gittip': base64.b64encode(source.encode()).decode()}
+        for tool, groups in TOOL_DATA.items():
+            self.files[tool + '.js'] = data_pack({k: v for k, v in databases.items() if k.split('/')[0] in groups})
+        self.files['rizin.wasm'] = wasm_module(ABI['functions'])
+        self.files['VERSION'] = b'0.9.1\n'
+        self.manifest.update(
+            schema=2, version='0.9.1', source=source, sessionAbi=abi_manifest(),
+            databases=sorted(databases), toolData={tool: sorted(groups) for tool, groups in TOOL_DATA.items()},
+            databaseHashes={k: hashlib.sha256(base64.b64decode(v)).hexdigest() for k, v in databases.items()},
+            provenance={'compiler': {'id': 'emscripten', 'version': '3.1.50'}, 'meson': '1.7.0', 'plugins': {},
+                        'subprojects': {'zlib': '1.3.2'}, 'dependencies': {'zlib': 'c' * 64}, 'tree': 'd' * 40,
+                        'inputs': {name: digest(ROOT / name) for name in build_inputs('0.9.1')}})
+
+    def check(self, manifest=None, **options):
+        manifest = copy.deepcopy(manifest or self.manifest)
+        manifest['assets'] = {name: {'sha256': hashlib.sha256(self.files[name]).hexdigest(), 'bytes': len(self.files[name])}
+                              for name in ASSETS}
+        self.files['manifest.json'] = json.dumps(manifest).encode()
+        verify(self.files.__getitem__, check_sources=True, **options)
+
+    def test_build_provenance(self):
+        self.current()
+        self.check()
+        jsdec = dict(PINS['0.9.1']['plugins'])
+        for path, value, reason in [
+                (('schema',), 3, 'schema'),
+                (('source',), 'b' * 40, 'pinned release'),
+                (('sessionAbi', 'version'), 1, 'ABI'),
+                (('sessionAbi', 'functions'), [], 'ABI'),
+                (('provenance', 'compiler', 'version'), '3.1.51', 'pinned release'),
+                (('provenance', 'inputs', 'build.sh'), '0' * 64, 'input mismatch'),
+                (('provenance', 'inputs', '../file'), '0' * 64, 'build input'),
+                (('provenance', 'tree'), None, 'source identity'),
+                (('provenance', 'dependencies'), {'zlib': 'main'}, 'source identity'),
+                (('provenance', 'plugins'), {'jsdec': 'b' * 40}, 'plugin'),
+                (('variant',), 'jsdec', 'plugin'),
+                (('licenses',), None, 'licenses'),
+                (('toolData', 'rz-find'), [], 'tool data'),
+                (('databaseHashes',), {}, 'database hashes'),
+                (('databaseHashes', 'types/types-atomic.sdb'), 'a' * 64, 'hash mismatch')]:
+            with self.subTest(path=path):
+                manifest = copy.deepcopy(self.manifest)
+                target = manifest
+                for name in path[:-1]:
+                    target = target[name]
+                target[path[-1]] = value
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.check(manifest)
+        self.manifest['variant'] = 'jsdec'
+        self.manifest['provenance']['plugins'] = jsdec
+        self.check()
+        jsdec['jsdec'] = 'b' * 40
+        with self.assertRaisesRegex(ValueError, 'pinned release'):
+            self.check()
+        self.check(pinned=False)
+
+    def test_every_patch_recorded(self):
+        self.current()
+        inputs = self.manifest['provenance']['inputs']
+        for name in [name for name in inputs if name.endswith('.patch')]:
+            with self.subTest(name=name):
+                value = inputs.pop(name)
+                with self.assertRaisesRegex(ValueError, 'inputs differ'):
+                    self.check()
+                inputs[name] = value
+
+    def test_module_matches_abi(self):
+        self.current()
+        missing = {name: value for name, value in ABI['functions'].items() if name != 'rzweb_file_changed'}
+        changed = {**ABI['functions'], 'rzweb_open_file': {**ABI['functions']['rzweb_open_file'], 'result': 'f64'}}
+        for functions, name in ((missing, 'rzweb_file_changed'), (changed, 'rzweb_open_file')):
+            with self.subTest(name=name):
+                self.files['rizin.wasm'] = wasm_module(functions)
+                with self.assertRaisesRegex(ValueError, name):
+                    self.check()
+
+    def test_tool_data(self):
+        self.current()
+        for pack in ({}, {'magic/magic.sdb': 'BQ=='}, {'magic/magic.sdb': 'Aw==', 'cons/theme': 'BA=='}):
+            with self.subTest(pack=pack):
+                self.files['rz-find.js'] = data_pack(pack)
+                with self.assertRaisesRegex(ValueError, 'inventory mismatch: rz-find'):
+                    self.check()
+        self.files['rz-find.js'] = b'var glue;'
+        with self.assertRaisesRegex(ValueError, 'missing database pack: rz-find'):
+            self.check()
+
+    def test_patch_inventory(self):
+        listed = (ROOT / 'patches/series').read_text().split()
+        self.assertEqual(len(listed), len(set(listed)))
+        for name in listed:
+            self.assertTrue((ROOT / 'patches' / name).is_file(), name)
+        notes = (ROOT / 'patches/README.md').read_text()
+        for path in (ROOT / 'patches').iterdir():
+            if path.is_file() and path.name not in ('README.md', 'series'):
+                self.assertIn(f'`{path.name}`', notes)
+                if path.name.endswith('.patch') and path.name not in listed:
+                    self.assertRegex(notes, rf'`{re.escape(path.name)}`[^\n]*not applied')
+
+    def test_native_data(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'types').mkdir()
+            atomic = root / 'types/types-atomic.sdb'
+            (root / 'types/cc-x86-64.sdb').write_bytes(bytes([1]))
+            with self.assertRaisesRegex(ValueError, 'inventory differs'):
+                verify(self.files.__getitem__, root)
+            atomic.write_bytes(bytes([3]))
+            with self.assertRaisesRegex(ValueError, 'content differs'):
+                verify(self.files.__getitem__, root)
+            atomic.write_bytes(bytes([2]))
+            verify(self.files.__getitem__, root)
+            (root / 'types/extra.sdb').touch()
+            with self.assertRaisesRegex(ValueError, 'inventory differs'):
+                verify(self.files.__getitem__, root)
+
+    def test_every_asset_checked(self):
+        for name in ASSETS:
+            with self.subTest(name=name):
+                altered = {**self.files, name: self.files[name] + b'x'}
+                with self.assertRaisesRegex(ValueError, 'asset mismatch'):
+                    verify(altered.__getitem__)
+
+    def test_licenses(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'test.zip'
+
+            def pack():
+                with ZipFile(path, 'w') as output:
+                    for name, data in self.files.items():
+                        output.writestr(name, data)
+            pack()
+            verify_archive(path)
+            self.files[LICENSES] = b'other'
+            pack()
+            with self.assertRaisesRegex(ValueError, 'licenses'):
+                verify_archive(path)
+            # packages from before the collection existed.
+            del self.manifest['licenses']
+            self.files['manifest.json'] = json.dumps(self.manifest).encode()
+            pack()
+            with self.assertRaisesRegex(ValueError, 'unexpected'):
+                verify_archive(path)
+            del self.files[LICENSES]
+            pack()
+            verify_archive(path)
+
+    def test_database_list(self):
+        self.manifest['databases'].pop()
+        self.files['manifest.json'] = json.dumps(self.manifest).encode()
+        with self.assertRaisesRegex(ValueError, 'database inventory'):
+            verify(self.files.__getitem__)
+
+    def test_unexpected_zip_member(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'test.zip'
+            with ZipFile(path, 'w') as output:
+                for name, data in self.files.items():
+                    output.writestr(name, data)
+                output.writestr('stale', b'x')
+            with self.assertRaisesRegex(ValueError, 'unexpected'):
+                verify_archive(path)
+
+    def test_independent_builds(self):
+        with TemporaryDirectory() as folder:
+            first, second = Path(folder) / 'a', Path(folder) / 'b'
+            for root in (first, second):
+                root.mkdir()
+                for name, content in self.files.items():
+                    (root / name).write_bytes(content)
+            compare_builds(first, second)
+            with self.assertRaisesRegex(ValueError, 'distinct'):
+                compare_builds(first, first)
+            # Individually valid builds can differ in their metadata.
+            import os
+            time = (second / 'manifest.json').stat().st_mtime_ns
+            self.manifest['source'] = 'b' * 40
+            (second / 'manifest.json').write_text(json.dumps(self.manifest))
+            os.utime(second / 'manifest.json', ns=(time, time))
+            with self.assertRaisesRegex(ValueError, 'manifest.json'):
+                compare_builds(first, second)
+
+    def test_atomic_archive(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, data in self.files.items():
+                (root / name).write_bytes(data)
+            target = root / 'release.zip'
+            with ZipFile(target, 'w') as old:
+                old.writestr('stale', b'old')
+            archive(root, target)
+            with ZipFile(target) as release:
+                self.assertEqual(release.namelist(), FILES)
+            previous = target.read_bytes()
+            import os
+            for name in FILES:
+                os.utime(root / name, (1234567890, 1234567890))
+                (root / name).chmod(0o755)
+            archive(root, target)
+            self.assertEqual(previous, target.read_bytes())
+            (root / 'rizin.wasm').write_bytes(b'broken')
+            with self.assertRaisesRegex(ValueError, 'asset mismatch'):
+                archive(root, target)
+            self.assertEqual(previous, target.read_bytes())
+
+
+if __name__ == '__main__':
+    unittest.main()

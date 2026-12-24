@@ -26,7 +26,7 @@ jobs:
       # severity=error catches genuine bugs / parse errors without failing on
       # the intentional style of these build scripts.
       - name: Run shellcheck
-        run: shellcheck --severity=error build.sh setup.sh
+        run: shellcheck --severity=error build.sh setup.sh build-native-session.sh test-profile.sh
 
   python:
     name: Python patches (syntax)
@@ -41,4 +41,4 @@ jobs:
           python-version: '3.x'
 
       - name: Compile-check patch scripts
-        run: python -m py_compile patches/*.py
+        run: python -m py_compile *.py patches/*.py

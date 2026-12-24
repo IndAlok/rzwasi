@@ -1,0 +1,194 @@
+"""summarize the json lines of compare.py and commands.py, and compare them with what baseline.json has.
+
+a report counts as answered when it holds data. the check fails when one that was answered is missing or empty now,
+even if both engines agree on that.
+"""
+import argparse
+from collections import Counter, defaultdict
+import csv
+import json
+from pathlib import Path
+import re
+import sys
+
+HERE = Path(__file__).resolve().parent
+STATUSES = ('equal', 'expected', 'empty', 'unavailable', 'different')
+ANSWERED = ('equal', 'expected', 'different')
+# the engines that answer the reports of compare.py: the packaged program, a browser session and the native adapter.
+ENGINES = ('matrix', 'session', 'adapter')
+# these have something to say about every function.
+EVERY = ('afij @ functions', 'afbj @ functions', 'agf json @ functions', 'pdf @ functions', 'pdfj @ functions')
+
+
+def load(lines, digests=None):
+    """rows by (suite, stage, command) and sample, and the head line of each sample. digests is what the files must have."""
+    rows, samples = defaultdict(dict), {}
+    for line in lines:
+        row = json.loads(line)
+        if 'build' in row:
+            head = samples.setdefault(row['name'], row)
+            if any(head[key] != row[key] for key in ('sha256', 'build')):
+                raise ValueError('Rows of different files or builds: ' + row['name'])
+            continue
+        cells = rows[row['suite'], row['stage'], row['cmd']]
+        if row['status'] not in STATUSES or row['name'] in cells or row['name'] not in samples:
+            raise ValueError(f'Invalid or duplicate row {row}')
+        cells[row['name']] = row
+    if not rows:
+        raise ValueError('Empty comparison')
+    if digests is not None and (other := [name for name, head in samples.items() if head['sha256'] != digests.get(name)]):
+        raise ValueError('Rows of other files: ' + ' '.join(other))
+    return dict(rows), samples
+
+
+def count(rows):
+    totals = defaultdict(Counter)
+    for (suite, *_), cells in rows.items():
+        totals[suite].update(row['status'] for row in cells.values())
+    return totals
+
+
+def write_tables(rows, samples, folder):
+    """one table for each suite, with a line for each sample and stage and a column for each report."""
+    for suite in {key[0] for key in rows}:
+        columns = dict.fromkeys(cmd for name, _, cmd in rows if name == suite)
+        lines = defaultdict(dict)
+        for (name, stage, cmd), cells in rows.items():
+            if name == suite:
+                for sample, row in cells.items():
+                    lines[sample, stage][cmd] = row['status']
+        with open(folder / f'{suite}.csv', 'w', newline='') as output:
+            writer = csv.writer(output, lineterminator='\n')
+            writer.writerow(['name', 'sha256', 'stage', *columns])
+            for (sample, stage), line in lines.items():
+                writer.writerow([sample, samples[sample]['sha256'], stage, *(line.get(cmd, '') for cmd in columns)])
+
+
+def answered(rows):
+    """the samples that a report has data for. the three engines of a report run the same schedule, so it needs all of them."""
+    found = {}
+    for suite, stage, cmd in rows:
+        # a command that the browser refuses for a known reason has to stay refused.
+        names = [{name for name, row in rows.get((engine, stage, cmd), {}).items() if row['status'] in ANSWERED or 'reason' in row}
+                 for engine in (ENGINES if suite in ENGINES else [suite])]
+        found['reports' if suite in ENGINES else suite, stage, cmd] = set.intersection(*names)
+    return found
+
+
+def scopes(rows):
+    """the samples of each suite."""
+    samples = defaultdict(set)
+    for (suite, *_), cells in rows.items():
+        samples[suite] |= cells.keys()
+    return samples
+
+
+def describe(names, everything):
+    rest = everything - names
+    if not rest:
+        return 'all'
+    return ' '.join(sorted(names)) if len(names) <= len(rest) else 'all but ' + ' '.join(sorted(rest))
+
+
+def resolve(text, everything):
+    return everything - set(text.split()[2:]) if text.startswith('all') else set(text.split())
+
+
+def summary(rows, manifest):
+    """what baseline.json holds."""
+    samples = scopes(rows)
+    answers = defaultdict(lambda: defaultdict(dict))
+    for (suite, stage, cmd), names in answered(rows).items():
+        if names:
+            answers[suite][stage][cmd] = describe(names, samples['matrix' if suite == 'reports' else suite])
+    functions = {name: row['functions'] for name, row in rows.get(('matrix', 'aaaa', 'pdfj @ functions'), {}).items()}
+    fixtures = {f['name']: dict(sha256=f['sha256'], madeBy=f['madeBy'], functions=functions.get(f['name'], 0)) for f in manifest['fixtures']}
+    return dict(tools=manifest['tools'], fixtures=fixtures, samples={suite: ' '.join(sorted(names)) for suite, names in samples.items()},
+                answers=answers)
+
+
+def changes(rows, manifest, baseline):
+    """what is gone since the baseline, and which reports have data that had none."""
+    lost, gained = [], []
+    now, samples = answered(rows), scopes(rows)
+    for suite, text in baseline['samples'].items():
+        if gone := set(text.split()) - samples.get(suite, set()):
+            lost.append(f'{suite}: no rows for {" ".join(sorted(gone))}')
+    scope = lambda suite: set(baseline['samples'].get('matrix' if suite == 'reports' else suite, '').split())
+    before = {(suite, stage, cmd): resolve(text, scope(suite)) for suite, stages in baseline['answers'].items()
+              for stage, reports in stages.items() for cmd, text in reports.items()}
+    for key in [*before, *(key for key in now if key not in before)]:
+        old, new = before.get(key, set()), now.get(key, set())
+        if old - new:
+            lost.append(f'{", ".join(key)}: no data for {describe(old - new, scope(key[0]))}')
+        if new - old:
+            gained.append(f'{", ".join(key)}: {describe(new - old, scope(key[0]) | new)}')
+    found = summary(rows, manifest)
+    for name, old in baseline['fixtures'].items():
+        new = found['fixtures'].get(name)
+        if new is None:
+            lost.append(f'{name}: the sample is missing')
+        # another compiler makes other bytes, so only the reports count then.
+        elif all(baseline['tools'][tool] == found['tools'][tool] for tool in old['madeBy']):
+            if new['sha256'] != old['sha256']:
+                lost.append(f'{name}: the same tools made other bytes')
+            if new['functions'] < old['functions']:
+                lost.append(f"{name}: {new['functions']} functions instead of {old['functions']}")
+    return lost, gained
+
+
+def gaps(rows):
+    """functions without the reports that every function has."""
+    for (suite, stage, cmd), cells in rows.items():
+        for name, row in cells.items():
+            if cmd in EVERY and row['status'] not in ('expected', 'different') and row['populated'] < row['functions']:
+                yield f"{suite}, {stage}, {cmd}: {row['populated']} of {row['functions']} functions answered in {name}"
+
+
+def accept(rows, manifest, reason, pattern, path):
+    """record the answers that differ now. a sample that depends on a compiler has other answers on another machine."""
+    fixed = {f['name'] for f in manifest['fixtures'] if not f['madeBy']}
+    known = json.loads(path.read_text())
+    for (suite, stage, cmd), cells in rows.items():
+        for name, row in cells.items():
+            chosen = re.search(pattern, f'{name}, {suite}, {stage}, {cmd}')
+            if chosen and row['status'] == 'different' and row.get('answer') is not None and name in fixed:
+                job = 'reports' if suite in ENGINES else suite
+                known.setdefault(reason, {}).setdefault(job, {}).setdefault(name, {}).setdefault(stage, {})[cmd] = row['answer']
+    path.write_text(json.dumps(known, indent=1, ensure_ascii=False) + '\n')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('rows', type=Path, nargs='+', help='json lines of compare.py and commands.py')
+    parser.add_argument('--manifest', type=Path, help='fixtures.json of the compared samples')
+    parser.add_argument('--baseline', type=Path, help='fail if an answer of this file is gone')
+    parser.add_argument('--write-baseline', type=Path)
+    parser.add_argument('--tables', type=Path, help='write a csv file for each suite to this folder')
+    parser.add_argument('--accept', nargs=2, metavar=('REASON', 'PATTERN'),
+                        help='record differences of the written samples in expected.json. the pattern selects from "sample, suite, stage, command"')
+    args = parser.parse_args()
+    if not args.manifest and (args.baseline or args.write_baseline or args.accept):
+        parser.error('This needs --manifest')
+    manifest = args.manifest and json.loads(args.manifest.read_text())
+    rows, samples = load((line for path in args.rows for line in path.read_text().splitlines()),
+                         manifest and {f['name']: f['sha256'] for f in manifest['fixtures']})
+    if args.tables:
+        write_tables(rows, samples, args.tables)
+    if args.accept:
+        accept(rows, manifest, *args.accept, HERE / 'expected.json')
+    if args.write_baseline:
+        args.write_baseline.write_text(json.dumps(summary(rows, manifest), indent=1) + '\n')
+    problems = list(gaps(rows))
+    if args.baseline:
+        lost, gained = changes(rows, manifest, json.loads(args.baseline.read_text()))
+        problems += lost
+        for line in gained:
+            print('new data: ' + line)
+    totals = count(rows)
+    for suite, counts in totals.items():
+        print(suite, dict(counts))
+    print('all', dict(sum(totals.values(), Counter())))
+    for line in problems:
+        print(line, file=sys.stderr)
+    sys.exit(int(bool(problems or any(counts['different'] for counts in totals.values()))))

@@ -1,0 +1,383 @@
+{
+  "version": 2,
+  "types": {
+    "i32": "signed 32-bit integer",
+    "f64": "double, restricted to exactly representable nonnegative integer addresses and lengths",
+    "utf8": "pointer to a NUL-terminated UTF-8 string",
+    "bytes": "borrowed pointer to the capped command bytes, read via HEAPU8 before the next command"
+  },
+  "functions": {
+    "rzweb_create_session": {
+      "result": "i32",
+      "parameters": []
+    },
+    "rzweb_close_session": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_get_last_error": {
+      "result": "utf8",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_open_file": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "file_path",
+          "utf8"
+        ],
+        [
+          "write_mode",
+          "i32"
+        ],
+        [
+          "io_cache",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_open_raw": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "file_path",
+          "utf8"
+        ],
+        [
+          "arch",
+          "utf8"
+        ],
+        [
+          "bits",
+          "i32"
+        ],
+        [
+          "big_endian",
+          "i32"
+        ],
+        [
+          "address",
+          "f64"
+        ],
+        [
+          "io_cache",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_map_raw": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "offset",
+          "f64"
+        ],
+        [
+          "address",
+          "f64"
+        ],
+        [
+          "length",
+          "f64"
+        ]
+      ]
+    },
+    "rzweb_set_write_mode": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "enable",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_commit_changes": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_file_changed": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "offset",
+          "f64"
+        ],
+        [
+          "length",
+          "f64"
+        ]
+      ]
+    },
+    "rzweb_get_file_size": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_cmd": {
+      "result": "utf8",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "command",
+          "utf8"
+        ]
+      ]
+    },
+    "rzweb_get_seek": {
+      "result": "utf8",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_autocomplete": {
+      "result": "utf8",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "input",
+          "utf8"
+        ],
+        [
+          "cursor_pos",
+          "i32"
+        ],
+        [
+          "max_results",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_get_command_catalog": {
+      "result": "utf8",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_save_project": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "project_path",
+          "utf8"
+        ],
+        [
+          "compress",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_load_project": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "project_path",
+          "utf8"
+        ],
+        [
+          "load_bin_io",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_apply_project": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "project_path",
+          "utf8"
+        ]
+      ]
+    },
+    "rzweb_open_raw64": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "file_path",
+          "utf8"
+        ],
+        [
+          "arch",
+          "utf8"
+        ],
+        [
+          "bits",
+          "i32"
+        ],
+        [
+          "big_endian",
+          "i32"
+        ],
+        [
+          "address",
+          "utf8"
+        ],
+        [
+          "io_cache",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_map_raw64": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "offset",
+          "f64"
+        ],
+        [
+          "address",
+          "utf8"
+        ],
+        [
+          "length",
+          "f64"
+        ]
+      ]
+    },
+    "rzweb_abi_version": {
+      "result": "i32",
+      "parameters": []
+    },
+    "rzweb_get_file_size64": {
+      "result": "utf8",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_get_command_status": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_get_output_size": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_cmd_checked": {
+      "result": "bytes",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "command",
+          "utf8"
+        ],
+        [
+          "max_bytes",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_query": {
+      "result": "bytes",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "command",
+          "utf8"
+        ],
+        [
+          "max_bytes",
+          "i32"
+        ]
+      ]
+    }
+  },
+  "commandStatus": {
+    "-1": "unavailable",
+    "0": "ok",
+    "1": "wrong-arguments",
+    "2": "error",
+    "3": "invalid",
+    "4": "unknown",
+    "5": "exit"
+  }
+}

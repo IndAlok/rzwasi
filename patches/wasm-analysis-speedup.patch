@@ -1,5 +1,5 @@
 diff --git a/librz/arch/isa/wasm/wasm.c b/librz/arch/isa/wasm/wasm.c
-index fd78a99..1fd11b9 100644
+index fd78a99..9d8a72f 100644
 --- a/librz/arch/isa/wasm/wasm.c
 +++ b/librz/arch/isa/wasm/wasm.c
 @@ -480,6 +480,22 @@ err:
@@ -48,7 +48,7 @@ index fd78a99..1fd11b9 100644
  		case WASM_OP_V128CONST:
  		case WASM_OP_V8X16SHUFFLE: {
 -			if (buf_len < 18) {
-+			// The simd opcode itself may be multi-byte encoded.
++			// the simd opcode itself may be multi-byte encoded.
 +			if (op->len + 16 > buf_len) {
  				goto err;
  			}
@@ -72,7 +72,7 @@ index fd78a99..1fd11b9 100644
  		}
  	} else {
  		goto err;
-@@ -1141,12 +1161,223 @@ RZ_IPI int wasm_dis(WasmOp *op, const unsigned char *buf, int buf_len) {
+@@ -1141,25 +1161,239 @@ RZ_IPI int wasm_dis(WasmOp *op, const unsigned char *buf, int buf_len) {
  	return op->len;
  
  err:
@@ -83,7 +83,7 @@ index fd78a99..1fd11b9 100644
  	return op->len;
  }
  
-+/** \brief Drop cached scopes and call targets. Does not free \p ctx. */
++/** \brief drop cached scopes and call targets. does not free \p ctx. */
 +RZ_IPI void wasm_context_clear_cache(WasmContext *ctx) {
 +	if (!ctx) {
 +		return;
@@ -98,6 +98,8 @@ index fd78a99..1fd11b9 100644
 +		rz_pvector_free(ctx->funcs);
 +		ctx->funcs = NULL;
 +	}
++	wasm_scope_index_free(ctx->loose.idx);
++	ctx->loose.idx = NULL;
 +	rz_vector_clear(&ctx->calls);
 +	ctx->indexed = false;
 +	ctx->bin_obj = NULL;
@@ -105,11 +107,9 @@ index fd78a99..1fd11b9 100644
 +	ctx->bin_size = 0;
 +	ctx->nsyms = 0;
 +	ctx->iob_io = NULL;
-+	ctx->scope_hint = UT64_MAX;
-+	ctx->addr_old = UT64_MAX;
 +}
 +
-+// Offsets are relative to the function body. That body starts after the locals.
++// offsets are relative to the function body. that body starts after the locals.
 +typedef struct {
 +	ut32 start;
 +	ut32 end;
@@ -121,6 +121,7 @@ index fd78a99..1fd11b9 100644
 +
 +struct wasm_scope_index_t {
 +	RzVector /*<WasmScope>*/ scopes;
++	ut32 len;
 +};
 +
 +static WasmScope *scope_at(const WasmScopeIndex *idx, ut32 i) {
@@ -131,13 +132,13 @@ index fd78a99..1fd11b9 100644
 +	return s->end != UT32_MAX && s->start < from && from <= s->end;
 +}
 +
-+/** \brief Index one function body, tolerating trailing malformation.
++/** \brief index one function body, tolerating trailing malformation.
 + *
-+ * \p buf is one exact body (first opcode through the final end). Stops at the
++ * \p buf is one exact body (first opcode through the final end). stops at the
 + * first undecodable byte or a closed root, ignoring later bytes. stray else
 + * bytes are skipped.
-+ * Only fully closed scopes answer queries, so partial results stay correct.
-+ * NULL means nothing was learned (empty input) or allocation failure. */
++ * only fully closed scopes answer queries, so partial results stay correct.
++ * NULL means empty input or allocation failure. */
 +RZ_IPI WasmScopeIndex *wasm_scope_index_new(const ut8 *buf, int len) {
 +	WasmScopeIndex *idx;
 +	RzVector stack;
@@ -202,7 +203,7 @@ index fd78a99..1fd11b9 100644
 +			}
 +			top = *(ut32 *)rz_vector_tail(&stack);
 +			sc = scope_at(idx, top);
-+			// Skip recording a stray else, consuming it keeps earlier scopes valid.
++			// skip recording a stray else, consuming it keeps earlier scopes valid.
 +			if (sc->is_if && sc->else_at == UT32_MAX) {
 +				sc->else_at = off;
 +			}
@@ -216,15 +217,12 @@ index fd78a99..1fd11b9 100644
 +		}
 +		off += (ut32)n;
 +	}
++	idx->len = off;
 +	rz_vector_fini(&stack);
-+	if (rz_vector_len(&idx->scopes) < 2 && scope_at(idx, 0)->end == UT32_MAX) {
-+		wasm_scope_index_free(idx);
-+		return NULL;
-+	}
 +	return idx;
 +}
 +
-+/** \brief Free a scope index. \p idx may be NULL. */
++/** \brief free a scope index. \p idx may be NULL. */
 +RZ_IPI void wasm_scope_index_free(WasmScopeIndex *idx) {
 +	if (!idx) {
 +		return;
@@ -233,7 +231,7 @@ index fd78a99..1fd11b9 100644
 +	free(idx);
 +}
 +
-+/** \brief Resolve a branch. \p from is the byte after it, depth 0 is innermost. */
++/** \brief resolve a branch. \p from is the byte after it, depth 0 is innermost. */
 +RZ_IPI bool wasm_scope_index_query(const WasmScopeIndex *idx, ut32 from, ut32 depth, bool use_else, ut32 *jump_off) {
 +	const WasmScope *s;
 +	st32 lo, hi, best;
@@ -285,7 +283,7 @@ index fd78a99..1fd11b9 100644
 +	return true;
 +}
 +
-+/** \brief Body end offset, UT32_MAX if none. */
++/** \brief body end offset, UT32_MAX if none. */
 +RZ_IPI ut32 wasm_scope_index_root_end(const WasmScopeIndex *idx) {
 +	if (!idx || !rz_vector_len(&idx->scopes)) {
 +		return UT32_MAX;
@@ -293,13 +291,17 @@ index fd78a99..1fd11b9 100644
 +	return scope_at(idx, 0)->end;
 +}
 +
++RZ_IPI ut32 wasm_scope_index_len(const WasmScopeIndex *idx) {
++	return idx ? idx->len : 0;
++}
++
  RZ_IPI bool wasm_init(void **user) {
  	WasmContext *ctx = RZ_NEW0(WasmContext);
  	if (!ctx) {
-@@ -1154,12 +1385,15 @@ RZ_IPI bool wasm_init(void **user) {
+ 		return false;
  	}
- 	ctx->scope_hint = UT64_MAX;
- 	ctx->addr_old = UT64_MAX;
+-	ctx->scope_hint = UT64_MAX;
+-	ctx->addr_old = UT64_MAX;
 +	rz_vector_init(&ctx->calls, sizeof(ut64), NULL, NULL);
  	*user = ctx;
  	return true;
@@ -314,7 +316,7 @@ index fd78a99..1fd11b9 100644
  }
 \ No newline at end of file
 diff --git a/librz/arch/isa/wasm/wasm.h b/librz/arch/isa/wasm/wasm.h
-index 6ec7ba2..71be73c 100644
+index 6ec7ba2..9c4d417 100644
 --- a/librz/arch/isa/wasm/wasm.h
 +++ b/librz/arch/isa/wasm/wasm.h
 @@ -493,6 +493,7 @@ typedef struct {
@@ -336,13 +338,15 @@ index 6ec7ba2..71be73c 100644
 +	ut64 len; ///< body bytes. oversized tracked, never indexed
 +	WasmScopeIndex *idx;
 +	bool unindexable;
-+	bool patched; ///< bytes changed after caching, ignore stored hints here
 +} WasmFuncScope;
 +
  typedef struct wasm_context_t {
- 	ut64 scope_hint;
- 	ut64 addr_old;
+-	ut64 scope_hint;
+-	ut64 addr_old;
 +	RzPVector /*<WasmFuncScope *>*/ *funcs;
++	WasmFuncScope loose; ///< code outside of funcs that was read last
++	ut64 loose_fcn; ///< function that it was read for, UT64_MAX if none
++	ut32 loose_map; ///< id of its map, 0 if none
 +	RzVector /*<ut64>*/ calls; // function index -> address
 +	bool indexed;
 +	bool used_va;
@@ -354,22 +358,23 @@ index 6ec7ba2..71be73c 100644
  } WasmContext;
  
  RZ_IPI bool wasm_init(void **user); ///< initialize a context of type WasmContext
-@@ -510,4 +530,10 @@ RZ_IPI bool wasm_fini(void *user); ///< free WasmContext*
+@@ -510,4 +530,11 @@ RZ_IPI bool wasm_fini(void *user); ///< free WasmContext*
  RZ_IPI int wasm_asm(const char *str, unsigned char *buf, int buf_len);
  RZ_IPI int wasm_dis(WasmOp *op, const unsigned char *buf, int buf_len);
  
 +RZ_IPI WasmScopeIndex *wasm_scope_index_new(const ut8 *buf, int len);
 +RZ_IPI void wasm_scope_index_free(WasmScopeIndex *idx);
 +RZ_IPI bool wasm_scope_index_query(const WasmScopeIndex *idx, ut32 from, ut32 depth, bool use_else, ut32 *jump_off);
-+RZ_IPI ut32 wasm_scope_index_root_end(const WasmScopeIndex *idx); ///< Function-body end offset, UT32_MAX if none.
++RZ_IPI ut32 wasm_scope_index_root_end(const WasmScopeIndex *idx); ///< function-body end offset, UT32_MAX if none.
++RZ_IPI ut32 wasm_scope_index_len(const WasmScopeIndex *idx); ///< bytes up to the first that is no instruction.
 +RZ_IPI void wasm_context_clear_cache(WasmContext *ctx);
 +
  #endif
 diff --git a/librz/arch/p/analysis/analysis_wasm.c b/librz/arch/p/analysis/analysis_wasm.c
-index 2b937b0..e0835b5 100644
+index 2b937b0..ccc75be 100644
 --- a/librz/arch/p/analysis/analysis_wasm.c
 +++ b/librz/arch/p/analysis/analysis_wasm.c
-@@ -7,47 +7,365 @@
+@@ -7,73 +7,389 @@
  #include <rz_lib.h>
  #include <rz_asm.h>
  #include <rz_analysis.h>
@@ -381,15 +386,14 @@ index 2b937b0..e0835b5 100644
 +#include <wasm/wasm.h>
  
 -#define WASM_STACK_SIZE 256
-+#define WASM_INDEX_MAX_BODY (32 * 1024 * 1024)
++#define WASM_INDEX_MAX_BODY  (32 * 1024 * 1024)
++#define WASM_INDEX_MAX_LOOSE (1024 * 1024)
 +
 +extern RzAnalysisPlugin rz_analysis_plugin_wasm;
 +
-+static bool wasm_fn_patched(WasmContext *ctx, ut64 addr);
 +static void wasm_invalidate_range(WasmContext *ctx, ut64 addr, ut64 len);
 +static void wasm_on_io_write(RzEvent *ev, int type, void *user, void *data);
 +static void wasm_hook_writes(RzAnalysis *analysis, WasmContext *ctx);
-+static bool wasm_end_is_function(RzAnalysis *analysis, WasmContext *ctx, ut64 addr);
 +
 +static int wasm_func_cmp(const void *a, const void *b, void *user) {
 +	const WasmFuncScope *fa = a;
@@ -410,7 +414,7 @@ index 2b937b0..e0835b5 100644
 +	if (!ctx || !ctx->funcs || rz_pvector_empty(ctx->funcs)) {
 +		return NULL;
 +	}
-+	// Bail rather than truncate huge counts.
++	// bail rather than truncate huge counts.
 +	nfuncs = rz_pvector_len(ctx->funcs);
 +	if (nfuncs > (size_t)ST32_MAX) {
 +		return NULL;
@@ -462,7 +466,7 @@ index 2b937b0..e0835b5 100644
 +	}
 +	bf = rz_bin_cur(analysis->binb.bin);
 +	syms = rz_bin_object_get_symbols(obj);
-+	// Not the symbol-vector pointer: a freed vector can be reallocated at the same address.
++	// not the symbol-vector pointer: a freed vector can be reallocated at the same address.
 +	return !bf || !syms || ctx->bin_id != bf->id || ctx->bin_obj != obj ||
 +		ctx->bin_size != obj->size || rz_pvector_len(syms) != ctx->nsyms;
 +}
@@ -490,7 +494,7 @@ index 2b937b0..e0835b5 100644
 +		return false;
 +	}
 +	bf = rz_bin_cur(analysis->binb.bin);
-+	// Clear stale cache. Never duplicate slots.
++	// clear stale cache. never duplicate slots.
 +	if (ctx->funcs || rz_vector_len(&ctx->calls)) {
 +		wasm_context_clear_cache(ctx);
 +	}
@@ -499,9 +503,9 @@ index 2b937b0..e0835b5 100644
 +	if (!defined || !ctx->funcs) {
 +		goto beach;
 +	}
-+	// Function index: FUNC imports in symbol order, then code entries in that
-+	// same order. bin_wasm.c emits them that way. Non-function imports are not
-+	// FUNC, so they consume no function index. Every FUNC symbol consumes one
++	// function index: FUNC imports in symbol order, then code entries in that
++	// same order. bin_wasm.c emits them that way. non-function imports are not
++	// FUNC, so they consume no function index. every FUNC symbol consumes one
 +	// call slot, even an import or a body skipped for indexing below, or later
 +	// indices shift.
 +	rz_pvector_foreach (syms, it) {
@@ -526,7 +530,7 @@ index 2b937b0..e0835b5 100644
 +		ut64 addr;
 +		WasmFuncScope *fn;
 +		addr = va ? rz_bin_object_get_vaddr(obj, sym->paddr, sym->vaddr) : sym->paddr;
-+		// Track all bodies. Index skips oversized.
++		// track all bodies. index skips oversized.
 +		if (!sym->size || addr == UT64_MAX) {
 +			continue;
 +		}
@@ -569,19 +573,11 @@ index 2b937b0..e0835b5 100644
 +	return wasm_build_cache(analysis, ctx);
 +}
 +
-+// True when cached bytes at addr were patched, stored hints may be stale.
-+static bool wasm_fn_patched(WasmContext *ctx, ut64 addr) {
-+	WasmFuncScope *fn = ctx ? wasm_find_func(ctx, addr) : NULL;
-+	return fn && fn->patched;
-+}
-+
-+// Drop the scope index of every cached function overlapped by [addr, addr + len).
-+// Overlap always marks patched, even with no index yet: pre-write hints are stale.
-+// The subtraction form avoids fn->addr + fn->len overflow (funcs is sorted).
++// drop the scope index of every cached function overlapped by [addr, addr + len).
++// the subtraction form avoids fn->addr + fn->len overflow (funcs is sorted).
 +static void wasm_invalidate_range(WasmContext *ctx, ut64 addr, ut64 len) {
 +	ut64 end;
 +	void **it;
-+	bool dropped = false;
 +	if (!ctx || !ctx->funcs || !len) {
 +		return;
 +	}
@@ -597,19 +593,13 @@ index 2b937b0..e0835b5 100644
 +				fn->idx = NULL;
 +			}
 +			fn->unindexable = false;
-+			fn->patched = true;
-+			dropped = true;
 +		}
-+	}
-+	if (dropped) {
-+		ctx->scope_hint = UT64_MAX;
-+		ctx->addr_old = UT64_MAX;
 +	}
 +}
 +
-+// Invalidate cached scope indexes whose bytes were overwritten.
-+// Never unhooked in wasm_fini: the IO bus dies before the analysis there.
-+// Instead drop any orphaned subscription before hooking, keeping at most one
++// invalidate cached scope indexes whose bytes were overwritten.
++// never unhooked in wasm_fini: the IO bus dies before the analysis there.
++// instead drop any orphaned subscription before hooking, keeping at most one
 +// per analysis, stale callbacks bail via the plugin check below.
 +static void wasm_on_io_write(RzEvent *ev, int type, void *user, void *data) {
 +	RzAnalysis *analysis = user;
@@ -619,7 +609,7 @@ index 2b937b0..e0835b5 100644
 +	if (!analysis || !iow || !ev) {
 +		return;
 +	}
-+	// Ignore stale buses. Only current IO invalidates.
++	// ignore stale buses. only current IO invalidates.
 +	if (!analysis->iob.io || ev != analysis->iob.io->event) {
 +		return;
 +	}
@@ -627,9 +617,11 @@ index 2b937b0..e0835b5 100644
 +		return;
 +	}
 +	ctx = analysis->plugin_data;
-+	if (!ctx || !ctx->indexed) {
++	if (!ctx) {
 +		return;
 +	}
++	wasm_scope_index_free(ctx->loose.idx);
++	ctx->loose.idx = NULL;
 +	wasm_invalidate_range(ctx, iow->addr, iow->len);
 +}
 +
@@ -655,7 +647,7 @@ index 2b937b0..e0835b5 100644
 +	if (fn->idx) {
 +		return fn->idx;
 +	}
-+	// Indexed once per function. The caller caches the result, so later
++	// indexed once per function. the caller caches the result, so later
 +	// branches in the same body do no IO.
 +	buf = RZ_NEWS(ut8, fn->len);
 +	if (!buf) {
@@ -673,6 +665,68 @@ index 2b937b0..e0835b5 100644
 +	}
 +	fn->idx = idx;
 +	return idx;
++}
++
++static bool wasm_covers(const WasmFuncScope *code, ut64 addr) {
++	return code->idx && addr >= code->addr && addr - code->addr < wasm_scope_index_len(code->idx);
++}
++
++// index the code from addr to the end of its outermost scope or to the first byte that is no instruction.
++static void wasm_index_loose(RzAnalysis *analysis, WasmContext *ctx, ut64 addr) {
++	WasmFuncScope *code = &ctx->loose;
++	ut8 *buf = NULL;
++	ut32 size;
++	code->addr = addr;
++	for (size = 1024; size <= WASM_INDEX_MAX_LOOSE; size *= 4) {
++		ut8 *grown = realloc(buf, size);
++		ut32 len;
++		wasm_scope_index_free(code->idx);
++		code->idx = NULL;
++		if (!grown) {
++			break;
++		}
++		buf = grown;
++		memset(buf, 0xff, size);
++		analysis->iob.read_at(analysis->iob.io, addr, buf, (int)size);
++		code->idx = wasm_scope_index_new(buf, (int)size);
++		len = wasm_scope_index_len(code->idx);
++		// only this one can be longer than 32 bytes.
++		if (wasm_scope_index_root_end(code->idx) != UT32_MAX ||
++			(len + 32 < size && buf[len] != WASM_OP_BRTABLE)) {
++			break;
++		}
++	}
++	free(buf);
++	wasm_hook_writes(analysis, ctx);
++}
++
++/**
++ * \brief Find the scopes around an instruction
++ *
++ * Code outside of the known bodies, such as raw code, counts from the start of its function or of its listing.
++ */
++static const WasmFuncScope *wasm_code_at(RzAnalysis *analysis, ut64 addr) {
++	WasmContext *ctx = analysis->plugin_data;
++	WasmFuncScope *body = wasm_prepare(analysis, ctx) ? wasm_find_func(ctx, addr) : NULL;
++	const RzAnalysisFunction *fcn;
++	const RzIOMap *map;
++	if (body && wasm_index_body(analysis, body) && wasm_covers(body, addr)) {
++		return body;
++	}
++	if (!analysis->iob.io) {
++		return NULL;
++	}
++	fcn = rz_analysis_first_function_in(analysis, addr);
++	map = analysis->iob.map_get(analysis->iob.io, addr);
++	if (!wasm_covers(&ctx->loose, addr) || ctx->loose_map != (map ? map->id : 0) || (fcn && fcn->addr != ctx->loose_fcn)) {
++		ctx->loose_fcn = fcn ? fcn->addr : UT64_MAX;
++		ctx->loose_map = map ? map->id : 0;
++		wasm_index_loose(analysis, ctx, fcn ? fcn->addr : addr);
++		if (!wasm_covers(&ctx->loose, addr)) {
++			wasm_index_loose(analysis, ctx, addr);
++		}
++	}
++	return wasm_covers(&ctx->loose, addr) ? &ctx->loose : NULL;
 +}
  
  // finds the address of the call function (essentially where to jump to).
@@ -702,95 +756,65 @@ index 2b937b0..e0835b5 100644
  }
  
 -static bool advance_till_scope_end(RzAnalysis *analysis, RzAnalysisOp *op, ut64 address, ut32 expected_type, ut32 depth, bool use_else) {
-+// Slot hint of the depth-th enclosing opener, NULL when unknown.
-+static RzAnalysisHint *wasm_scope_opener(RzAnalysis *analysis, WasmContext *ctx, ut32 depth) {
-+	RzAnalysisHint *hint;
-+	if (!ctx || ctx->scope_hint == UT64_MAX || depth > UT64_MAX - ctx->scope_hint) {
-+		return NULL;
-+	}
-+	hint = rz_analysis_hint_get(analysis, ctx->scope_hint + depth);
-+	if (!hint || !hint->opcode || hint->jump == UT64_MAX ||
-+		(strncmp("loop", hint->opcode, 4) && strncmp("block", hint->opcode, 5) &&
-+			strncmp("if", hint->opcode, 2))) {
-+		rz_analysis_hint_free(hint);
-+		return NULL;
-+	}
-+	return hint;
-+}
-+
-+static bool advance_till_scope_end(RzAnalysis *analysis, RzAnalysisOp *op, ut64 address, ut32 expected_type, ut32 depth, bool use_else, bool may_scan) {
-+	WasmContext *ctx = analysis->plugin_data;
- 	ut8 buffer[16];
+-	ut8 buffer[16];
 -	ut8 *ptr = buffer;
 -	ut8 *end = ptr + sizeof(buffer);
 -	WasmOp wop = { { 0 } };
 -	int size = 0;
-+	ut8 *end = buffer + sizeof(buffer);
-+	if (ctx && wasm_prepare(analysis, ctx)) {
-+		WasmFuncScope *fn = wasm_find_func(ctx, address);
-+		ut32 jump_off = 0;
-+		WasmScopeIndex *idx = fn ? wasm_index_body(analysis, fn) : NULL;
-+		if (idx && wasm_scope_index_query(idx, (ut32)(address - fn->addr), depth, use_else, &jump_off)) {
-+			op->type = expected_type;
-+			op->jump = fn->addr + jump_off;
-+			return true;
-+		}
-+	}
-+	// A forward scan never sees the opener it starts behind, so without a
-+	// proven non loop target it would answer with a loop end for a loop.
-+	if (!may_scan) {
-+		return false;
-+	}
- 	while (analysis->iob.read_at(analysis->iob.io, address, buffer, sizeof(buffer))) {
+-	while (analysis->iob.read_at(analysis->iob.io, address, buffer, sizeof(buffer))) {
 -		size = wasm_dis(&wop, ptr, end - ptr);
 -		if (!wop.txt || (wop.type == WASM_TYPE_OP_CORE && wop.op.core == WASM_OP_TRAP)) {
 -			// if invalid stop here.
-+		WasmOp wop = { 0 };
-+		int size = wasm_dis(&wop, buffer, (int)(end - buffer));
-+		bool stop = size < 1 || wop.failed;
-+		WasmOpCodes wopop = wop.op.core;
-+		bool core = wop.type == WASM_TYPE_OP_CORE && !stop;
-+		free(wop.txt);
-+		if (stop) {
-+			// invalid stops here, unreachable is skipped.
- 			break;
- 		}
+-			break;
+-		}
 -		if (wop.type == WASM_TYPE_OP_CORE) {
 -			WasmOpCodes wopop = wop.op.core;
-+		if (core) {
- 			if (wopop == WASM_OP_LOOP || wopop == WASM_OP_BLOCK || wopop == WASM_OP_IF) {
- 				depth++;
- 			}
-@@ -69,6 +387,28 @@ static bool advance_till_scope_end(RzAnalysis *analysis, RzAnalysisOp *op, ut64
- 	return false;
+-			if (wopop == WASM_OP_LOOP || wopop == WASM_OP_BLOCK || wopop == WASM_OP_IF) {
+-				depth++;
+-			}
+-			if (use_else && wopop == WASM_OP_ELSE && !depth) {
+-				op->type = expected_type;
+-				op->jump = address + 1; // else size == 1
+-				return true;
+-			} else if (wopop == WASM_OP_END && depth > 0) {
+-				// let's wait till i get the final depth
+-				depth--;
+-			} else if (wopop == WASM_OP_END && !depth) {
+-				op->type = expected_type;
+-				op->jump = address;
+-				return true;
+-			}
+-		}
+-		address += size;
++// set the target of op to that of a branch in front of from which leaves depth scopes.
++static bool wasm_branch(RzAnalysis *analysis, RzAnalysisOp *op, ut64 from, ut32 type, ut32 depth, bool use_else) {
++	const WasmFuncScope *code = wasm_code_at(analysis, op->addr);
++	ut32 target = 0;
++	if (!code || !wasm_scope_index_query(code->idx, (ut32)(from - code->addr), depth, use_else, &target)) {
++		return false;
+ 	}
+-	return false;
++	op->type = type;
++	op->jump = code->addr + target;
++	return true;
++}
++
++// address of the end opcode that closes the body around addr, UT64_MAX if unknown.
++static ut64 wasm_body_end(RzAnalysis *analysis, ut64 addr) {
++	const WasmFuncScope *code = wasm_code_at(analysis, addr);
++	const ut32 end = code ? wasm_scope_index_root_end(code->idx) : UT32_MAX;
++	return end == UT32_MAX ? UT64_MAX : code->addr + end;
  }
  
-+// True when the open scope already tracks this block, skips duplicate pushes.
-+static bool wasm_scope_top_is(RzAnalysis *analysis, WasmContext *ctx, ut64 addr, const char *op) {
-+	RzAnalysisHint *hint;
-+	bool match = false;
-+	if (ctx->scope_hint == UT64_MAX) {
-+		return false;
-+	}
-+	hint = rz_analysis_hint_get(analysis, ctx->scope_hint);
-+	if (hint && hint->opcode && !strcmp(hint->opcode, op) && hint->jump == addr) {
-+		match = true;
-+	}
-+	rz_analysis_hint_free(hint);
-+	return match;
-+}
-+
-+// True when addr is the body end, true when unindexable (baseline RET).
-+static bool wasm_end_is_function(RzAnalysis *analysis, WasmContext *ctx, ut64 addr) {
-+	WasmFuncScope *fn = wasm_prepare(analysis, ctx) ? wasm_find_func(ctx, addr) : NULL;
-+	WasmScopeIndex *idx = fn ? wasm_index_body(analysis, fn) : NULL;
-+	return !fn || !idx || (ut32)(addr - fn->addr) == wasm_scope_index_root_end(idx);
-+}
-+
  // analyzes the wasm opcode.
  static int wasm_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8 *data, int len, RzAnalysisOpMask mask) {
- 	WasmContext *ctx = analysis->plugin_data;
-@@ -91,7 +431,7 @@ static int wasm_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8
+-	WasmContext *ctx = analysis->plugin_data;
+ 	WasmOp wop = { { 0 } };
+-	RzAnalysisHint *hint = NULL;
+ 	int ret = wasm_dis(&wop, data, len);
+ 	op->size = ret;
+ 	op->addr = addr;
+@@ -91,147 +407,47 @@ static int wasm_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8
  		break;
  	}
  
@@ -799,129 +823,105 @@ index 2b937b0..e0835b5 100644
  		op->type = RZ_ANALYSIS_OP_TYPE_ILL;
  		free(wop.txt);
  		return -1;
-@@ -107,97 +447,104 @@ static int wasm_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8
+ 	}
+ 
+-	if (ctx->addr_old == addr && (wop.type != WASM_TYPE_OP_CORE || wop.op.core != WASM_OP_END)) {
+-		goto analysis_end;
+-	}
+-
+ 	switch (wop.type) {
+ 	case WASM_TYPE_OP_CORE:
+ 		switch (wop.op.core) {
  		/* Calls here are using index instead of address */
- 		case WASM_OP_LOOP:
- 			op->type = RZ_ANALYSIS_OP_TYPE_NOP;
+-		case WASM_OP_LOOP:
+-			op->type = RZ_ANALYSIS_OP_TYPE_NOP;
 -			if (!(hint = rz_analysis_hint_get(analysis, addr))) {
-+			hint = rz_analysis_hint_get(analysis, addr);
-+			// Post-patch hints go dormant. user hints are kept, not trusted.
-+			if ((!hint || wasm_fn_patched(ctx, addr)) &&
-+				!wasm_scope_top_is(analysis, ctx, addr, "loop")) {
- 				ctx->scope_hint--;
- 				rz_analysis_hint_set_opcode(analysis, ctx->scope_hint, "loop");
- 				rz_analysis_hint_set_jump(analysis, ctx->scope_hint, addr);
- 			}
-+			rz_analysis_hint_free(hint);
-+			hint = NULL;
- 			break;
+-				ctx->scope_hint--;
+-				rz_analysis_hint_set_opcode(analysis, ctx->scope_hint, "loop");
+-				rz_analysis_hint_set_jump(analysis, ctx->scope_hint, addr);
+-			}
+-			break;
  		case WASM_OP_BLOCK:
++		case WASM_OP_LOOP:
  			op->type = RZ_ANALYSIS_OP_TYPE_NOP;
 -			if (!(hint = rz_analysis_hint_get(analysis, addr))) {
-+			hint = rz_analysis_hint_get(analysis, addr);
-+			// Post-patch hints go dormant. user hints are kept, not trusted.
-+			if ((!hint || wasm_fn_patched(ctx, addr)) &&
-+				!wasm_scope_top_is(analysis, ctx, addr, "block")) {
- 				ctx->scope_hint--;
- 				rz_analysis_hint_set_opcode(analysis, ctx->scope_hint, "block");
- 				rz_analysis_hint_set_jump(analysis, ctx->scope_hint, addr);
+-				ctx->scope_hint--;
+-				rz_analysis_hint_set_opcode(analysis, ctx->scope_hint, "block");
+-				rz_analysis_hint_set_jump(analysis, ctx->scope_hint, addr);
++			if (wop.op.core == WASM_OP_BLOCK) {
++				wasm_branch(analysis, op, addr + op->size, op->type, 0, false);
  			}
-+			rz_analysis_hint_free(hint);
-+			hint = NULL;
  			break;
  		case WASM_OP_IF:
 -			if (!(hint = rz_analysis_hint_get(analysis, addr))) {
-+			if ((hint = rz_analysis_hint_get(analysis, addr)) && !wasm_fn_patched(ctx, addr)) {
-+				op->type = RZ_ANALYSIS_OP_TYPE_CJMP;
-+				op->jump = hint->jump;
-+				op->fail = addr + op->size;
-+				break;
-+			}
-+			if (!wasm_scope_top_is(analysis, ctx, addr, "if")) {
- 				ctx->scope_hint--;
- 				rz_analysis_hint_set_opcode(analysis, ctx->scope_hint, "if");
- 				rz_analysis_hint_set_jump(analysis, ctx->scope_hint, addr);
+-				ctx->scope_hint--;
+-				rz_analysis_hint_set_opcode(analysis, ctx->scope_hint, "if");
+-				rz_analysis_hint_set_jump(analysis, ctx->scope_hint, addr);
 -				if (advance_till_scope_end(analysis, op, addr + op->size, RZ_ANALYSIS_OP_TYPE_CJMP, 0, true)) {
 -					op->fail = addr + op->size;
 -				}
 -			} else {
 -				op->type = RZ_ANALYSIS_OP_TYPE_CJMP;
 -				op->jump = hint->jump;
-+			}
-+			if (advance_till_scope_end(analysis, op, addr + op->size, RZ_ANALYSIS_OP_TYPE_CJMP, 0, true, true)) {
++			if (wasm_branch(analysis, op, addr + op->size, RZ_ANALYSIS_OP_TYPE_CJMP, 0, true)) {
  				op->fail = addr + op->size;
  			}
  			break;
  		case WASM_OP_ELSE:
- 			// get if and set hint.
+-			// get if and set hint.
 -			if (!(hint = rz_analysis_hint_get(analysis, addr))) {
 -				advance_till_scope_end(analysis, op, addr + op->size, RZ_ANALYSIS_OP_TYPE_JMP, 0, true);
 -			} else {
-+			hint = rz_analysis_hint_get(analysis, addr);
-+			if (hint && !wasm_fn_patched(ctx, addr)) {
- 				op->type = RZ_ANALYSIS_OP_TYPE_JMP;
- 				op->jump = hint->jump;
-+			} else {
-+				advance_till_scope_end(analysis, op, addr + op->size, RZ_ANALYSIS_OP_TYPE_JMP, 0, true, true);
- 			}
+-				op->type = RZ_ANALYSIS_OP_TYPE_JMP;
+-				op->jump = hint->jump;
+-			}
++			wasm_branch(analysis, op, addr + op->size, RZ_ANALYSIS_OP_TYPE_JMP, 0, false);
  			break;
- 		case WASM_OP_BR: {
- 			RzAnalysisHint *hint2 = NULL;
+-		case WASM_OP_BR: {
+-			RzAnalysisHint *hint2 = NULL;
 -			ut32 val;
-+			RzAnalysisHint *opener = NULL;
-+			ut32 val = 0;
- 			read_u32_leb128(data + 1, data + len, &val);
+-			read_u32_leb128(data + 1, data + len, &val);
 -			if ((hint2 = rz_analysis_hint_get(analysis, addr)) && hint2->jump != UT64_MAX) {
-+			hint2 = rz_analysis_hint_get(analysis, addr);
-+			if (hint2 && hint2->jump != UT64_MAX && !wasm_fn_patched(ctx, addr)) {
- 				op->type = RZ_ANALYSIS_OP_TYPE_JMP;
- 				op->jump = hint2->jump;
+-				op->type = RZ_ANALYSIS_OP_TYPE_JMP;
+-				op->jump = hint2->jump;
 -			} else if ((hint = rz_analysis_hint_get(analysis, ctx->scope_hint))) {
 -				if (hint->opcode && !strncmp("loop", hint->opcode, 4)) {
-+			} else if ((opener = wasm_scope_opener(analysis, ctx, val)) != NULL) {
-+				if (!strncmp("loop", opener->opcode, 4)) {
- 					op->type = RZ_ANALYSIS_OP_TYPE_JMP;
+-					op->type = RZ_ANALYSIS_OP_TYPE_JMP;
 -					op->jump = hint->jump;
 -					rz_analysis_hint_set_jump(analysis, addr, op->jump);
-+					op->jump = opener->jump;
- 				} else {
+-				} else {
 -					if (advance_till_scope_end(analysis, op, addr + op->size, RZ_ANALYSIS_OP_TYPE_JMP, val, false)) {
 -						rz_analysis_hint_set_jump(analysis, addr, op->jump);
 -					}
-+					advance_till_scope_end(analysis, op, addr + op->size, RZ_ANALYSIS_OP_TYPE_JMP, val, false, true);
- 				}
-+				rz_analysis_hint_free(opener);
-+			} else if (advance_till_scope_end(analysis, op, addr + op->size, RZ_ANALYSIS_OP_TYPE_JMP, val, false, false)) {
-+				RZ_LOG_ERROR("wasm: cannot find jump type for br (using block type)\n");
- 			} else {
+-				}
+-			} else {
 -				if (advance_till_scope_end(analysis, op, addr + op->size, RZ_ANALYSIS_OP_TYPE_JMP, val, false)) {
 -					RZ_LOG_ERROR("wasm: cannot find jump type for br (using block type)\n");
 -					rz_analysis_hint_set_jump(analysis, addr, op->jump);
 -				} else {
 -					RZ_LOG_ERROR("wasm: cannot find jump for br\n");
 -				}
-+				RZ_LOG_ERROR("wasm: cannot find jump for br\n");
- 			}
- 			rz_analysis_hint_free(hint2);
- 		} break;
+-			}
+-			rz_analysis_hint_free(hint2);
+-		} break;
++		case WASM_OP_BR:
  		case WASM_OP_BRIF: {
- 			RzAnalysisHint *hint2 = NULL;
+-			RzAnalysisHint *hint2 = NULL;
 -			ut32 val;
-+			RzAnalysisHint *opener = NULL;
-+			ut32 val = 0;
- 			read_u32_leb128(data + 1, data + len, &val);
+-			read_u32_leb128(data + 1, data + len, &val);
 -			if ((hint2 = rz_analysis_hint_get(analysis, addr)) && hint2->jump != UT64_MAX) {
-+			hint2 = rz_analysis_hint_get(analysis, addr);
-+			if (hint2 && hint2->jump != UT64_MAX && !wasm_fn_patched(ctx, addr)) {
- 				op->type = RZ_ANALYSIS_OP_TYPE_CJMP;
- 				op->jump = hint2->jump;
+-				op->type = RZ_ANALYSIS_OP_TYPE_CJMP;
+-				op->jump = hint2->jump;
++			const bool always = wop.op.core == WASM_OP_BR;
++			ut32 depth = 0;
++			read_u32_leb128(data + 1, data + len, &depth);
++			if (!wasm_branch(analysis, op, addr + op->size, always ? RZ_ANALYSIS_OP_TYPE_JMP : RZ_ANALYSIS_OP_TYPE_CJMP, depth, false)) {
++				RZ_LOG_ERROR("wasm: cannot find jump for %s\n", always ? "br" : "br_if");
++			} else if (!always) {
  				op->fail = addr + op->size;
 -			} else if ((hint = rz_analysis_hint_get(analysis, ctx->scope_hint))) {
 -				if (hint->opcode && !strncmp("loop", hint->opcode, 4)) {
-+			} else if ((opener = wasm_scope_opener(analysis, ctx, val)) != NULL) {
-+				if (!strncmp("loop", opener->opcode, 4)) {
-+					op->type = RZ_ANALYSIS_OP_TYPE_CJMP;
- 					op->fail = addr + op->size;
+-					op->fail = addr + op->size;
 -					op->jump = hint->jump;
 -					rz_analysis_hint_set_jump(analysis, addr, op->jump);
 -				} else {
@@ -933,35 +933,55 @@ index 2b937b0..e0835b5 100644
 -			} else {
 -				if (advance_till_scope_end(analysis, op, addr + op->size, RZ_ANALYSIS_OP_TYPE_CJMP, val, false)) {
 -					RZ_LOG_ERROR("wasm: cannot find jump type for br_if (using block type)\n");
-+					op->jump = opener->jump;
-+				} else if (advance_till_scope_end(analysis, op, addr + op->size, RZ_ANALYSIS_OP_TYPE_CJMP, val, false, true)) {
- 					op->fail = addr + op->size;
+-					op->fail = addr + op->size;
 -					rz_analysis_hint_set_jump(analysis, addr, op->jump);
 -				} else {
 -					RZ_LOG_ERROR("wasm: cannot find jump for br_if\n");
- 				}
-+				rz_analysis_hint_free(opener);
-+			} else if (advance_till_scope_end(analysis, op, addr + op->size, RZ_ANALYSIS_OP_TYPE_CJMP, val, false, false)) {
-+				RZ_LOG_ERROR("wasm: cannot find jump type for br_if (using block type)\n");
-+				op->fail = addr + op->size;
-+			} else {
-+				RZ_LOG_ERROR("wasm: cannot find jump for br_if\n");
+-				}
  			}
- 			rz_analysis_hint_free(hint2);
- 		} break;
-@@ -225,7 +572,10 @@ static int wasm_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8
- 					ctx->scope_hint = UT64_MAX;
- 				}
- 			} else {
+-			rz_analysis_hint_free(hint2);
+-		} break;
+-		case WASM_OP_END: {
+-			op->type = RZ_ANALYSIS_OP_TYPE_NOP;
+-			if (ctx->scope_hint < UT64_MAX) {
+-				hint = rz_analysis_hint_get(analysis, ctx->scope_hint);
+-				if (hint && !strncmp("loop", hint->opcode, 4)) {
+-					rz_analysis_hint_set_jump(analysis, addr, op->jump);
+-					rz_analysis_hint_set_jump(analysis, op->jump, addr);
+-				} else if (hint && !strncmp("block", hint->opcode, 5)) {
+-					// if/else/block
+-					rz_analysis_hint_set_jump(analysis, hint->jump, addr);
+-					rz_analysis_hint_set_jump(analysis, addr, UT64_MAX);
+-				}
+-				if (hint) {
+-					rz_analysis_hint_set_opcode(analysis, ctx->scope_hint, "invalid");
+-					rz_analysis_hint_set_jump(analysis, ctx->scope_hint, UT64_MAX);
+-					rz_analysis_hint_del(analysis, ctx->scope_hint, 1);
+-					ctx->scope_hint++;
+-				} else {
+-					// all wasm routines ends with an end.
+-					op->eob = true;
+-					op->type = RZ_ANALYSIS_OP_TYPE_RET;
+-					ctx->scope_hint = UT64_MAX;
+-				}
+-			} else {
 -				if (!(hint = rz_analysis_hint_get(analysis, addr))) {
-+				bool patched = wasm_fn_patched(ctx, addr);
-+				hint = rz_analysis_hint_get(analysis, addr);
-+				if ((!hint || patched) &&
-+					(!patched || wasm_end_is_function(analysis, ctx, addr))) {
- 					// all wasm routines ends with an end.
- 					op->eob = true;
- 					op->type = RZ_ANALYSIS_OP_TYPE_RET;
-@@ -322,8 +672,10 @@ static int wasm_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8
+-					// all wasm routines ends with an end.
+-					op->eob = true;
+-					op->type = RZ_ANALYSIS_OP_TYPE_RET;
+-				}
+-			}
+-		} break;
++			break;
++		}
++		case WASM_OP_END:
++			op->eob = wasm_body_end(analysis, addr) == addr;
++			op->type = op->eob ? RZ_ANALYSIS_OP_TYPE_RET : RZ_ANALYSIS_OP_TYPE_NOP;
++			break;
+ 		case WASM_OP_I32REMS:
+ 		case WASM_OP_I32REMU:
+ 			op->type = RZ_ANALYSIS_OP_TYPE_MOD;
+@@ -322,8 +538,10 @@ static int wasm_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8
  		case WASM_OP_NOP:
  			op->type = RZ_ANALYSIS_OP_TYPE_NOP;
  			break;
@@ -973,7 +993,7 @@ index 2b937b0..e0835b5 100644
  			op->type = RZ_ANALYSIS_OP_TYPE_CALL;
  			op->jump = get_cf_offset(analysis, data, len);
  			op->fail = addr + op->size;
-@@ -331,6 +683,12 @@ static int wasm_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8
+@@ -331,6 +549,12 @@ static int wasm_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8
  				op->ptr = op->jump;
  			}
  			break;
@@ -986,6 +1006,17 @@ index 2b937b0..e0835b5 100644
  		case WASM_OP_RETURN:
  			// should be ret, but if there the analisys is stopped.
  			op->type = RZ_ANALYSIS_OP_TYPE_CRET;
+@@ -419,10 +643,7 @@ static int wasm_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8
+ 		break;
+ 	}
+ 
+-analysis_end:
+-	ctx->addr_old = addr;
+ 	free(wop.txt);
+-	rz_analysis_hint_free(hint);
+ 	return op->size;
+ }
+ 
 diff --git a/librz/bin/format/wasm/wasm.c b/librz/bin/format/wasm/wasm.c
 index 9087dcb..dbb4e62 100644
 --- a/librz/bin/format/wasm/wasm.c
@@ -1090,23 +1121,107 @@ index 015e701..c66665e 100644
  		return NULL;
  	}
  	if (!(secs = rz_bin_wasm_get_sections(bin))) {
+diff --git a/librz/core/cconfig.c b/librz/core/cconfig.c
+index 99c57eb..ecd258c 100644
+--- a/librz/core/cconfig.c
++++ b/librz/core/cconfig.c
+@@ -1971,11 +1971,21 @@ static bool cb_io_cache_mode(void *user, void *data) {
+ static bool cb_io_cache_read(void *user, void *data) {
+ 	RzCore *core = (RzCore *)user;
+ 	RzConfigNode *node = (RzConfigNode *)data;
++	const bool before = core->io->cached & RZ_PERM_R;
+ 	if (node->i_value) {
+ 		core->io->cached |= RZ_PERM_R;
+ 	} else {
+ 		core->io->cached &= ~RZ_PERM_R;
+ 	}
++	if (before != !!node->i_value) {
++		// the cached writes appear or disappear
++		void **it;
++		rz_pvector_foreach (&core->io->cache, it) {
++			RzIOCache *c = *it;
++			RzEventIOWrite iow = { rz_itv_begin(c->itv), before ? c->odata : c->data, rz_itv_size(c->itv) };
++			rz_event_send(core->io->event, RZ_EVENT_IO_WRITE, &iow);
++		}
++	}
+ 	return true;
+ }
+ 
 diff --git a/librz/include/rz_util/rz_event.h b/librz/include/rz_util/rz_event.h
-index 4ec71c3..929a964 100644
+index 4ec71c3..aa307af 100644
 --- a/librz/include/rz_util/rz_event.h
 +++ b/librz/include/rz_util/rz_event.h
 @@ -85,6 +85,10 @@ RZ_API RzEvent *rz_event_new(void *user);
  RZ_API void rz_event_free(RzEvent *ev);
  RZ_API RzEventCallbackHandle rz_event_hook(RzEvent *ev, int type, RzEventCallback cb, void *user);
  RZ_API void rz_event_unhook(RzEvent *ev, RzEventCallbackHandle handle);
-+/** \brief Remove every callback matching \p cb and \p user for \p type.
++/** \brief remove every callback matching \p cb and \p user for \p type.
 + * RZ_EVENT_ALL removes the matching registrations for every event type.
-+ * It needs no stored handle and lets an owner keep at most one subscription. */
++ * it needs no stored handle and lets an owner keep at most one subscription. */
 +RZ_API void rz_event_unhook_by_callback(RzEvent *ev, int type, RzEventCallback cb, void *user);
  RZ_API void rz_event_send(RzEvent *ev, int type, void *data);
  
  #ifdef __cplusplus
+diff --git a/librz/io/io_cache.c b/librz/io/io_cache.c
+index a2b7f0a..0b68822 100644
+--- a/librz/io/io_cache.c
++++ b/librz/io/io_cache.c
+@@ -54,11 +54,24 @@ RZ_API void rz_io_cache_commit(RzIO *io, ut64 from, ut64 to) {
+ 	}
+ }
+ 
++// the old bytes are back once their writes are gone from the cache
++static void send_dropped(RzIO *io, RzPVector /*<RzIOCache *>*/ *dropped) {
++	void **iter;
++	rz_pvector_foreach (dropped, iter) {
++		RzIOCache *c = *iter;
++		RzEventIOWrite iow = { rz_itv_begin(c->itv), c->odata, rz_itv_size(c->itv) };
++		rz_event_send(io->event, RZ_EVENT_IO_WRITE, &iow);
++	}
++	rz_pvector_fini(dropped);
++}
++
+ RZ_API void rz_io_cache_reset(RzIO *io, int set) {
+ 	rz_return_if_fail(io);
+ 	io->cached = set;
+-	rz_pvector_clear(&io->cache);
++	RzPVector dropped = io->cache;
++	rz_pvector_init(&io->cache, (RzPVectorFree)cache_item_free);
+ 	rz_skyline_clear(&io->cache_skyline);
++	send_dropped(io, &dropped);
+ }
+ 
+ RZ_API int rz_io_cache_invalidate(RzIO *io, ut64 from, ut64 to) {
+@@ -67,6 +80,8 @@ RZ_API int rz_io_cache_invalidate(RzIO *io, ut64 from, ut64 to) {
+ 	void **iter;
+ 	RzIOCache *c;
+ 	RzInterval range = (RzInterval){ from, to - from };
++	RzPVector dropped;
++	rz_pvector_init(&dropped, (RzPVectorFree)cache_item_free);
+ 	rz_pvector_foreach_prev(&io->cache, iter) {
+ 		c = *iter;
+ 		if (rz_itv_overlap(c->itv, range)) {
+@@ -76,9 +91,7 @@ RZ_API int rz_io_cache_invalidate(RzIO *io, ut64 from, ut64 to) {
+ 			io->cached = cached;
+ 			c->written = false;
+ 			rz_pvector_remove_data(&io->cache, c);
+-			free(c->data);
+-			free(c->odata);
+-			free(c);
++			rz_pvector_push(&dropped, c);
+ 			invalidated++;
+ 		}
+ 	}
+@@ -87,6 +100,7 @@ RZ_API int rz_io_cache_invalidate(RzIO *io, ut64 from, ut64 to) {
+ 		c = *iter;
+ 		rz_skyline_add(&io->cache_skyline, c->itv, c);
+ 	}
++	send_dropped(io, &dropped);
+ 	return invalidated;
+ }
+ 
 diff --git a/librz/util/event.c b/librz/util/event.c
-index 66b07bc..2ece48b 100644
+index 66b07bc..d223bda 100644
 --- a/librz/util/event.c
 +++ b/librz/util/event.c
 @@ -108,6 +108,67 @@ RZ_API void rz_event_unhook(RzEvent *ev, RzEventCallbackHandle handle) {
@@ -1166,7 +1281,7 @@ index 66b07bc..2ece48b 100644
 +			collect_hook(&ctx, (ut64)type, cbs);
 +		}
 +	}
-+	// Route through rz_event_unhook() to reuse its dispatch deferral.
++	// route through rz_event_unhook() to reuse its dispatch deferral.
 +	for (i = 0; i < ctx.n_handles; i++) {
 +		RzEventCallbackHandle handle = { ctx.handles[i], type };
 +		rz_event_unhook(ev, handle);

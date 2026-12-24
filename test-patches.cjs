@@ -1,0 +1,1440 @@
+// one check for each engine patch in patches/series, and for the session api. each fails on a runtime built without it.
+const { strict: assert } = require('node:assert');
+const { execFile, execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const { dirname, join, resolve } = require('node:path');
+const { constants, deflateRawSync, inflateRawSync } = require('node:zlib');
+const { readFileSync } = fs;
+
+const [directory = 'dist', sample = 'tiny', only] = process.argv.slice(2);
+
+function engine(mod) {
+  const c = (name, result, ...types) => mod.cwrap('rzweb_' + name, result, types);
+  const number = 'number', string = 'string';
+  const checked = c('cmd_checked', number, number, string, number);
+  const id = mod._rzweb_create_session();
+  assert.ok(id > 0);
+  return {
+    fs: mod.FS,
+    heap: () => mod.HEAPU8.length,
+    malloc: mod._malloc,
+    // answers the engine's question whether to stop.
+    stop(answer) { mod.breakRequested = answer; },
+    // closes this session and starts another one in the same module.
+    next() {
+      assert.equal(mod._rzweb_close_session(id), 1);
+      return engine(mod);
+    },
+    // the file system keeps the memory of a buffer, so it gets a copy.
+    open(name, bytes, write = 0) {
+      mod.FS.writeFile(name, Uint8Array.from(bytes));
+      assert.equal(c('open_file', number, number, string, number, number)(id, name, write, 1), 1);
+    },
+    raw(name, bytes, arch, bits, address, big = 0) {
+      mod.FS.writeFile(name, Uint8Array.from(bytes));
+      assert.equal(c('open_raw64', number, number, string, string, number, number, string, number)(
+        id, name, arch, bits, big, address, 1), 1);
+    },
+    // writes the cached edits to the file.
+    commit: () => c('commit_changes', number, number)(id),
+    run(command) {
+      const pointer = checked(id, command, 1 << 24);
+      const size = mod._rzweb_get_output_size(id);
+      return {
+        status: mod._rzweb_get_command_status(id),
+        text: Buffer.from(mod.HEAPU8.subarray(pointer, pointer + size)).toString(),
+        error: c('get_last_error', string, number)(id),
+      };
+    },
+    text(command) {
+      const { status, text, error } = this.run(command);
+      assert.equal(status, 0, command + ': ' + error);
+      return text;
+    },
+    // what a command writes to the log.
+    log(command) {
+      const { write } = process.stderr;
+      let text = '';
+      process.stderr.write = (chunk) => { text += chunk; return true; };
+      this.run(command);
+      process.stderr.write = write;
+      return text;
+    },
+    // saves the project and applies it to the same file opened again.
+    restore(name, change = (text) => text) {
+      assert.equal(c('save_project', number, number, string, number)(id, '/saved.rzdb', 0), 1);
+      mod.FS.writeFile('/saved.rzdb', change(mod.FS.readFile('/saved.rzdb', { encoding: 'utf8' })));
+      this.open(name, mod.FS.readFile(name));
+      assert.equal(c('apply_project', number, number, string)(id, '/saved.rzdb'), 1);
+    },
+  };
+}
+
+// a 64-bit mach-o object with one empty segment.
+function object() {
+  const bytes = Buffer.alloc(104);
+  [0xfeedfacf, 0x01000007, 3, 1, 1, 72, 0, 0, 0x19, 72].forEach((value, i) => bytes.writeUInt32LE(value, i * 4));
+  bytes.writeUInt32LE(7, 88);
+  bytes.writeUInt32LE(7, 92);
+  return bytes;
+}
+
+// a 190-byte core file that claims a table of a hundred million mapped files.
+function core() {
+  const bytes = Buffer.alloc(190);
+  bytes.write('\x7fELF\x02\x01\x01', 'latin1');
+  for (const [at, value] of [[16, 0x3e0004], [20, 1], [32, 64], [52, 0x380040], [56, 1], [64, 4], [72, 120], [96, 70], [112, 4],
+    [120, 5], [124, -1], [128, 0x46494c45], [140, 1e8], [148, 1], [156, 0x400000], [164, 0x401000]]) bytes.writeInt32LE(value, at);
+  bytes.write('CORE', 132);
+  bytes.write('/bin/true', 180);
+  return bytes;
+}
+
+// a 64-bit elf file with one unit of debug information.
+function debugFile(abbreviations, entries) {
+  const header = [4, 0, 0, 0, 0, 0, 8];
+  const info = Buffer.from([0, 0, 0, 0, ...header, ...entries]);
+  info.writeUInt32LE(info.length - 4, 0);
+  const names = Buffer.from('\0.debug_info\0.debug_abbrev\0.shstrtab\0');
+  const elf = Buffer.alloc(64);
+  elf.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]);
+  elf.writeUInt16LE(2, 16); elf.writeUInt16LE(62, 18); elf.writeUInt32LE(1, 20);
+  elf.writeUInt16LE(64, 52); elf.writeUInt16LE(64, 58); elf.writeUInt16LE(4, 60); elf.writeUInt16LE(3, 62);
+  const parts = [info, Buffer.from([1, 0x11, 1, 0, 0, ...abbreviations, 0]), names], sections = [Buffer.alloc(64)];
+  let offset = 64;
+  for (const [i, part] of parts.entries()) {
+    const section = Buffer.alloc(64);
+    section.writeUInt32LE([1, 13, 27][i], 0); section.writeUInt32LE(i === 2 ? 3 : 1, 4);
+    section.writeBigUInt64LE(BigInt(offset), 24); section.writeBigUInt64LE(BigInt(part.length), 32); section.writeBigUInt64LE(1n, 48);
+    sections.push(section); offset += part.length;
+  }
+  elf.writeBigUInt64LE(BigInt(offset), 40);
+  return Buffer.concat([elf, ...parts, ...sections]);
+}
+
+const word = (value) => [value & 255, (value >>> 8) & 255, (value >>> 16) & 255, value >>> 24];
+const times = (levels, part) => Array.from({ length: levels }, (_, i) => part(i)).flat();
+
+// one variable, a pointer with the given number of levels.
+function pointers(levels) {
+  const start = 12;
+  return debugFile([2, 0x0f, 0, 0x49, 0x13, 0, 0, 3, 0x24, 0, 0x03, 0x08, 0x0b, 0x0b, 0x3e, 0x0b, 0, 0,
+    4, 0x34, 0, 0x03, 0x08, 0x49, 0x13, 0x02, 0x18, 0, 0],
+  [1, ...times(levels, (i) => [2, ...word(start + (i + 1) * 5)]), 3, ...Buffer.from('int\0'), 4, 5,
+    4, ...Buffer.from('deep\0'), ...word(start), 9, 3, 0, 0x10, 0, 0, 0, 0, 0, 0, 0]);
+}
+
+// an array with the given number of dimensions, four elements each.
+const dimensions = (count) => debugFile([2, 0x24, 0, 0x03, 0x08, 0x0b, 0x0b, 0x3e, 0x0b, 0, 0, 3, 0x01, 1, 0x49, 0x13, 0, 0, 4, 0x21, 0, 0x2f, 0x0b, 0, 0,
+  5, 0x34, 0, 0x03, 0x08, 0x49, 0x13, 0x02, 0x18, 0, 0],
+[1, 2, ...Buffer.from('int\0'), 4, 5, 3, ...word(12), ...times(count, () => [4, 3]), 0,
+  5, ...Buffer.from('grid\0'), ...word(19), 9, 3, 0, 0x10, 0, 0, 0, 0, 0, 0, 0]);
+
+// an apple kernel cache with the given list of extensions.
+function kernelCache(list) {
+  const info = Buffer.from(`<dict><key>_PrelinkInfoDictionary</key>${list}</dict>\0`);
+  const segment = (name, part, address, offset, size) => {
+    const bytes = Buffer.alloc(152), start = 0xfffffff000000000n + BigInt(address);
+    for (const [at, value] of [[0, 0x19], [4, 152], [56, 5], [60, 5], [64, 1], [120, offset], [124, 2]]) bytes.writeUInt32LE(value, at);
+    for (const [at, value] of [[24, start], [32, size], [40, offset], [48, size], [104, start], [112, size]]) bytes.writeBigUInt64LE(BigInt(value), at);
+    for (const [at, value] of [[8, name], [72, part], [88, name]]) bytes.write(value, at);
+    return bytes;
+  };
+  const commands = Buffer.concat([segment('__TEXT', '__text', 0x7004000, 0x1000, 0x100), segment('__PRELINK_TEXT', '__text', 0x5000000, 0x2000, 0x1000),
+    segment('__PRELINK_DATA', '__data', 0x6000000, 0x3000, 0x1000), segment('__PRELINK_INFO', '__info', 0x8000000, 0x4000, info.length),
+    Buffer.from([...word(5), ...word(288), ...word(6), ...word(68), ...Array(272).fill(0)])]);
+  const header = Buffer.from([0xfeedfacf, 0x0100000c, 0, 2, 5, commands.length, 0x200000, 0].flatMap(word));
+  const file = Buffer.alloc(0x4000 + info.length);
+  header.copy(file); commands.copy(file, 32); info.copy(file, 0x4000);
+  return file;
+}
+
+// records (0x13) or functions (0x2e) inside each other.
+const entries = (tag, levels) => debugFile([2, tag, 1, 0x03, 0x08, 0, 0],
+  [1, ...times(levels, (i) => [2, ...Buffer.from(`e${i}\0`)]), ...Array(levels + 1).fill(0)]);
+
+// a windows program with resource directories inside each other.
+function resources(levels) {
+  const bytes = Buffer.alloc(0x210 + levels * 24);
+  bytes.write('MZ');
+  for (const [at, value] of [[0x3c, 0x40], [0x40, 0x4550], [0x44, 0x18664], [0x54, 0x2200f0], [0x58, 0x20b], [0x68, 0x1000], [0x6c, 0x1000],
+    [0x70, 0x400000], [0x78, 0x1000], [0x7c, 0x200], [0x80, 6], [0x88, 6], [0x90, 0x1000000], [0x94, 0x200], [0x9c, 3], [0xc4, 16],
+    [0xd8, 0x1000], [0xdc, bytes.length - 0x200], [0x150, bytes.length - 0x200], [0x154, 0x1000], [0x158, bytes.length - 0x200],
+    [0x15c, 0x200], [0x16c, 0x40000040], [bytes.length - 16, 0x1000], [bytes.length - 12, 4]]) bytes.writeUInt32LE(value, at);
+  bytes.write('.rsrc', 0x148);
+  for (let i = 0; i < levels; i += 1) {
+    bytes.set([...word(0x10000), ...word(1), ...word((i + 1 < levels ? 0x80000000 : 0) + (i + 1) * 24)], 0x20c + i * 24);
+  }
+  return bytes;
+}
+
+// a java class whose only method has code inside its code, and a constant that names itself.
+function java(levels) {
+  const half = (value) => [(value >>> 8) & 255, value & 255];
+  const code = (size, attributes) => [0, 1, 0, 1, ...half(0), ...half(size), 0xb2, 0, 8, 0xb1, 0, 0, 0, attributes];
+  const text = (value) => [1, ...half(value.length), ...Buffer.from(value)];
+  const nested = times(levels, (i) => [...code(4, 1), 0, 2, ...word((levels - i) * 22 - 6).reverse()]);
+  return Uint8Array.from([0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 52, 0, 9, 7, 0, 3, ...text('Code'), ...text('a'), ...text('()V'), 7, 0, 7, 7, 0, 6,
+    ...text('B'), 12, 0, 8, 0, 8, 0, 0x21, 0, 1, 0, 5, 0, 0, 0, 0, 0, 1, 0, 9, 0, 3, 0, 4, 0, 1, 0, 2,
+    ...word(nested.length + 16).reverse(), ...nested, ...code(4, 0), 0, 0]);
+}
+
+// compiled lua 5.3 with functions inside each other.
+function lua(levels) {
+  const start = [...Array(9).fill(0), 0, 2, 2, ...word(1), ...word(0x800026), ...word(0), ...word(0)];
+  return Uint8Array.from([0x1b, 0x4c, 0x75, 0x61, 0x53, 0, 0x19, 0x93, 13, 10, 0x1a, 10, 4, 8, 4, 8, 8, 0x78, 0x56, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0x28, 0x77, 0x40, 1, ...times(levels, () => [...start, ...word(1)]), ...start, ...word(0), ...Array((levels + 1) * 12).fill(0)]);
+}
+
+// compiled python 3.8 with tuples inside each other as constant.
+const python = (levels) => Uint8Array.from([0x55, 13, 13, 10, ...Array(12).fill(0), 0x63, ...Array(24).fill(0), 0x73, ...word(0),
+  ...times(levels, () => [0x29, 1]), 0x4e, ...times(4, () => [0x29, 0]), 0x7a, 1, 0x61, 0x7a, 1, 0x61, ...word(1), 0x73, ...word(0)]);
+
+// compiled python 3.13 with two local names and one or more constants. its code lies at 42.
+function modern({ names = [0x29, 2, 0x7a, 1, 0x61, 0x7a, 1, 0x62], count = 1, constant = [0x4e], code = [0x95, 0, 0x67, 0] }) {
+  const text = [0x7a, 1, 0x74], string = (bytes) => [0x73, ...word(bytes.length), ...bytes];
+  return Uint8Array.from([0xf3, 13, 13, 10, ...Array(12).fill(0), 0x63, ...word(0), ...word(0), ...word(0), ...word(1), ...word(0), ...string(code),
+    0x29, count, ...constant, 0x29, 0, ...names, ...string([0x20, 0x20]), ...text, ...text, ...text, ...word(1), ...string([]), ...string([])]);
+}
+
+// compiled luajit code. each function is a constant of the next one, or all lie side by side.
+const luajit = (count, nested) => Uint8Array.from([0x1b, 0x4c, 0x4a, 2, 2, ...times(count, (i) => {
+  const child = nested && i > 0 ? 1 : 0;
+  return [11 + child, 0, 0, 2, 0, child, 0, 1, ...word(0x1004b), ...Array(child).fill(0)];
+}), 0]);
+
+// two type names that stand for a pointer to each other, or for an array of each other, and a variable.
+function ring(array) {
+  const size = array ? 8 : 5, first = 26;
+  const target = (to) => (array ? [5, ...word(to), 6, 1, 0] : [3, ...word(to)]);
+  return debugFile([2, 0x16, 0, 0x03, 0x08, 0x49, 0x13, 0, 0, 3, 0x0f, 0, 0x49, 0x13, 0, 0, 4, 0x34, 0, 0x03, 0x08, 0x49, 0x13, 0x02, 0x18, 0, 0,
+    5, 0x01, 1, 0x49, 0x13, 0, 0, 6, 0x21, 0, 0x2f, 0x0b, 0, 0],
+  [1, 2, ...Buffer.from('a\0'), ...word(first), 2, ...Buffer.from('b\0'), ...word(first + size), ...target(19), ...target(12),
+    4, ...Buffer.from('v\0'), ...word(12), 9, 3, 0, 0x10, 0, 0, 0, 0, 0, 0, 0]);
+}
+
+// a function that takes and returns pointers to itself, and a variable that holds one.
+const selfish = () => debugFile([2, 0x15, 1, 0x49, 0x13, 0, 0, 3, 0x05, 0, 0x49, 0x13, 0, 0, 4, 0x0f, 0, 0x49, 0x13, 0, 0,
+  5, 0x34, 0, 0x03, 0x08, 0x49, 0x13, 0x02, 0x18, 0, 0],
+[1, 2, ...word(28), 3, ...word(28), 3, ...word(28), 0, 4, ...word(12), 5, ...Buffer.from('call\0'), ...word(28), 9, 3, 0, 0x10, 0, 0, 0, 0, 0, 0, 0]);
+
+// a 32-bit windows program with a chain of classes, the last one first.
+function classes(count) {
+  const image = 0x400000, size = 112, code = [0xc3, ...Array(15).fill(0xcc)], tables = [];
+  const text = 0x200 * Math.ceil((17 + count * 6) / 0x200), rdata = 0x1000 * Math.ceil(text / 0x1000) + 0x1000;
+  const at = (i, part) => image + rdata + (count - 1 - i) * size + part;
+  for (let i = count - 1; i >= 0; i -= 1) {
+    code.push(0xc7, 1, ...word(at(i, 4)));
+    tables.push(...[at(i, 60), image + 0x1000, 0, 0, i ? 2 : 1, at(i, 24), at(i, 32), i ? at(i - 1, 32) : 0,
+      at(i, 80), 0, 0, -1, 0, 0, at(i, 8), 0, 0, 0, at(i, 80), at(i, 8), image + 0x1000, 0].flatMap(word), ...Buffer.from(`.?AVc${i}@@`.padEnd(24, '\0')));
+  }
+  const bytes = Buffer.alloc(0x400 + text + 0x200 * Math.ceil(tables.length / 0x200));
+  const data = bytes.length - 0x400 - text;
+  bytes.write('MZ');
+  for (const [to, value] of [[0x3c, 0x40], [0x40, 0x4550], [0x44, 0x2014c], [0x54, 0x10200e0], [0x58, 0x10b], [0x68, 0x1010], [0x6c, 0x1000], [0x70, rdata],
+    [0x74, image], [0x78, 0x1000], [0x7c, 0x200], [0x80, 6], [0x88, 6], [0x90, rdata + 0x1000 * Math.ceil(data / 0x1000)], [0x94, 0x400], [0x9c, 3], [0xb4, 16],
+    [0x140, text], [0x144, 0x1000], [0x148, text], [0x14c, 0x400], [0x15c, 0x60000020],
+    [0x168, data], [0x16c, rdata], [0x170, data], [0x174, 0x400 + text], [0x184, 0x40000040]]) bytes.writeUInt32LE(value, to);
+  bytes.write('.text', 0x138);
+  bytes.write('.rdata', 0x160);
+  bytes.set([...code, 0xc3], 0x400);
+  bytes.set(tables, 0x400 + text);
+  return bytes;
+}
+
+// a program database from before 2005: names start with their length instead of ending with a zero.
+// its first list of members ends with more lists inside each other, and then a function takes and returns itself.
+// without them it also has struct Shape { int marks[2][3]; struct Point corners[4]; struct Shape *next; };
+function database(lists = 0, more = []) {
+  const page = lists || more.length ? 0x8000 : 512;
+  const number = (size) => (...values) => values.flatMap((value) => Array.from({ length: size }, (_, i) => (value >>> (i * 8)) & 255));
+  const half = number(2), word = number(4);
+  const name = (text) => [text.length, ...Buffer.from(text)];
+  const even = (bytes) => [...bytes, ...[0xf3, 0xf2, 0xf1].slice(3 - (-bytes.length & 3))];
+  const record = (bytes) => [...half(even([0, 0, ...bytes]).length - 2), ...even([0, 0, ...bytes]).slice(2)];
+  const member = (type, at, text) => even([...half(0x1405, 3), ...word(type), ...half(at), ...name(text)]);
+  const struct = (list, size, text) => record([...half(0x1005, 2, list ? 0 : 0x80), ...word(list, 0, 0), ...half(size), ...name(text)]);
+  const array = (type, size) => record([...half(0x1003), ...word(type, 0x75), ...half(size), 0]);
+  const members = [...member(0x74, 0, 'first'), ...member(0x74, 4, 'second')];
+  const types = [...record([...half(0x1203), ...members, ...times(lists, () => half(0x1203))]),
+    ...struct(0x1000, 8, 'Point'),
+    ...(lists ? [...record([...half(0x1201), ...word(2, 0x1003, 0x1003)]), ...record([...half(0x1008), ...word(0x1003, 0x20000, 0x1002)])] : [
+      ...array(0x74, 12), ...array(0x1002, 24), ...struct(0, 0, 'Point'), ...array(0x1004, 32),
+      ...record([...half(0x1203), ...member(0x1003, 0, 'marks'), ...member(0x1005, 24, 'corners'), ...member(0x1008, 56, 'next')]),
+      ...struct(0x1006, 64, 'Shape'), ...record([...half(0x1002), ...word(0x1007, 0x1000c)])]), ...more.flatMap(record)];
+  const streams = [[], [...word(20000404, 1, 1), ...Array(16).fill(1)],
+    [...word(20040203, 56, 0x1000, (lists ? 0x1004 : 0x1009) + more.length, types.length, -1, 4, 0x3ffff, 0, 0, 0, 0, 0, 0), ...types],
+    [...word(-1, 19990903, 1), ...half(-1, 0, -1, 0, -1, 0), ...word(0, 0, 0, 0, 0, 0, 22, 0), ...half(0, 0x14c), ...word(0), ...Array(22).fill(255)]];
+  const directory = word(4, ...streams.map((bytes) => bytes.length), 3, 4, 5);
+  const head = [...Buffer.from('Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0'), ...word(page, 1, 8, directory.length, 0, 7)];
+  return Uint8Array.from([head, [], [], ...streams.slice(1), directory, word(6)]
+    .flatMap((bytes) => [...bytes, ...Array(page - bytes.length).fill(0)]));
+}
+
+// a program database with a directory of the given size, the numbers fill its pages.
+const container = (size, ...pages) => Uint8Array.from([
+  [...Buffer.from('Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0'), ...[4096, 1, pages.length + 2, size, 0, 2].flatMap(word)], [],
+  ...pages.map((numbers) => numbers.flatMap(word))].flatMap((bytes) => [...bytes, ...Array(4096 - bytes.length).fill(0)]));
+
+// the sample with one section turned into a compressed .debug_str that claims the given size.
+function packed(type, size, payload) {
+  const file = readFileSync(sample);
+  const headers = Number(file.readBigUInt64LE(0x28));
+  const strings = Number(file.readBigUInt64LE(headers + file.readUInt16LE(0x3e) * 64 + 24));
+  const name = file.indexOf('\0.fini_array\0', strings) + 1;
+  file.write('.debug_str\0', name);
+  let header = headers;
+  while (file.readUInt32LE(header) !== name - strings) header += 64;
+  file.writeUInt32LE(1, header + 4);
+  file.writeBigUInt64LE(0x800n, header + 8);
+  file.writeBigUInt64LE(BigInt(file.length), header + 24);
+  file.writeBigUInt64LE(BigInt(24 + payload.length), header + 32);
+  const compression = Buffer.alloc(24);
+  compression.writeUInt32LE(type);
+  compression.writeBigUInt64LE(BigInt(size), 8);
+  return Buffer.concat([file, compression, payload]);
+}
+
+// the standard output of a helper program from the package.
+const tool = (name, ...args) => execFileSync(process.execPath, [join(__dirname, 'run-tool.cjs'), directory, name, '--', ...args]);
+
+const leb = (value) => (value > 127 ? [(value & 127) | 128, ...leb(value >>> 7)] : [value]);
+const section = (id, body) => [id, ...leb(body.length), ...body];
+
+// a module with one function per body, and the file offset of each body's first instruction.
+function wasm(...bodies) {
+  const code = [...leb(bodies.length)];
+  const starts = bodies.map((body) => {
+    code.push(...leb(body.length + 2), 0);
+    code.push(...body, 0x0b);
+    return code.length - body.length - 1;
+  });
+  const head = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...section(1, [1, 0x60, 0, 0]),
+    ...section(3, [...leb(bodies.length), ...bodies.map(() => 0)]), ...section(5, [1, 0, 1])];
+  const bytes = [...head, ...section(10, code)];
+  return { bytes: Uint8Array.from(bytes), starts: starts.map((start) => bytes.length - code.length + start), code: head.length };
+}
+
+// for 32 bits: struct rec { char name[16]; int x, y; long id; };
+// struct rec *find(struct rec *list, int count, long id) { for (int i = 0; i < count; i++) if (list[i].id == id) return &list[i]; return 0; }
+const find = inflateRawSync(Buffer.from('jVXNb9xUEJ+x327cOLv5MFETJVCvtIWqrbe7bShNN+FDgbYrVaASVUJqq63X691YJHZke9MGEFRESKBQidyROHPhxLGHqDlxLH8Ah1ZFqhCg3pHKjD/AtfbQp33vzW/m92bmzXvP+8V7ly8gIqRNAhlStED9H5HKOtmOgQqj/9nhjlC43yORe4F1EwBXHoddGNKKsfm5trp7uTq2e7068dUvn5/YfbeqNH79Y7p29+dX2Xh3C3bu487+/OKDsLz40czg6bWDxNTYv3bwJIqJUYayTsPLLI1wYpTVUhJB+LYF84jKDaaXaEDUWAa8DZVPOSfchioLL6HThZNfkjQDxZCmDfbHwzhIYiSqDxZ/o0kRBccNSVmYInRojr1Jpd8zofF7RqNPIssrLEt7oD6K4DEONsad4qG0EEcEKLGu7JBqhRmvR/mPi2jDWAJZOV/BZgUX1ZZ2TiWHVVDVN1W5TNufxKNlTZWPzB2ZxKnixGHat4ayoqrn1aa6qKIW7V0uxzBeX0RsaWwZqUBLO0UaJfGo0J5q+NZsyn9ttqWx37dnPpnlBaOFjCuJUlefU1D0sQKnm1GUVLxKU3khpx8fp5AtLbk68IwaAn6mjAnxNV20+fSqJWV9p6zsSN7oQVlcUldoHLiB03ftrs7H4ZobNqx7bj9CPcftwsX3r+orjTf0xkLtdK2uGxtnTtMQDlx7uW+7tu9YBE3fWlt2zp47qxt9+rmeYQbGumdtOfYtIxhsbnp+GOu3TN8xO+s2W83Q8VyDOYFufEBue9HCbdda8z3XGwTGwL1FORghryBOz+oZm74X2havXHY9144XBaFpfZyaPD9Wbjo2WGumD5Y3oN2sO0EIy9GNj5+kgOPSnhDHl/AKydPSniKm67gq6g0WG00Sm0skRsb6D2K6gR/SPc46AHHo1JB3ihlZwNNnSqb+U2TlN3TvO6HEZ4Ywm8N6DkcnUbPiA2m3O0HQph37IbTtrhmaNJEeasH2BlWK5tCP57VUCu3bIdS6dmfQbztuz0tls9Px7a0U9Xw+/gTQ0lSko+LiBSn23X6MX7TNJTUpJnW4Q/NSxp5+0yq52vE38c8hdTVyvB8JPBzCa+Z430rxN/n/s4nbpYRXT/A+8f7K+eO+mvP3k0zvaUhcK8f7m3jaEB5G/xeZfCihm/w5TPQiqQ1jOcPrkuHoEH+TOd43xAuG8P4F', 'base64'));
+
+const checks = {
+  'callable-index'(rz) {
+    rz.open('/tiny', readFileSync(sample));
+    rz.text('aa');
+    const signature = rz.text('afs @ main');
+    assert.match(signature, /argc.*argv.*envp/);
+    rz.restore('/tiny');
+    assert.equal(rz.text('afs @ main'), signature);
+  },
+  'flag-size'(rz) {
+    rz.open('/tiny', readFileSync(sample));
+    assert.match(rz.text('f wide 0x1234 @ 0x10; flt~wide'), /^0x0*10 +4660 .*\bwide +wide\s*$/);
+  },
+  'report-text'(rz) {
+    rz.open('/tiny', readFileSync(sample));
+    rz.text('aa');
+    const [block] = JSON.parse(rz.text('afbj @ main'));
+    const row = rz.text('afbt @ main').trim().split('\n').pop().trim().split(/\s+/);
+    assert.deepEqual([Number(row[0]), Number(row[1])], [block.addr, block.size]);
+    assert.match(rz.text('it'), /^block +0x100$/m);
+    // a text of about thirty letters lost its middle.
+    for (let size = 1; size < 20; size++) {
+      const name = 'e'.repeat(size);
+      rz.text(`td "enum ${name} {A = 1};"`);
+      assert.equal(rz.text('tec ' + name), `enum ${name} {\n\tA = 0x1\n};\n`);
+    }
+  },
+  'purity-depth'(rz) {
+    // every function calls the next one.
+    const depth = 15000;
+    rz.raw('/chain', Uint8Array.from({ length: depth * 6 }, (_, i) => [0xe8, 1, 0, 0, 0, 0xc3][i % 6]), 'x86', 64, '0x1000');
+    rz.text('af @ 0x1000; aac');
+    assert.equal(+rz.text('aflc'), depth);
+    assert.equal(JSON.parse(rz.text('afij @ 0x1000'))[0]['is-pure'], true);
+  },
+  security(rz) {
+    rz.fs.writeFile('/kept', 'kept');
+    rz.open('/tiny', readFileSync(sample));
+    rz.text('cp /kept /copy');
+    rz.text('mv /copy /moved');
+    assert.equal(rz.fs.readFile('/moved', { encoding: 'utf8' }), 'kept');
+    rz.run('cp /missing /kept');
+    assert.equal(rz.fs.readFile('/kept', { encoding: 'utf8' }), 'kept');
+    rz.fs.mkdir('/folder');
+    assert.notEqual(rz.run('cp /folder /kept').status, 0);
+    assert.equal(rz.fs.readFile('/kept', { encoding: 'utf8' }), 'kept');
+    rz.fs.writeFile('/old.pdb', database());
+    assert.match(rz.text('idpi /old.pdb'), /struct Point {\n\tint32_t first;\n\tint32_t second;\n};/);
+    rz.open('/core', core());
+  },
+  'trace-state'(rz) {
+    // type analysis steps the first of these two. an earlier session that did so marked it here as well.
+    const report = (session) => {
+      session.raw('/zero', Uint8Array.of(0x31, 0xc0, 0xc3), 'x86', 64, '0x1000');
+      session.text('af; aaft');
+      return JSON.parse(session.text('afbj'));
+    };
+    const first = report(rz);
+    assert.equal(first[0].traced, false);
+    assert.deepEqual(report(rz.next()), first);
+  },
+  'header-status'(rz) {
+    rz.open('/tiny', readFileSync(sample));
+    rz.fs.writeFile('/mixed.h', 'struct first { int a; };\n/* note */\nAPI int broken(int a);\nstruct second { int b; };\n');
+    const { status, error } = rz.run('to /mixed.h');
+    assert.notEqual(status, 0);
+    assert.match(error, /line 3/);
+    assert.match(rz.text('ts'), /first[^]*second/);
+    // the failures of an unfinished declaration once added up to zero.
+    rz.fs.writeFile('/cut.h', 'struct whole { int a; };\nstruct { int ');
+    assert.notEqual(rz.run('to /cut.h').status, 0);
+  },
+  'type-constants'(rz) {
+    rz.open('/tiny', readFileSync(sample));
+    rz.fs.writeFile('/values.h', "enum level { LOW = 1 << 4, NEXT, BOTH = LOW | 1, LETTER = 'a', NEGATIVE = -(1 << 1) - 1 };\n");
+    rz.text('to /values.h');
+    assert.equal(rz.text('te level'), 'LOW = 0x10\nNEXT = 0x11\nBOTH = 0x11\nLETTER = 0x61\nNEGATIVE = 0xfffffffffffffffd\n');
+    // a backslash at the end of a line comment continues it.
+    rz.fs.writeFile('/note.h', 'struct shown { int a; // old \\\n int hidden;\n int b; };\n');
+    rz.text('to /note.h');
+    assert.equal(rz.text('tsc shown'), 'struct shown {\n\tint a;\n\tint b;\n};\n');
+    // sizes of types and casts, as the system headers use them.
+    rz.fs.writeFile('/sizes.h', `
+      typedef unsigned short port;
+      struct even { port a; char b[2]; int c; };
+      struct holes { char a; int b; };
+      struct sizes {
+        char pointers[sizeof(void *) * 2 - sizeof (port)];
+        char records[sizeof(struct even) + sizeof(even_t)];
+        long set[(1024 / (8 * sizeof (unsigned long int)))];
+        char casts[(unsigned char) -1 - (int) 200];
+        char unknown[sizeof(struct holes)];
+        char negative[sizeof(int) - 5];
+        int last;
+      };
+      enum casts { ALL = (unsigned int) -1, LOW_BYTE = (signed char) 0x1ff };
+    `.replace('struct holes {', 'typedef struct even even_t; struct holes {'));
+    rz.text('to /sizes.h');
+    assert.equal(rz.text('tsc sizes').replace(/\s+/g, ' '), 'struct sizes { char pointers[14]; char records[16]; long set[16]; '
+      + 'char casts[55]; char unknown[]; char negative[]; int last; }; ');
+    assert.equal(rz.text('te casts'), 'ALL = 0xffffffff\nLOW_BYTE = 0xffffffffffffffff\n');
+    // a print format has one length for each field, whatever the number of dimensions.
+    rz.text('td "struct board { int marks[2][3]; char rest; };"');
+    assert.equal(rz.text('ts board'), 'pf "[6]d4c marks rest"\n');
+    assert.match(rz.text('tp board @ 0x401000'), /^0x00401000 : marks = \[( -?\d+,?){6} \].*\n0x00401018 : +rest = /);
+    // an enumerator keeps the type of its value, and a finished enum gives its own type to all of them.
+    let asked = 0;
+    const length = (expression) => {
+      const name = 'length' + ++asked;
+      rz.fs.writeFile('/length.h', `struct ${name} { char x[${expression}]; };`);
+      rz.text('to /length.h');
+      return Number(rz.text('tsc ' + name).match(/x\[(\d*)]/)[1]);
+    };
+    rz.fs.writeFile('/unsigned.h', 'enum high { TOP = 1u << 31, REST = ~TOP, ALL_ONES = 0xffffffff, NONE = ALL_ONES + 1, SMALL = 1 };'
+      + 'enum wide { FAR = 1LL << 40 }; struct loop { struct loop inner; int value; };');
+    rz.text('to /unsigned.h');
+    assert.equal(rz.text('te high'), 'TOP = 0x80000000\nREST = 0x7fffffff\nALL_ONES = 0xffffffff\nNONE = 0x0\nSMALL = 0x1\n');
+    assert.equal(length('(-1 < SMALL) + 5'), 5);
+    assert.equal(length('(-1 < (1 ? 0 : 0u)) + 5'), 5);
+    assert.equal(length('(port) -65530 + (unsigned) 2 + sizeof(unsigned) + ((signed) -1 < 0)'), 13);
+    assert.equal(length('((port) -1 >> 12) + (port) (1 + 1)'), 17);
+    assert.deepEqual(['sizeof(enum high)', 'sizeof(enum wide)', 'sizeof(signed long)', 'sizeof(pid_t)', 'sizeof(struct loop)'].map(length), [4, 8, 8, 0, 0]);
+    // a field cannot be wider than its type.
+    for (const kind of ['struct', 'union']) {
+      assert.match(rz.log(`td "${kind} wide_${kind} { int a : 3; unsigned int b : 40; };"`), /bit-field width: 40/);
+      rz.text(`td "${kind} full_${kind} { unsigned a : 32; long long b : 40; char c : 8; };"`);
+      assert.match(rz.text(`${kind === 'struct' ? 'tsc' : 'tuc'} full_${kind}`), /b : 40;/);
+    }
+    // records inside of records, deeper than the stack.
+    rz.fs.writeFile('/chain.h', 'struct n0 { char c; };' + Array.from({ length: 9000 }, (_, i) => `struct n${i + 1} { struct n${i} m; };`).join('\n'));
+    rz.text('to /chain.h');
+    assert.equal(length('sizeof(struct n9000)'), 0);
+    // long and wchar_t of windows, and a processor whose int has 16 bits.
+    const model = () => ['sizeof(long)', 'sizeof(int)', 'sizeof(wchar_t)', 'sizeof(void *)', '~0UL >> 28'].map(length);
+    assert.deepEqual(model(), [8, 4, 4, 8, 2 ** 36 - 1]);
+    rz.text('e asm.os=windows');
+    assert.deepEqual([...model(), length('sizeof(ULONG_PTR)')], [4, 4, 2, 8, 15, 8]);
+    rz.raw('/avr', new Uint8Array(4), 'avr', 8, '0');
+    assert.deepEqual(model().slice(0, 4), [4, 0, 0, 2]);
+    // arrays and members from debug information, dwarf 2 and 5.
+    // struct board { char cells[8][5]; int marks[2][3][4]; long last; };
+    // int sum(struct board *p, int (*rows)[6], int n) { int row[n]; row[0] = n; return p->cells[1][2] + rows[1][2] + row[0]; }
+    // struct list { int used; char rest[0]; }; int used(struct list *a) { return a->used; }
+    rz.open('/layouts', inflateRawSync(Buffer.from('xVZLbxNXFP7OTDweexzHiWkJQpRJoaUsxg6PEmgEuEVpJyrqI1UkKrWE8Xhsj2LPWDNjEpAQlaKiWhYSYdVFF1U3iK5YoaoLGkq7qNRFfgALFkVKHwtYtEXdpNx5EGPipkiVehb3nvPd893zuHce5yeOv84RIRIOR7BmAYVwXhI7sYPgUEASCd83BqzDCOapcLNoRiaY3r3rlQT8ewlpmFZbd9WF30bV1rkVtdW805q+rbbuqK2b7Ynbqr6sLvxCamv6gfqpenHTx4zwFWOqCyuk0vINpn/NUPXPP9TZpYy6+zvGXlji1ZsrnHrzDqe2Ju6p7Yl77enbrYzanlgZuF6ID9xYVtsTzG+4XRDpW98BtKy2fvzhlp9R69wDtT3xoI0Pbx0l1kUmol8z7SLgGwDXwpa8RoW1dv/1sLZLRKIJgE8QQPQM07kd4Ed888WLvvkS/yvbjMavMc8dnxD6LgA4z/rPhrg/9kEQ4wMECCTcY/ZVAFcjH/JHzh95xPtipuVBEGPsFEVym3UQF6OrPXLdTECiAeI2M41bPJH8ne3JyYpvvpOwQFyOsbnF45Jjz4G4sX0E8IunBKREJcqH+fs5xJAStxHQz9C0n9ViVQC+9NdI/J4hYwRsY/GFjnyi63CC7fkTAX1E4hRLh22enfIbv5eA5973uxILa20AYO2Nm0H7g2ZxQbNExiUuNrVOIPrsCoCExsq/4pdYRVLM+UuD9EI6K/HprelBGqKMAHBZ4tOS9Io0Lh2SKAvw/eDTgTmZPZj0853MspXYCCazeQkQdkKSjkh8GoiHqgiIOTqa4sWAuis1mWUhCgJjJmKIFiazXBJIxjqCMEDa3+WRGoAkTWaBfhYeSPvBk6wIP8ERGh8hP0UJ4NYS4sMSt2/dPkhD8cxmoK+7xNha0kJUXJztPyYFZWyJktu1xS8jXhg+u+XJQoaBZJQmsOnhHV9dXV0l0HwmFRcvhe+RneG5RBf1cmi/ms5c4I71C9zFVFzcgF9Y55wj/psBHW+8NS0f2zMm79mf25sblZW617SMwxXDMhxTl5W65ujVw/MHDygH9stKRVYqpTnNKSt7ZaXieo6pe4oPyMrbo7JStmzFmNeNhmfalhvYjueZgaa5Zyy96tiW3XSVpjVnWiXF04o1I/R0PU2fVRqO7Rm6ZzuyUtbLkWna1mHLtgxZKZcdw3A9zSqZVgX5ql038qZV0mr2bD6na3rVyDtnFb1q6LN5r97Iu1q9UTPcfYdQ01wPelVz4NhzLoq25pRQs62KzB4d3ajV3MBsWq5ZsYySj9c1Z9aFXSvldDRdowTHcL2nbFvQs5f/rybVTNd79JajRx/COTHS+9awTKQvPsJOZyL9cgcXTyfkh7m/2o3He+D9D8MNgZ64v0Mh3v1cPOv7EKYGC4/t83wPfHeIn+jCw5O2jLnovNlnY2am6Lozrqc5HmaMkuZpmDGsEpBzz9Q9rYic6znBXI00z5j3kCsZxWZlxrTKdqRrxaJjnI6ssqPVjchwPSdSa7aO/0K2hr0Xut4n10L7i3XOqVNG1sE6/3fu0z/zlR78Y3wwf7ABf7wH//Pwnn7UhXffSzXkj3bhcvhT93OP+NH8Xo/4iXgwn9qgf4Tob+lxaYT8pY68+Y78h6M4Id4to6FjboP4gz34J0P+yQ34fwM=', 'base64')));
+    rz.text('aaa');
+    const layouts = () => rz.text('tsc board; tsc list; tsl board~marks,last; afvl @ dbg.sum~row').replace(/\s+/g, ' ');
+    const shown = 'struct board { char cells[8][5]; int marks[2][3][4]; long int last; }; struct list { int used; char rest[]; }; '
+      + 'marks: int [2][3][4] (size = 96, offset = 40) last: long int (size = 8, offset = 136) '
+      + 'arg int (*)[6] rows @ stack + 0x0 var int [0] row @ ... ';
+    assert.equal(layouts(), shown);
+    rz.restore('/layouts');
+    assert.equal(layouts(), shown);
+    // a program database has the size of an array in bytes, and each struct once.
+    rz.fs.writeFile('/old.pdb', database());
+    assert.match(rz.text('idpi /old.pdb'), /struct Shape {\n\tint32_t marks\[2]\[3];\n\tstruct Point corners\[4];\n\tstruct Shape \*next;\n};/);
+    // an enumeration with a large value has 64 bits.
+    assert.equal(rz.text('td "typedef enum far { FAR = 0x10000000000 } far_t;"; td "struct wide { far_t x : 41; int y; };"; tsc wide'),
+      'struct wide {\n\tfar_t x : 41;\n\tint y;\n};\n');
+  },
+  wasm32(rz) {
+    const bytes = new Uint8Array(4096);
+    bytes[4000] = 0x48;
+    rz.raw('/high', bytes, 'x86', 64, '0xffff800000001000');
+    assert.match(rz.text('/x 48'), /^0xffff800000001fa0 /);
+    rz.raw('/ebc', Uint8Array.from([0xf7, 0x31, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11]), 'ebc', 64, '0');
+    assert.match(rz.text('pi 1'), / 1234605616436508552$/m);
+    // the constant of a natural index, and a target that is computed in 64 bits.
+    assert.equal(rz.text('pad a805860000000000008086000000000000801122 @ 0').split('\n')[0], 'movqq r5(-0, -134), r0');
+    rz.raw('/or1k', Uint8Array.from([0, 0, 0, 4]), 'or1k', 32, '0x1000', 1);
+    assert.equal(rz.text('pi 1').trim(), 'l.j 0x1010');
+    // a count in a project that wraps when it is multiplied by the size of an entry.
+    rz.open('/tiny', readFileSync(sample));
+    rz.text(`td "int many(${Array.from({ length: 60 }, (_, i) => 'int a' + i).join(', ')});"`);
+    rz.restore('/tiny', (text) => text.replace('func.many.args=0x3c', 'func.many.args=0x40000001'));
+    assert.equal(rz.text('tf many'), '');
+    // the same with the counts of a program database and of a library.
+    const filler = Array(1024).fill(0x41414141);
+    for (const bytes of [container(0x100000, [3, ...Array(255).fill(4)], [0x40000001, ...filler.slice(1)], filler),
+      container(0x400008, [4, ...filler.fill(5).slice(1)], [5], [1, 0xfffffffe, ...filler.fill(6).slice(2)], filler, filler),
+      database(0, [[1, 0x12, ...word(0x40000001), ...Array(28000).fill(0x41)]])]) {
+      rz.open('/counts.pdb', bytes);
+      rz.run('idpi /counts.pdb');
+      assert.equal(rz.text('echo alive'), 'alive\n');
+    }
+    for (const [names, rows] of [[2, 2], [0x80000001, 0]]) {
+      const library = resources(40);
+      const table = [0, 0, 0, 0, 1, 2, names, 0x1160, 0x1180, 0x1190];
+      for (const [to, value] of [[0xc8, 0x1100], [0xcc, 0x100], ...table.map((value, i) => [0x300 + i * 4, value]),
+        [0x360, 0x1000], [0x364, 0x1010], [0x380, 0x11a0], [0x384, 0x11a8], [0x390, 0x10000]]) library.writeUInt32LE(value, to);
+      library.write('one\0    two\0', 0x3a0);
+      rz.open('/library.dll', library);
+      assert.equal(JSON.parse(rz.text('iEj')).length, rows);
+    }
+  },
+  'pipe-status'(rz) {
+    rz.open('/tiny', readFileSync(sample));
+    for (const command of ['s | cat', '!ls']) {
+      const { status, error } = rz.run(command);
+      assert.notEqual(status, 0, command);
+      assert.match(error, /Cannot start/);
+    }
+    rz.text('s > /seek');
+    assert.equal(rz.fs.readFile('/seek', { encoding: 'utf8' }), rz.text('s'));
+  },
+  tasks(rz) {
+    rz.open('/tiny', readFileSync(sample));
+    rz.run('& s');
+    rz.run('&&');
+    assert.match(rz.text('&'), /done/);
+    assert.match(rz.text('s'), /^0x/);
+    // closing a session with unfinished tasks once ended the engine.
+    for (let round = 0; round < 6; round++) {
+      for (const command of ['& pd 5', '& aaa', '&t pd 5']) rz.run(command);
+      rz = rz.next();
+      rz.open('/tiny', readFileSync(sample));
+      assert.match(rz.text('pi 1 @ main'), /^push rbp$/m);
+    }
+  },
+  'grep-scope'(rz) {
+    rz.open('/tiny', readFileSync(sample));
+    rz.text('aa');
+    const row = rz.text('afl~main');
+    assert.match(row, /^0x\S+ .* main\n$/);
+    assert.equal(rz.text('p8 1 @ main; afl~main; p8 1 @ main'), `55\n${row}55\n`);
+    // a loop that prints only when it ends is filtered as a whole.
+    for (const [command, counts] of [['b~? @@F', '10'], ['3b~?', '3'], ['b~?@@s:0 4 1', '4'], ['b~? @@= 0 1 2', '1 1 1'],
+      ['b~? @@F @@= 0 1', '10 10'], ['b~?; b~? @@F; b~?', '1 10 1']]) {
+      assert.equal(rz.text(command).trim().replace(/\n/g, ' '), counts, command);
+    }
+  },
+  'command-crashes'(rz) {
+    rz.open('/tiny', readFileSync(sample));
+    rz.text('aaa');
+    rz.text('fl=');
+    assert.equal(rz.text('pb 8 65536 @ main - 8192').trim(), '01010101');
+    for (const command of ['cu 0x10', 'abll', '?**', 'aaS', 'aaS', 'afb- @ 0']) rz.run(command);
+    // more bars than bytes.
+    rz.raw('/two', Uint8Array.from([0, 255]), 'x86', 64, '0');
+    for (const kind of '0Fpz') {
+      for (const command of [`p=${kind} 3`, `p==${kind} 3`]) assert.ok(rz.text(command), command);
+    }
+    rz.open('/tiny', readFileSync(sample));
+    rz.text('aaa');
+    // a removed flag must not leave its old name in the table.
+    rz.text('fa entry0 other; f- @ entry0');
+    rz.text('f two 1 @ 0x100');
+    // listing a block's types once kept that block alive.
+    rz.run('afbet main none');
+    rz.text('af-*; af @ main');
+    assert.match(rz.text('afb @ main'), /^0x/);
+    // the last instruction of a block ends in the next one.
+    const code = new Uint8Array(512).fill(0x90);
+    code.set([0x48, 0x89, 0xd8], 255);
+    rz.raw('/code', code, 'x86', 64, '0x1000');
+    assert.match(rz.text('e search.in=range; e search.from=0x1000; e search.to=0x1200; /ae rbx,rax'), /^0x000010ff .* rbx,rax,=\n$/);
+    const small = Uint8Array.from({ length: 16 }, () => 0x90);
+    rz.raw('/small', small, 'x86', 64, '0x1000');
+    assert.equal(JSON.parse(rz.text('pDj 16')).length, 16);
+    // a count that passes the end of the block listed the memory behind it.
+    assert.equal(JSON.parse(rz.text('pdj 40 @! 16')).length, 16);
+    // sixteen bytes make sixteen columns without any 0xff in them.
+    assert.doesNotMatch(rz.text('p==F'), /#/);
+    rz.raw('/power', small, 'ppc', 64, '0x1000');
+    assert.match(rz.text('aoma'), /\w/);
+    rz.open('/object', object());
+    assert.ok(JSON.parse(rz.text('ihj')).length > 0);
+    // a function with a block outside the section that `afM` and `aau` map.
+    rz.open('/tiny', readFileSync(sample));
+    rz.text('aa; s main; afb+ $F $S+0x90000000 16');
+    assert.match(rz.text('afb'), /^0x9/m);
+    assert.match(rz.text('afM'), /F=/);
+    rz.text('aau');
+    // types that name each other in a circle.
+    rz.open('/dwarf4', readFileSync(join(dirname(sample), 'dwarf4')));
+    rz.text('aaa; td "typedef second first;"; td "typedef first second;"; td "enum round { ONE };"; afvt a first @ dbg.area');
+    rz.run('afvd @ dbg.area');
+    rz.restore('/dwarf4', (text) => text.replace(/^round=enum$/m, '$&\nenum.round.@type=enum round'));
+    rz.text('afvt a "enum round" @ dbg.area');
+    rz.run('afvd @ dbg.area');
+    // the debug info a project refers to can be gone when it is opened again.
+    rz.open('/dwarf4', readFileSync(join(dirname(sample), 'dwarf4')));
+    rz.text('aaa');
+    rz.restore('/dwarf4', (text) => text.replace(/"dw_var":\d+/g, '"dw_var":7'));
+    assert.match(rz.text('afvl @ dbg.area'), /Point \*a/);
+    rz.restore('/dwarf4', (text) => {
+      assert.doesNotMatch(text, /dw_var/);
+      return text;
+    });
+    // the name of the file was freed before it was opened again.
+    rz.text('ooc');
+    assert.match(rz.text('ol'), /\/dwarf4/);
+    // the extensions of a kernel cache as other values and as references.
+    const doubled = times(24, (i) => [i ? `<array ID="${i}"><array IDREF="${i - 1}"/><array IDREF="${i - 1}"/></array>` : '<array ID="0"><string>b</string></array>']);
+    for (const list of ['<array></array>', '<string>AAAAAAAAAAAAAAAA</string>', '<integer>1094795585</integer>', '<array><string>AAAAAAAAAAAAAAAA</string></array>',
+      '<array><dict ID="0"><key>a</key><string>b</string></dict><dict IDREF="0"/></array>',
+      '<array><array ID="0"><string>b</string></array><array IDREF="0"/></array>']) {
+      rz.open('/kernel', kernelCache(list));
+      assert.match(rz.text('iS'), /__PRELINK_INFO/, list);
+    }
+    // values without a key and references that double with each line are refused.
+    for (const list of ['<array><dict><string>AAAA</string></dict></array>', `<array>${doubled.join('')}</array>`,
+      '<array><dict><key>k</key><string>A</string><string>B</string></dict></array>']) {
+      rz.open('/kernel', kernelCache(list));
+      assert.equal(rz.run('iS').status, 2, list.slice(0, 60));
+    }
+    // an archive with many empty symbol tables before its only member.
+    const member = (name, body) => `${name.padEnd(16)}${'0'.padEnd(12)}${'0'.padEnd(6)}${'0'.padEnd(6)}${'644'.padEnd(8)}${String(body.length).padEnd(10)}\`\n${body}`;
+    rz.fs.writeFile('/many.a', `!<arch>\n${member('/', '').repeat(20000)}${member('one.o/', 'text')}`);
+    rz.text('o ar:///many.a');
+    assert.match(rz.text('ol'), /0x00000004 ar:\/\/\/many\.a\/\/one\.o/);
+    // a python file whose names are no tuple, and one whose number has more digits than the file.
+    for (const odd of [{ names: [0x7a, 16, ...Buffer.from('abcdefghijklmnop')] }, { names: [0x4e] }, { constant: [0x6c, ...word(0x11111112)] }]) {
+      rz.open('/odd.pyc', modern(odd));
+      rz.text('pi 2 @ 42');
+    }
+    // the operand of a comparison is more than its index, and a constant can hold others.
+    rz.open('/compare.pyc', modern({ code: [0x3a, 0x12, 0x3a, 0x77, 0x3a, 0x84, 0x3a, 0xff, 0x53, 0], constant: [0x29, 2, 0x69, ...word(7), 0x29, 1, 0x4e] }));
+    assert.deepEqual(rz.text('pi 5 @ 42').trim().split('\n').map((line) => line.split(/ +/)[1]), ['bool(<)', 'bool(!=)', '>', 'bool(BAD)', '(7,(None))']);
+    // reopening replaces the debug info that the variables of functions came from.
+    rz.open('/dwarf4', readFileSync(join(dirname(sample), 'dwarf4')));
+    rz.text('aaa');
+    const variables = rz.text('afvll @ dbg.area');
+    rz.text('oob');
+    assert.equal(rz.text('afvll @ dbg.area'), variables);
+  },
+  'table-order'(rz) {
+    // the first two share a group of sixteen slots with the third. groups of eight move the first behind it.
+    rz.open('/tiny', readFileSync(sample));
+    rz.text('e asm.os=windows');
+    assert.deepEqual(rz.text('tt').match(/^(?:PCACTCTXW|ULONG32|ULARGE_INTEGER)\b/gm), ['PCACTCTXW', 'ULONG32', 'ULARGE_INTEGER']);
+  },
+  'wasm-extents'(rz) {
+    // a branch over a nested end, a trap before the last end and bodies that start with a block or a nop.
+    const { bytes, starts } = wasm(
+      [0x02, 0x40, 0x0c, 0, 0x0b, 0x01], [0x41, 1, 0x1a, 0x00], [0x03, 0x40, 0x0b], [0x01]);
+    rz.open('/extents.wasm', bytes);
+    rz.text('aa');
+    const sizes = Object.fromEntries(JSON.parse(rz.text('aflj')).map((row) => [row.offset, row.realsz]));
+    assert.deepEqual(sizes, { [starts[0]]: 7, [starts[1]]: 5, [starts[2]]: 4, [starts[3]]: 2 });
+    // a branch table of 300 entries.
+    const table = wasm([0x02, 0x40, 0x41, 0, 0x0e, ...leb(300), ...Array(301).fill(0), 0x0b, 0x01]);
+    rz.open('/table.wasm', table.bytes);
+    rz.text('aa');
+    assert.equal(JSON.parse(rz.text('aflj'))[0].realsz, 311);
+  },
+  'wasm-opcodes'(rz) {
+    const { bytes, starts } = wasm(
+      [0xc0], [0xfc, 0], [0xfc, 10, 0, 0], [0x11, 0x80, 0x80, 0x80, 0x80, 0, 0x80, 0x80, 0x80, 0x80, 0], [0xd1]);
+    rz.open('/newer.wasm', bytes);
+    const rows = starts.map((start) => JSON.parse(rz.text('aoj 1 @ ' + start))[0]);
+    assert.deepEqual(rows.map((row) => row.size), [1, 2, 4, 11, 1]);
+    const names = starts.map((start) => rz.text('pi 1 @ ' + start).trim().split(' ')[0]);
+    assert.deepEqual(names, ['i32.extend8_s', 'i32.trunc_sat_f32_s', 'memory.copy', 'call_indirect', 'ref.is_null']);
+    // bulk memory needs the number of data segments in front of the code.
+    const blocks = wasm([0x02, 0x7f, 0x41, 1, 0x0b, 0x1a], [0x02, 0x40, 0x0b], [0x02, 0, 0x0b]);
+    rz.open('/count.wasm', Uint8Array.from([...blocks.bytes.slice(0, blocks.code), ...section(12, [0]), ...blocks.bytes.slice(blocks.code)]));
+    assert.deepEqual(JSON.parse(rz.text('iSj')).map((row) => row.name), ['type', 'function', 'memory', 'datacount', 'code']);
+    assert.deepEqual(blocks.starts.map((start) => rz.text('pi 1 @ ' + (start + 3)).trim()), ['block (result i32)', 'block', 'block (type 0)']);
+    // exceptions, tail calls, threads and the select of any type.
+    const bodies = [
+      [0x06, 0x40, 0x10, 0, 0x07, 0, 0x1a, 0x19, 0x09, 0, 0x0b],
+      [0x06, 0x7f, 0x41, 0, 0x18, 0],
+      [0x02, 0x69, 0x1f, 0x40, 2, 1, 0, 0, 2, 1, 0x10, 0, 0x0b, 0x12, 0, 0x0b, 0x0a],
+      [0x08, 0], [0x13, 0, 0], [0x14, 0], [0x15, 0], [0x1c, 1, 0x6f],
+      [0xfe, 0, 2, 0], [0xfe, 1, 2, 8], [0xfe, 2, 3, 8], [0xfe, 3, 0], [0xfe, 0x48, 2, 4], [0xfe, 0x12, 0, 1]];
+    const more = wasm(...bodies);
+    rz.open('/more.wasm', more.bytes);
+    rz.text('e asm.sub.names=false');
+    const text = more.starts.map((start, i) => rz.text(`pI ${bodies[i].length} @ ${start}`).trim().split('\n').map((line) => line.trim()));
+    assert.deepEqual(text, [
+      ['try', 'call 0', 'catch 0', 'drop', 'catch_all', 'rethrow 0', 'end'],
+      ['try (result i32)', 'i32.const 0', 'delegate 0'],
+      ['block (result exnref)', 'try_table (catch_ref 0 0) (catch_all 1)', 'call 0', 'end', 'return_call 0', 'end', 'throw_ref'],
+      ['throw 0'], ['return_call_indirect 0 0'], ['call_ref 0'], ['return_call_ref 0'], ['select (result externref)'],
+      ['atomic.notify 2 0'], ['i32.atomic.wait 2 8'], ['i64.atomic.wait 3 8'], ['atomic.fence'], ['i32.atomic.rmw.cmpxchg 2 4'], ['i32.atomic.load8_u 0 1']]);
+    rz.text('aa');
+    const sizes = new Map(JSON.parse(rz.text('aflj')).map((fn) => [fn.offset, fn.realsz]));
+    assert.deepEqual(more.starts.map((start) => sizes.get(start)), bodies.map((body) => body.length + 1));
+    const jump = (at) => JSON.parse(rz.text('aoj @ ' + at))[0];
+    const [caught, delegated, table] = more.starts;
+    // the first handler, the next one, the end of the block, and the label of the first clause.
+    assert.deepEqual([[caught, 0], [caught, 4], [caught, 7], [delegated, 0], [table, 2]].map(([start, at]) => jump(start + at).jump - start), [4, 7, 10, 4, 15]);
+    assert.equal(jump(table + 13).jump, caught);
+    // a table that starts a body, and a second handler that only the first one leads to.
+    const handlers = wasm([0x1f, 0x40, 1, 2, 0, 0x10, 0, 0x0b], [0x02, 0x40, 0x06, 0x40, 0x10, 0, 0x07, 0, 0x0c, 1, 0x19, 0x0c, 1, 0x0b, 0x0b]);
+    const [first, second] = handlers.starts;
+    rz.open('/handlers.wasm', handlers.bytes);
+    assert.equal(jump(first).jump, first + 8);
+    assert.equal(jump(second + 6).jump, second + 10);
+    rz.text('aa');
+    assert.ok(JSON.parse(rz.text(`afbj @ ${second}`)).some((block) => block.addr === second + 11), 'the second handler is no block');
+  },
+  'string-limit'(rz) {
+    // this encoding takes another path through the scan, which a session widens to the whole file.
+    rz.open('/tiny', readFileSync(sample));
+    const count = JSON.parse(rz.text('izj')).length;
+    assert.ok(count > 0);
+    rz.text('e str.encoding=utf8; oo');
+    assert.equal(JSON.parse(rz.text('izj')).length, count);
+  },
+  'string-scan'(rz) {
+    // eight seconds without the patch.
+    const blank = Buffer.alloc(16 * 1024 * 1024);
+    blank.write('middle of nowhere', 8 * 1024 * 1024);
+    rz.raw('/blank', blank, 'x86', 64, '0');
+    const started = performance.now();
+    assert.equal(JSON.parse(rz.text('izzj')).length, 1);
+    assert.ok(performance.now() - started < 1000);
+  },
+  'hint-bits'(rz) {
+    rz.open('/tiny', readFileSync(sample));
+    const rows = () => JSON.parse(rz.text('pdj 6 @ entry0')).map((row) => row.opcode);
+    const before = rows();
+    rz.text('ahb 32 @ main');
+    assert.deepEqual(rows(), before);
+    // the mask of an arm call hides its offset.
+    rz.raw('/calls', Uint8Array.from({ length: 64 }, (_, i) => [2, 0, 0, 0xeb][i % 4]), 'arm', 32, '0x1000');
+    assert.equal(JSON.parse(rz.text('aoj 1 @ 0x1000'))[0].mask, '0000f0ff');
+    // hexagon decodes packets, not single instructions.
+    rz.open('/hexagon.o', readFileSync(join(dirname(sample), 'hexagon.o')));
+    rz.text('aa');
+    assert.deepEqual(JSON.parse(rz.text('pdj 4 @ sym.inc')).map((row) => row.opcode[0]), ['[', '[', '/', '\\']);
+  },
+  'target-types'(rz) {
+    rz.open('/tiny', readFileSync(sample));
+    rz.text('af @ main');
+    for (const hint of ['ahb 32 @ main+4', 'aha arm @ main+8']) {
+      rz.text('afs int main(int number) @ main');
+      rz.text('tn puts');
+      rz.text(hint);
+      rz.text('pd 4 @ main');
+      assert.match(rz.text('afs @ main'), /int number/, hint);
+      assert.match(rz.text('tn'), /^puts$/m, hint);
+    }
+    rz.text('e asm.bits=32');
+    assert.match(rz.text('tl'), /atomic size_t \(0x20\)/);
+  },
+  'source-paths'(rz) {
+    rz.open('/dwarf4', readFileSync(join(dirname(sample), 'dwarf4')));
+    const file = () => JSON.parse(rz.text('ixj'))[0].file;
+    assert.equal(file(), 'shapes.c');
+    rz.text('e asm.debuginfo.abspath=true');
+    assert.equal(file(), '/fixture/shapes.c');
+    // the paths of windows compilers.
+    const bytes = readFileSync(join(dirname(sample), 'dwarf4'));
+    for (let at; (at = bytes.indexOf('/fixture')) >= 0;) bytes.write('\\fix"ure', at);
+    rz.open('/windows', bytes);
+    rz.text('e asm.debuginfo.abspath=true');
+    assert.equal(file(), '\\fix"ure/shapes.c');
+  },
+  'debug-base'(rz) {
+    const report = () => {
+      rz.text('aaa');
+      return { lines: JSON.parse(rz.text('ixj')), area: rz.text('afs @ dbg.area'), listing: rz.text('pdf @ dbg.area') };
+    };
+    const bytes = readFileSync(join(dirname(sample), 'dwarf4'));
+    rz.open('/dwarf4', bytes);
+    const own = report();
+    rz.raw('/dwarf4', bytes, '', 0, '0x900000');
+    const moved = report();
+    assert.deepEqual(moved.lines, own.lines.map((row) => ({ ...row, addr: row.addr + 0x500000 })));
+    assert.equal(moved.area, own.area);
+    assert.match(own.listing, /shapes\.c:5/);
+    assert.match(moved.listing, /shapes\.c:5/);
+    // the places of a variable in optimized code.
+    const ranges = () => [...(rz.text('aaa'), rz.text('afvll @@F')).matchAll(/\((0x[0-9a-f]+), \d+\):/g)].map(([, at]) => Number(at));
+    const code = readFileSync(join(dirname(sample), 'optimized'));
+    rz.open('/optimized', code);
+    const places = ranges();
+    assert.ok(places.length);
+    rz.raw('/optimized', code, '', 0, '0x900000');
+    assert.deepEqual(ranges(), places.map((at) => at + 0x900000));
+    rz.raw('/find', find, '', 0, '0x10000000');
+    rz.text('aa; afvn wanted arg_ch @ sym.find; aaa');
+    assert.match(rz.text('afvl @ dbg.find'), / wanted @ ebx\n/);
+  },
+  'tool-parity'() {
+    assert.equal(tool('rz-ax', '-s', '41').toString(), 'A');
+    assert.equal(tool('rz-asm', '-d', '90c3').toString(), 'nop\nret\n');
+  },
+  'wasm-analysis-speedup'(rz) {
+    // finding a branch target needs the block structure of the whole function.
+    const depth = 4000;
+    const { bytes, starts } = wasm([
+      ...Array(depth).fill([0x02, 0x40]).flat(), ...Array(depth).fill([0x0c, 0]).flat(), ...Array(depth).fill(0x0b)]);
+    rz.open('/blocks.wasm', bytes);
+    rz.text('aa');
+    const [branch] = JSON.parse(rz.text('aoj @ ' + (starts[0] + depth * 2)));
+    assert.equal(branch.jump, starts[0] + depth * 4);
+    // 4,000 branches out of one block.
+    rz.open('/exits.wasm', wasm([0x02, 0x40, ...Array(4000).fill([0x41, 0, 0x0d, 0]).flat(), 0x0b]).bytes);
+    const start = performance.now();
+    rz.text('aa');
+    assert.ok(performance.now() - start < 10000, 'too slow');
+    assert.equal(JSON.parse(rz.text('aflj'))[0].nbbs, 4001);
+    // a byte that is no instruction ends every search at the same place.
+    rz.open('/broken.wasm', wasm([0x02, 0x40, ...Array(4000).fill([0x41, 0, 0x0d, 0]).flat(), 0xff, 0x0b]).bytes);
+    const again = performance.now();
+    rz.text('aa');
+    assert.ok(performance.now() - again < 10000, 'too slow');
+    // a target follows the bytes, also when an edit is taken back.
+    const { bytes: edited, starts: [at] } = wasm([0x02, 0x40, 0x41, 0, 0x0d, 0, 0x01, 0x0b]);
+    rz.open('/edited.wasm', edited);
+    const target = () => JSON.parse(rz.text('aoj @ ' + (at + 4)))[0].jump - at;
+    assert.deepEqual([target(), target()], [7, 7]);
+    for (const undo of ['wc-*', `wc- ${at} ${at + 8}`, 'e io.cache=false']) {
+      rz.text(`e io.cache=true; wx 0b @ ${at + 6}`);
+      assert.equal(target(), 6);
+      rz.text(undo);
+      assert.equal(target(), 7, undo);
+    }
+    rz.text('e io.cache=true');
+    assert.equal(target(), 6);
+    // a listing reads each row more than once, and raw code has no table that says where a body starts.
+    const body = [0x02, 0x40, 0x03, 0x40, 0x41, 0, 0x0d, 1, 0x0c, 0, 0x0b, 0x0b];
+    const { bytes: listed, starts: [first] } = wasm(body);
+    for (const [open, from] of [[() => rz.open('/listed.wasm', listed), first], [() => rz.raw('/body', [...body, 0x0b], 'wasm', 32, '0'), 0]]) {
+      open();
+      const jumps = () => JSON.parse(rz.text(`pDj 13 @ ${from}`)).filter((row) => 'jump' in row).map((row) => [row.offset - from, row.jump - from]);
+      const expected = [[0, 11], [6, 11], [8, 2]];
+      assert.deepEqual([jumps(), jumps()], [expected, expected]);
+      rz.text(`af @ ${from}`);
+      const [{ size, nbbs }] = JSON.parse(rz.text(`afij @ ${from}`));
+      assert.deepEqual([size, nbbs, jumps()], [13, 4, expected]);
+    }
+  },
+  'nesting-limit'(rz) {
+    rz.open('/tiny', readFileSync(sample));
+    const nest = (open, text, close, levels = 20000) => open.repeat(levels) + text + close.repeat(levels);
+    // each of these once ended the engine.
+    for (const command of [
+      `%v ${nest('(', '1', ')')}`, `%v "${nest('-(', '1', ')')}"`, `pa ${nest('(', 'nop', ')')}`,
+      `td "int ${nest('*', 'deep;', '')}"`, `td "struct deep { int a[${nest('(', '1', ')')}]; };"`,
+    ]) {
+      assert.match(rz.log(command), /nested too deeply/, command.slice(0, 20));
+    }
+    assert.equal(rz.text(`%v "${nest('(', '7', ')', 900)}"`), '0x7\n');
+    for (const operator of ['@ 0', '@e:asm.bits=64', '@x:90', '@(0 4)', '@@= 0']) {
+      const command = (count) => `echo kept${` ${operator}`.repeat(count)}`;
+      assert.equal(rz.text(command(200)), 'kept\n', operator);
+      assert.match(rz.log(command(20000)), /nested too deeply/, operator);
+    }
+    rz.fs.writeFile('/deep.h', `struct before { int a; };\nint ${'*'.repeat(20000)}deep;\nstruct after { int b; };\n`);
+    assert.match(rz.run('to /deep.h').error, /line 2 is nested too deeply/);
+    const known = rz.text('ts').split('\n');
+    assert.ok(known.includes('before') && known.includes('after'));
+    rz.fs.writeFile('/deep.json', nest('[', '1', ']'));
+    rz.run('cat /deep.json~{[0]}');
+    rz.fs.writeFile('/chain.h', Array.from({ length: 6000 }, (_, i) => `struct s${i} { ${i ? `struct s${i - 1}` : 'int'} a; };\n`).join(''));
+    rz.text('to /chain.h');
+    rz.text('ts s5999');
+    for (const levels of [900, 20000]) {
+      const few = levels === 900;
+      rz.open('/pointers', pointers(levels));
+      assert.equal(rz.text('avgl').includes('*'.repeat(levels)), few);
+      // the names of these grow with each level.
+      rz.open('/records', entries(0x13, Math.min(levels, 8000)));
+      assert.ok(rz.text('ts').includes('e899\n'));
+      rz.open('/functions', entries(0x2e, Math.min(levels, 8000)));
+      rz.open('/resources.exe', resources(levels));
+      assert.equal(JSON.parse(rz.text('iRj')).length, few ? 1 : 0);
+      rz.open('/code.class', java(levels));
+      assert.match(rz.text('pd 2 @ entry0'), /getstatic/);
+      rz.open('/nested.lua', lua(levels));
+      assert.equal(rz.run('iS~?').text > 900, few);
+      for (const nested of [true, false]) {
+        rz.open('/nested.luajit', luajit(levels, nested));
+        assert.ok(rz.text('iS~.code?') >= levels);
+      }
+      const linked = [0x28, ...word(levels), 0xa9, 1, 0x4e, ...times(levels - 1, (i) => [0xa9, 1, 0x72, ...word(i)]), 0x72, ...word(levels - 1)];
+      rz.open('/linked.pyc', modern({ count: 2, constant: linked, code: [0x53, 1] }));
+      assert.equal(rz.text('pi 1 @ 42').split('(').length > levels, few);
+      rz.open('/dimensions', dimensions(levels));
+      assert.equal(rz.text('avgl').split('[4]').length > levels, few);
+      rz.text('aaa');
+      rz.open('/nested.pyc', python(levels));
+      assert.equal(JSON.parse(rz.text('iSj')).length, few ? 1 : 0);
+      const nested = [times(levels, (i) => [0x30, 0x84, ...word((levels - i) * 6 - 4).reverse()]), times(levels, () => [0x30, 0x80])];
+      nested[1].push(...Array(levels * 2).fill(0));
+      for (const bytes of nested) {
+        rz.raw('/certificate', Uint8Array.from([...bytes, 5, 0]), 'x86', 64, '0');
+        rz.text(`pFa @! ${bytes.length + 2}`);
+      }
+      const messages = [[8, 1]];
+      for (let i = 0, size = 2; i < levels; i += 1) {
+        messages.unshift([0x0a, ...leb(size)]);
+        size += messages[0].length;
+      }
+      rz.raw('/message', Uint8Array.from(messages.flat()), 'x86', 64, '0');
+      assert.equal(rz.log(`pFb @! ${messages.flat().length}`).includes('nested too deeply'), !few);
+    }
+    // function names of the microsoft and borland compilers.
+    const pointer = (levels) => `iD msvc "?f@@YAX${'PA'.repeat(levels)}H@Z"`;
+    assert.equal(rz.text(pointer(200)).split('*').length, 201);
+    let template = 'i';
+    for (let i = 0; i < 20000; i += 1) template = `${template.length + 2}A$${template}`;
+    for (const command of [pointer(20000), `iD msvc "?f@@YAX${nest('V?$A@', 'H', '@@')}@Z"`, `iD c++ "@f$q${template}"`]) rz.run(command);
+    // debug information whose frame base is an offset from the frame base.
+    rz.open('/base', debugFile([2, 0x2e, 1, 0x03, 0x08, 0x11, 0x01, 0x40, 0x18, 0, 0, 3, 0x34, 0, 0x03, 0x08, 0x02, 0x18, 0, 0],
+      [1, 2, 0x66, 0, ...Array(8).fill(0), 2, 0x91, 0, 3, 0x76, 0, 2, 0x91, 0x70, 0, 0]));
+    // signatures, projects and the database.
+    rz.fs.writeFile('/deep.sig', Uint8Array.from([...Buffer.from('IDASGN\n\0'), ...Array(8).fill(255), ...Array(21).fill(0),
+      10, 0, 0, 0, 32, 0, 0, 0, ...times(20000, () => [1, 1, 0, 0x55])]));
+    assert.match(rz.log('Fd /deep.sig'), /nested too deeply/);
+    rz.open('/tiny', readFileSync(sample));
+    assert.throws(() => rz.restore('/tiny', (text) => `${text}/${'a/'.repeat(20000)}a\nb=1\n`), { code: 'ERR_ASSERTION' });
+    assert.match(rz.log(`k ${'a/'.repeat(20000)}b=1`), /find namespace/);
+    // formats that name themselves twice, also through pointers, and records inside each other.
+    const links = new Uint8Array(128);
+    for (const at of [64, 72]) links.set(word(80), at);
+    for (const at of [80, 88]) links.set(word(64), at);
+    rz.raw('/links', links, 'x86', 64, '0');
+    rz.text('pfn two "?(two)?(two)x4 a b y"; pfn node "*?(node)*?(node) next prev"; pfn one "?(one)x4 a b"');
+    assert.equal(rz.text('pfs one'), '128\n');
+    assert.ok(rz.text('pfs two') > 128);
+    assert.match(rz.text('pf ?(node) @ 64~?'), /^\d+\n$/);
+    for (const levels of [900, 20000]) {
+      rz.raw('/records', times(levels, (i) => [1, ...word((levels - 1 - i) * 5)]), 'x86', 64, '0');
+      rz.text('pfn tlv.t.1 record; pfn record "V(t=u1,l=u4,d=t) v"');
+      const shown = Number(rz.text(`pf ?(record) @! ${levels * 5}~tag=?`));
+      assert.ok(levels === 900 ? shown === 900 : shown >= 900 && shown < 20000, String(shown));
+    }
+    // types that lead back to themselves.
+    rz.open('/ring.obj', Buffer.from('700a0000044331363620563100f0070021020100008000f00a00220100800002000000008a02000000', 'hex'));
+    for (const array of [false, true]) {
+      rz.open('/ring', ring(array));
+      for (const command of ['aa', 'avgp', 'avga', 'tp a @ 0', 'tsl', 'aaa']) rz.run(command);
+      assert.match(rz.text('avgl'), /v/);
+    }
+    rz.fs.writeFile('/deep.pdb', database(10000));
+    assert.match(rz.text('idpi /deep.pdb'), /Point/);
+    rz.run('idp /deep.pdb');
+    rz.open('/selfish', selfish());
+    assert.match(rz.text('avgl'), /void \* \(\*\w+\)\(void \*\w+, void \*\w+\) call/);
+    rz.open('/classes.exe', classes(1200));
+    rz.text('aa; avrr');
+    const bases = rz.text('acl').trim().split('\n').sort();
+    assert.deepEqual(bases, Array.from({ length: 1200 }, (_, i) => (i ? `[c${i}: c${i - 1}]` : '[c0]')).sort());
+    // a rule for file types that uses itself.
+    rz.fs.writeFile('/ring.magic', '0\tname\tring\n>0\tuse\tring\n0\tstring\t\\177ELF\tfound\n>0\tuse\tring\n');
+    rz.open('/tiny', readFileSync(sample));
+    assert.match(rz.text('/m /ring.magic @! 16 @ 0x400000'), /found/);
+    // the place of a variable is an expression, and here it jumps back to its start for ever.
+    // int first(int n) { char big[100000]; big[n] = 1; return big[n + 1]; }
+    const jump = inflateRawSync(Buffer.from('rVTPaxNBFH5v82tLapo0go1FuoWqF3dtpdTW0hopagKiiPQmxM3ubLLazNbdiSZ6UKkWSi/VgxQRvIjgrSdvSkEQBA/+Ez0UPNT+AY3s7izGNSEefId5876Z772Zbx7z6OKVSwIiBCbAPPyOAPLBJNqOTYMAeegD0dsbA+jA8P0ujwIPad9d32F6HP7dOA0WC2s7hSc/plcR1j7ebB601p+5Y2Hzy9PYreZBC/14ZRsLmwMffGzg0/bXzy+9g6LoXdKtfOwUT7nFjzrTVi7iDoixux3W8bWLRikgDniz59/2m7GyWQHEXMMDvu83IR6NmZRB4gUArAOA6A5vVhEARQ9EjL/18o1BMjmfjKQAhAweT2WTkZHhkQwOJtJHACIKns9FUueSs8mZ5MlcMesu5Ice5DALEI1BRPSXillhCCA2GQLiPLkIkEAsZl2WOArF7Glf/cMA0Gq1WgjYSPcnxA3++GNdxLmQSq8KC4firD/hSWmYtsPg8tVFaWHirDQxqZxRxiW5xuqUzFUIJbapSXJNtbXqXGN6Sp6alOSKJF8bl2SDWrLqNKlWtS1q1R25Tu+bVJeZWl4ijr/uMFW7Iy/bFiMas2xJNjQjCE2LzlGLEkk2DJsQh6lUN2kFlixakerUMSuU6JL7BFpVtXv1F3ot/rMVxkWv9xB20/k/cFe3QcC/9DnaZf8ox/dCONyu15YVDUqlsuOUHKbajGtaIrrKVCgRqgMoTrPG1DIoDrN9Xw1mjDQYKDop1yslkxpWMFfLZZvcCyLDVmskCBxmw3+yYa5dPNQvWzye6aBzWBfskDf4L1714Mtd+CscfNiDP9uFD0Lo/2vrh3YrcP54CM9z/vsu9du90KH8Hgc3eJzg+4L6Q9z3BZ9VyB5z8ESP+2e68N9x8EYP/i8=', 'base64'));
+    jump.set([0x31, 0x28, 0xfc, 0xff], 0x155);
+    rz.open('/jump', jump);
+    assert.match(rz.text('aaa; afvl @ dbg.first'), /int n @ stack/);
+    // jumps that lead back to each other.
+    rz.raw('/jumps', Uint8Array.from([0xe8, 3, 0, 0, 0, 0xc3, 0x90, 0x90, 0xe9, 0, 0, 0, 0, 0xe9, 0xf6, 0xff, 0xff, 0xff]), 'x86', 64, '0');
+    rz.text('e analysis.rnr=true; aaa');
+    // a chain of twelve thousand calls.
+    rz.raw('/calls', Uint8Array.from(times(12000, () => [0xe8, 1, 0, 0, 0, 0xc3]).concat(0xc3)), 'x86', 64, '0');
+    rz.text('af @ 0; aac');
+    assert.equal(JSON.parse(rz.text('agCi json')).nodes.length, 12001);
+    rz.next();
+  },
+  'emulated-writes'(rz) {
+    // mov dword [rip + 6], 77; ret
+    rz.raw('/store', Uint8Array.from([0xc7, 5, 6, 0, 0, 0, 77, 0, 0, 0, 0xc3, ...Array(53).fill(0)]), 'x86', 64, '0x1000');
+    rz.text('af; wx 90 @ 0x1030');
+    const edits = rz.text('wc');
+    assert.equal(edits.trim().split('\n').length, 1);
+    for (const command of ['aaft', 'aft', 'aat', '/Rg']) {
+      rz.text(command);
+      assert.equal(rz.text('wc'), edits, command);
+    }
+    rz.text('wc-*; e io.cache=false; /Rg');
+    assert.equal(rz.text('e io.cache').trim(), 'false');
+    // struct a { virtual int f(int) { return 1; } };
+    // struct b : a { int f(int x) override { return x; } };
+    // int g(int n) { b m; a *p = &m; return p->f(n); }
+    const virtual = inflateRawSync(Buffer.from('q3f1cWNiZGSAASYGOwYQbwODA5jvABU3YIIrAYpZANU5MLAxsILVsjIgAwcUWgBqNIxmEIBQgU9LUtgYiAdQbQyhHp1PPZrfKHTWvtnBwejA4NHp+sGjF4g7XX94dIMwg0c3R3foGxCn85pH5/H/F08eBuvqrP3RWfql2/VL7GFM85/B3Y0dgJzPwvDxP7o4yA+KwND4AdUvARXnBWIloC6YuTD3i4PZTAwCgqj2KQOxEFA9LNzNoOKaONQb4BBnKNNLTmaIjwoJM0wCUn6GSYZprpkM8fFJxcXxxSWJRSVAUcN0oEhqSmJJIpDKS2Fg0CuuzC1JTALSJUUQOgPGKkmtKGHQK8oHq6YcSEPDEhb3MP9ugPLd0NQzofEVofph4rBw/wHlS6Cp58ASj0zY0hc0fR6A8lmg6jjQzOUEYmYs+i9A9ZtisQ8ZCOLQz8qEiG98+gE=', 'base64'));
+    rz.open('/virtual', virtual, 1);
+    rz.text('aa; wx 90 @ sym.g_int');
+    const kept = rz.text('wc');
+    rz.text('avD');
+    assert.equal(rz.text('wc'), kept);
+    rz.open('/virtual', virtual, 1);
+    rz.text('e io.cache=false; aa; avD');
+    assert.equal(rz.text('e io.cache').trim(), 'false');
+    assert.ok(virtual.equals(rz.fs.readFile('/virtual')), 'the file has changed');
+    // machines without an instruction model.
+    rz.raw('/plain', Uint8Array.from([0x4e, 0x71, 0x4e, 0x75]), 'm68k', 32, '0x1000', 1);
+    rz.run('/Rg');
+    assert.equal(rz.text('pi 1').trim(), 'nop');
+  },
+  'cached-edits'(rz) {
+    // an edit belongs to the address it was made for, whatever io.va says when it is saved.
+    const file = readFileSync(sample);
+    rz.open('/tiny', file, 1);
+    const [{ vaddr, paddr }] = JSON.parse(rz.text('iej'));
+    assert.notEqual(vaddr, paddr);
+    for (const [first, at, bytes] of [['true', vaddr, 'ccf4'], ['false', paddr, '90cc']]) {
+      rz.text(`e io.va=${first}; wx ${bytes} @ ${at}; e io.va=${first !== 'true'}`);
+      assert.equal(rz.commit(), 1);
+      file.write(bytes, paddr, 'hex');
+      assert.ok(file.equals(rz.fs.readFile('/tiny')), first);
+    }
+    // the same for a write that is taken back.
+    rz.text(`e io.va=true; wx 0102 @ ${vaddr}; wci; e io.va=false; wc- ${vaddr} ${vaddr + 2}`);
+    assert.ok(file.equals(rz.fs.readFile('/tiny')), 'taken back');
+    // an edit that is taken back over another one writes nothing.
+    rz.text(`e io.va=true; wx 0102 @ ${vaddr}; wx 0304 @ ${vaddr + 1}; wc- ${vaddr + 2} ${vaddr + 3}; wc-*`);
+    assert.ok(file.equals(rz.fs.readFile('/tiny')), 'taken back in two steps');
+    // a reset of the settings keeps the cache on for the rest of the line.
+    rz.text(`wx 0102 @ ${vaddr}; e-; wx 0304 @ ${vaddr}`);
+    assert.equal(rz.commit(), 1);
+    file.write('0304', paddr, 'hex');
+    assert.ok(file.equals(rz.fs.readFile('/tiny')), 'reset');
+  },
+  'wasm-simd'(rz) {
+    const { bytes, starts } = wasm(
+      [0xfd, 0x62], [0xfd, 0x82, 1], [0xfd, 0x80, 2], [0xfd, 0x54, 0, 16, 3], [0xfd, 0, 4, 32]);
+    rz.open('/vector.wasm', bytes);
+    const names = starts.map((start) => rz.text('pi 1 @ ' + start).trim());
+    assert.deepEqual(names.slice(0, 3), ['i8x16.popcnt', 'i16x8.q15mulr_sat_s', 'i8x16.relaxed_swizzle']);
+    assert.match(names[3], /^v128\.load8_lane .*16.* 3$/);
+    assert.match(names[4], /^v128\.load .*32/);
+    assert.equal(rz.text('pi 2 @ ' + starts[3]).trim().split('\n')[1], 'end');
+    // code behind a vector instruction still belongs to the function.
+    const late = wasm([0x02, 0x40, 0xfd, 0x80, 2, 0x0c, 0, 0x0b, 0x01]);
+    rz.open('/late.wasm', late.bytes);
+    rz.text('aa');
+    assert.equal(JSON.parse(rz.text('aoj @ ' + (late.starts[0] + 5)))[0].jump, late.starts[0] + 7);
+    assert.equal(JSON.parse(rz.text('aflj'))[0].realsz, 10);
+  },
+  'manual-names'(rz) {
+    const open = () => rz.open('/dwarf4', readFileSync(join(dirname(sample), 'dwarf4')));
+    const report = () => rz.text('afl~start,mine; afs @ mine; afvl @ mine');
+    open();
+    rz.text('aa; afn mine @ sym.area; afvn point var_10h @ mine; aaa');
+    assert.match(report(), /mine\n[^]*Point \*point @ stack/);
+    rz.text('afs int mine(char *p) @ mine; afvn text p @ mine; afvt text void* @ mine; afn start @ entry0; aaa');
+    const edited = report();
+    assert.match(edited, /start\n.*mine\nint mine\(char \*p\);\narg void \*text @ rdi\n$/);
+    rz.restore('/dwarf4');
+    assert.equal(report(), edited);
+    rz.text('aaa');
+    assert.equal(report(), edited);
+    open();
+    assert.equal(rz.text('aaa; afn size @ dbg.area; afs @ size'), 'int size(Point *a);\n');
+    // a signature that is only a guess follows the variables.
+    rz.open('/tiny', readFileSync(sample));
+    assert.match(rz.text('aaa; afn renamed @ entry0; afvn count arg3 @ renamed; afs @ renamed'), /\(int64_t count\);/);
+    // a debug variable does not come back under its old name.
+    open();
+    rz.text('aaa');
+    const variables = rz.text('afvl @ dbg.area');
+    rz.text('afvn corner a @ dbg.area; aaa');
+    assert.equal(rz.text('afvl @ dbg.area'), variables.replace('*a ', '*corner '));
+    // what is set on a parameter in its register follows it to the stack.
+    open();
+    rz.text('aa; afvt a "short *" @ sym.area; afvn corner a @ sym.area; aaa');
+    for (const again of [() => {}, () => rz.restore('/dwarf4'), () => rz.text('aaa')]) {
+      again();
+      assert.equal(rz.text('afvl @ dbg.area'), 'arg short *corner @ stack - 0x10\n');
+    }
+    // struct two { long a, b; };
+    // int mix(double x, int a, char *b) { return a + *b + (int)x; }
+    // long pass(struct two t, int k) { return t.a + t.b + k; }
+    // int plain(char c, unsigned long n, char *s) { return c + n + *s; }
+    rz.open('/places', inflateRawSync(Buffer.from('rVVPaBNZGP/ezCSZ7qxNYna1RcQpKP7BCXYR27VWIxJ3Cq5/kICXEiczk2QwfZOdP21VxIMgDvFgb4J7WJa97K0nLwui9eRB6MlTFwQRchFq9dCDoO/NvOlmh8buYR+Z9/15v9/3ve97LzO3y+fOcghBPDg4Cf9YACUmu6le3zjBlWAAxBDbs9TDiOQJFiyWkIvEpbeekYb/PhgNKmrwdi2bL68Htz6qgd9VO+Vu9jFknyx3yh/R0lo2V15fyx5+ipann1PsZTVYV4Nnf1GuGnxQg59fq8F0N6isqJ3Ka8pW0VKnvKI+VNGy2plefxHSKMlfVYNK9175U/ZJ+RNBr6KljWxh/AlEa0cixD3YTacB8iyy6u/3VJD25mzIISSeJwavQYFK4GuwgyoicGLqJVGEv+mUekTmAoqiHGQR0K/Ui3QQcr/To1poIQzCyJ+hfhW5IBxaDPUrkBFSFvaAQ+ku9YgZ2gBRpDThDU2bpklX2DbHNhKs0tkDfkcxDHQRXQN+96NQPwcDM9Y8IC7cW1zh4Q3qGOkGmgcuRxVuoYk04HZGVAPVgJPjvXGi8CqkpIAXj4+gCelHaarADZHVvSBJJyV+kGxwG1scQXR1XCIbL6JTw/wgY+wfnirk0fZMaejGMCqQA8ijfYMFid+zaw9153aSjhcQL0rScYniKSbD4pMTE7NEnSK+gTCqGIGSQQG+I89nMhCpLfdtRnzA7vFeVneyD6cHc3e5M9vSDYLtxSVbHeNO3+F/odAYlzzzGGeweD+dr8hnRsfk0aPFH4pHZGXG87E52TCx6Vg6MTVHb07Ojx9Tjh2VlQb5YVvRXKVl67OWOae4frttO17kn9UcS6u1TLqqeZaNFYpxZeUCCVwPidex3nRsbPuu4uM5CxuKRxkEU9frStuxPVOnzElsYzMiuZ6mX4uXbCdyti0TWjZuyD52rQY2DZlez9BDFcP2SVRotzQLQ1tzXdCbmvO19wE9BgHef076vyHPdrKa7HeW+ZP9/T58tyA4kS/9K85IH/8B5i8l/AqLn7wPtCbddIt6VFZUYbVac90qaZTjQdU0NE8jAhtA/19QdK/PkCYT6TmRbMaaZ857UDTMmt+oWrhux7pWqznmbGzVHW3GjA1Chf9j7GI9Tyfu/SKz729yPsl+ok3ixt+FU+jrfKUP/yYXyT+2yD/Rhy/zkXyQ8IsJW2X8Iwn/IuO/65O/V3Kb5P9NiORTZmcYLs4/xCT9qvCb8K+yj+/oFvXn+/AXGP/yFvwv', 'base64')));
+    rz.text('aa; afvn letter c @ sym.plain; afvt n "int *" @ sym.plain; afvn number arg1 @ sym.mix; afvn key arg3 @ sym.pass; aaa');
+    assert.equal(rz.text('afvl @ dbg.plain'), 'arg char *s @ stack - 0x20\narg int *n @ stack - 0x18\narg char letter @ stack - 0xc\n');
+    // a number with a fraction takes no such register, and a record can take two.
+    assert.match(rz.text('afvl @ dbg.mix'), /int a @ stack[^]*double x @ stack[^]*number @ rdi/);
+    assert.match(rz.text('afvl @ dbg.pass'), /int k @ stack[^]*key @ rdx/);
+    // class text { char *data; ~text(); }; text one(int count, char fill) gets a place for its result first. there are four classes of that name.
+    // struct ring : virtual shared { ring(int first, int count); }; struct disk : ring { disk(int radius); }; float half(int whole)
+    rz.open('/classes', inflateRawSync(Buffer.from('7VpbbBTXGf7msuuxx3uBtY0dwN4FcyvaDSYLNVCoqbthabgl2BGlcZe9zHqnsWfdmVnAJKFVaSM2FiooKiIVlZAqHtqnSJVaVWmrBqSmt4fkqa3UVEgtlR+I6graIpTW5Z85szs7rGkq9a17JO855z/f91/O5d+dOf5S6sDTPMfBKTz2oN4DRlh9fsAtG4aIEXRCtrA+oAnDrv/Eo6FG2K6I5wcwH7L78wMjDXUvg0fRyHv2tlnw46MXRsNzt82C+BHsObUzB+Pp6u109ZX76bnU/Xcs6cWJm25huqm0SFKXrFq5V333fGphLnXv3C0hfSV9IfCVfiD0/fGF812SpedC90w/kK6GqTdx82JNXbWyUB2/Uz04n55LLaTnrPF0NTyXurM5NV+9Qd3qEcljbHwhfaF7EUANfW9zauER9Lk7vS4bFnaOqLo0N37nhxRYuvrO/BcXFxcbjV/8hcMPM4t2DNuurgbmxu/VqNuJeqE7VfeEUauvfFgM/eWnd0MfS314NxQOHAVwN/T5tyduWvPeucR6/rdy14ZslVZplVZplVZplVZplVZplVb5vyhv8vZj0M9ZfYvVv/fR8zsnWc++hzkgRi2Znrw5G2G4Xgd0ZsF9DYD0O/rgelQA7dfpcXktieH7LbU3fZUHJqh1iT4uW9S+sqaAk9o/ALCdXjSQmH/NGhOp6uD8uzhApMEnRJ+qmfATpjMHfsGxKfI975PNHxA5drlmk9/wBR54j8wt1G2uNE+Vwfn8LxFiwTb1XVKZh7CXc8IQerZwTKWwZi/nqBQ2ijwwyAFcmqupXPYvDvA/zQN82pqYDsm3l/T+k/QWIL7h6OXFnvOOXnHtGzW94qYRDniZVF5z6b0IoE0h3jVbL++L8IA4Tvr+QRPTLv2EA1apBXDt3TZr+dtkNc0DozywmhqQSfYHAH/kgPtkoVtgZrgBAeCfFBzUN2gqeaCffxSVJJSPUAHuGIB4E4zthJ/cWr6XBzrIgbAA9F+nWVruT6/yr+HkszxA024+jIe2BrejQQ1k4vaRPwR8FMCP1lDtAN7igXeboNKEGtjFA8cEZ490DNK45COuzMU54G9NmJdRD4ZCECkiPwUrbhIAP4HEhABEIzTSRZMtEtBPiiLU6qKwrQ1JxtdAnBCAtdJqDjgoAIOzZDbYRiauCkCFHb9+53XTVZIGdgEIhi13Lk2hQxQ3PpyVblqeNwXgNwLQ9iM6HtRY/XDFv0WbJsABgwIQzPNAwGKj59sCkADwQAB2MmO7asZkERBIJX+pJPzKqgs2h15mJUTgATv9IzXOPjfnhlWfYNwX0P1nHhgTgVdF5uOe5j5uo4WwfAw+oEVdabm7gpRv4IHviMCvmelEzfQNMk3ayXTZqgvCGas+YXM/A+C2CHyTcbfWuH6fi1u0OUzHC0zHMYQokWUYd2eNO+YDAuSm1GWvSSHQS8cx+prVO7FuglZVShKuXUCUTdZ6Gi74gA30IaBDavsZgBClg2eYka6akdd9QNhEWxede/5SCSFKR9sYrqeGe8vG+bvTDLfxfVeW7q7hwiZ8kQXYGHA+7I8k+wCeGoDgw1CE7wXEEOSYRCJfgvtknxDcGeN2yTtkLfiJvkIE8K+38G0+CEFbgxThhKAsMxwXAdoDqPH2R4ZlOm+Q5T2yEARkW60WTPaRRsJ37uAEycbHLAUBn1sBuRVskAChBLcvsoxb3jbSe6aPKGEfHB2Mssztf8xPAQDLLWdjYSaVVlsORD7lBN0VdlrdZKEQicZAiJ4ENxTRggVm82XL5opGoe1I7zJuXTAiCwMrB0gcXgH0WZ5IO2V7IvdHyJMn2JRIwMrGcRpdFYAjsGdw9SrYjX6r0XtABgYC1iIMy7QM0fUAYt3cfiuiNfTCem0IskwIYJBNRs0Ft8vrknCG7KlbzzE1G2LYH3lSBja655vt08XFxUUO3OlwZ5t0kf0aGHTez3v2395g+FV+NOA/0tkmuXHe/ezgnvXgvOfDwR324LyH1cFVPDhvQnBw0x6cN+k4ONWD8+ZFB/eSB+fNuQ7upAfn/SJwcJ9luMzxZCk7VVSROX4oqava5Ggy9dwzRzPu/uGjGRSnylnTEhZU48XRoZSKU6XylIKpsjYZpR9TNcLWlKrWkcmU1RkqJIvlip46cuhoJmkqp82UJc09ZZ4qu4UEcpMtXwpZM1vT/+lk6iQM9YwCs6QaIJztREUz1ElNKVjenCV1bkWH7ZiGsk+VNSWl5pEvVzQXYiv5mTlpmpmZrD6Nojo1ZfVzU5kZU8+YszOKe05UFflSVmehkTHLr32HxqOjmzcPfTw6lExsTWyJxqfNiqbsnlQ0RVfz0fh0Vs+Xdp8e3h7fnozGJ6Pxw1ui8aJWjiun88qMqZY1w+7rpqnarawxq+VLelkrV4x4RTulaoW4mc1NKQxpmNn8i/EZvWwqebOsR+PFfNHpqmVtt1bWlGi8WNQVxTCzWkHVJmGUsrpSgFnSFSusoXw9BqNU1k17STOqlsmX9Ml65EMUeVHVDROZkzOmniCprWGbpc29mLlZUzGgZwtqxbCXu26Fdh3O1tjZ+shjC6UHEX9dbHY/w0GE8yUpMnnM+uNrzyXO/dtm+nUL7pFzNMzk3rxzkMm95/hzTO49tyWyy/O15yLH7izz54pHfs66S6z775SvM/3evHWdyb3553uWfgH32b2jxOQ/ZnhvXvvlEnbfY3hvXp1neMmD/4Dhvfnm78wf5x7UuS/FzFQ2rxiJ/MwMMsdd5zK1zd41meNjzyed7VFPOk2TRuPubDzSx8dGrd6WjKNt7HlLgEwmZxgZw8zq5tIZqiGljY0l6xvWySMZxUlPzY5ARtEK7iQ7NmYbR8KYnTazOSQMU7frktOyUldCL1t6E/SZ0JWphF5GImcYSBSUXGUyo2rFstPO5nK6ctLpFfXstOJ0DFP/Xzzfr3Tdqbu/l6Ps+9r9FG/f8zeWGOM7cmf/X2GCAx685OlvYnwBnvv1UOO9+lL87Uzm8Gv7Pdwc7wnHyg/cY/4B4Jbv8fx9S/BvsQQzwj+eP74EP8oC/zL3+PhzjL/FI7/WZ9evL2HfXfNN7A+vYnEwYAebY8e+sy7t7rl3ld7+5gF7Y122FJ/938j0f1i/fwM=', 'base64')));
+    rz.text('aa; afvn hidden arg1 @ method.a.one_int__char; afvn number arg1 @ sym.half_int; afvn width arg2 @ method.disk.disk_int');
+    rz.text('afvn table arg2 @ 0x40019a; afvn from arg3 @ 0x40019a; afvn amount arg3 @ 0x4001cc; aaa');
+    assert.match(rz.text('afvl @ 0x40015f'), /char fill @ stack[^]*int count @ stack[^]* hidden @ rdi/);
+    assert.match(rz.text('afvl @ 0x40019a'), /int count @ stack[^]*int from @ stack[^]* table @ stack[^]* this @ stack/);
+    assert.match(rz.text('afvl @ 0x4001cc'), /int amount @ stack[^]*int first @ stack[^]* this @ stack/);
+    assert.match(rz.text('afvl @ 0x40023a'), /int width @ stack[^]* this @ stack/);
+    assert.equal(rz.text('afvl @ 0x400275'), 'arg int number @ stack - 0xc\n');
+    // thumb code has instructions of 16 bits and parameters of 32.
+    // pub extern "C" fn pick(a: u32, b: u32) -> u32 { b }
+    rz.open('/thumb', inflateRawSync(Buffer.from('lVRLb9NAEJ61nb7SWGla1JaXrKqgBDWOYztJ00qQFogESoXgADcq29m0Jk/ZThUkEBEcQAghyokbV449wJEb/AMO/AF+AFw5lLW9ToMbEIw8O/vtzn6znp3dR1crZYQQBMJAElz0OQ6gEqty3mBEBQE4MsfDtDf/3tW4r+TzlKPqzn9yNe7rHPga8agAbn5zqjBCxqgl6zt/44/TGKep7X9ol58cwD4qwxu0z7xiD/of0Qw6x89GWD4+f4qfQQnCzRQRywOwInJxaYHl16Lr0WuzlxYJbQSYwQDZ6TKw/MVoNErYdRqVtGiFRvVlCY7+j7lAGjZA6E7NbafuuquYh5wwjCaSA+RFAhjnPFbGjwKHRAKmQGzRsjOljC0WJEXCWkGVNRXj2moxbex0RQk0EKGryGS3NhgNrbUjVCq3t4Sk1bUdQ9jDlm22W0JWzEqSmBWSslStVqVsISvIkpxPZ7NpOZdKQcc06gD/swYqZquOrTUS7oogK2JWzAnJjLGLjXq762Rsy8g0GnvNdMdq38OG4wFB0nK5QhHrebVYVfKKqhUNRdKM1YKiSJJhyEVVrWlSQUrBhkL+XcOabgJKke5lWZSKMDY1vjUBkwwP5CS5OXQCzbMLaBGdjSyh88irDzeHHMklesBPxwheoHkM8rrJT7xET5nN2DhA3su6V00I/eRjrkF+bSEv8f7SCOMuZidRZGMq+oMh3Oh4DQ8PcfD98CSNGdyuM/RuuXtIuCcubtzaEnHPrPZAdHDPAbGK9e7OtqbrFt4LkNmqtQczFjlebAfQdiwQjXaziVuOz6Y5jmXqXefIp2ZpTRyAhtkifft+09F0YncJgd/zLfyxxpYdWiD/KDSHncfBXaZ3lxnkx5dp6jsWvBnwe+0H/olQfr8SvT4i90LIb4mA2gi/lZDfM+SvDfut075E8TsC6sf/E8ohv1my8Rcj/G64TwXJSzD+lvHf2nDc7dD+vjBH3MP5a4TrjpCvjeDrDeXSlRLxKxEb8/czeFv7FAfSJ+D1CL7nIb8E57+JYb9f', 'base64')));
+    rz.text('aa; s entry0; afvn wanted arg2; aaa');
+    const parameters = rz.text('afvl');
+    assert.match(parameters, /^arg u32 wanted @ \.\.\.$/m);
+    assert.equal(rz.text('aaa; afvl'), parameters);
+    // optimized code reuses the register of another parameter.
+    // struct box { int area(int k) const; }; int call(int (box::*m)(int) const, box *b, int n) { return (b->*m)(n); }
+    rz.open('/call', inflateRawSync(Buffer.from('rVVLbBtVFD1vPLafM45xMpQ0aiFj0UZU1YwSsNqkaYoFpDhqKEk/m25G83Mywn4Tzby0joTEohuiCqlSNiyQumDDsjt2SHwkdhUUUXWNxI5KsKmKhOTqzae4biyz4C7m3nPePffdeXNn5pOVtfMSIchMwjn8i4BG6t/I93MLkNDAGEpxbt9SnyLxD1KUeVQTt/E7dwv475bK0Lz5B23u/bl3r7n3d+Pxj4SXmrfKUvPW2mKv+dlZqfdz8+YP9PsncVeECkXhFQA1EY0BuJv2NdtXu2gHXVBCaEccwA1MhvFJbOGQCGT6CwBCjn4DQBAWgNyuWInzUDJEbTnvM468KKHcEwIpPpbwgD3JF7+Kawdjj9I7Kwts48RjACcAHBeYYU6olwGcFrKyQL8BePR8A+Nif1Exb8TV88jRMzWyVJMWlVVVmvr6nSlAGs9YItgFBcjlsarWpwFZBED+JSg1KqLCBDleUZXczJGZCTJZrE4BRZXkqKKcUZaURYWoADXI29O5SkKwyqp6dtpVgdJsXGvsGBTlnJKjgDKYKEo2Dn88LaqUD5FV1VVFOD6DV1Whje1lAL1er0dAutVykd5Oh/Jouj54pu9VqlaFAua1umO12x+8ZQfdC+d9f2X9sunj/YtXtXdPnpw/rc3XjTeNOU3v8B3mLW96zAt9R9M7VuhsLXcXTumn6pq+qekfzmt6iwW613W8be4HLEpwyLmfRFa0y5ytMGDBTqTvsBs+c3Vu2W0vzYy45Xykb4cB9xwehJrecloZ9AO2zALmaXqrFXpexC3m+mwT5rWLF0TndSv0rBUf4lYgYqzFE02fzayMYuHqPr2yT+XijIjW92m6oJENWZuVvyQbd54ll8kluayRK8nCpTtD3zMSp//VG+SVeFIJHlQbz/FTQ/jXUv7hAP86gEmQF9/DTnDdcw1nexumaUeRGXEr5DA91+IWTI+5Qx4tjGi3wy0bRsTDxG9lEfe6HIbr2Tubps9aQRZbth161zPUCq2Ol4GIh1nYDpy2H/EI/4cdSc+2MDC/d1M8e8Bz6LfaAVz/d/WfEXp9iP5+Sn43Qr80RP+5lPiFAZ4O4Gaqnxvgf0r1D4fsn/nLQ/b/Kpf49RH9k/jf9qI9SfW3+/qW+vo/nPqS+OYeoP9UTvziiP0nhui/TfXOCP1T', 'base64')));
+    rz.text('aa; afvn number arg4; afvn half arg2; aaa');
+    assert.match(rz.text('afvl'), /int number @ rcx[^]* half @ rsi/);
+    rz.open('/find', find);
+    rz.text('aa; afvn wanted arg_ch @ sym.find; afvt wanted "short *" @ sym.find; aaa');
+    assert.equal(rz.text('afvl @ dbg.find'), 'arg struct rec *list @ stack + 0x4\narg int count @ stack + 0x8\narg short *wanted @ ebx\n');
+    // a name that another function has is refused, and leaves no mark.
+    open();
+    rz.text('aa');
+    assert.notEqual(rz.run('afn entry0 @ sym.area').status, 0);
+    assert.match(rz.text('fl'), / sym\.area$/m);
+    assert.notEqual(rz.run('afs "int entry0(int a)" @ sym.area').status, 0);
+    assert.match(rz.text('aaa; afl'), / dbg\.area$/m);
+    // a variable set by hand takes the place of an older one that lies inside it.
+    rz.open('/tiny', readFileSync(sample));
+    rz.text('aa; afvs -0x18 part int @ sym.inc; afvs -0x20 wide "char [16]" @ sym.inc');
+    assert.equal(rz.text('afvl @ sym.inc~wide,part'), 'var char [16] wide @ stack - 0x20\n');
+    // a second name that is taken leaves the first one and its mark.
+    open();
+    rz.text('aa; afn mine @ sym.area');
+    rz.run('af entry0 @ mine');
+    assert.match(rz.text('aaa; afl'), / mine$/m);
+    // projects of the release have no marks, there a name that a pass can give is not a chosen one.
+    for (const [name, chosen] of [['reloc.target.area', false], ['area', true]]) {
+      open();
+      rz.text('aa');
+      rz.restore('/dwarf4', (text) => text.replace(/"name":"\w+\.area"/, `"name":"${name}"`));
+      rz.text('Ps /again.rzdb');
+      assert.equal(rz.fs.readFile('/again.rzdb', { encoding: 'utf8' }).includes('"manual_name":true'), chosen, name);
+    }
+  },
+  signatures(rz) {
+    rz.open('/tiny', readFileSync(sample));
+    rz.text('aa; afs int kept(char *p) @ main');
+    for (const wrong of ['kept', 'kept(int a)', 'int kept(struct', 'int kept(int a) {']) {
+      const { status, error } = rz.run(`afs "${wrong}" @ main`);
+      assert.notEqual(status, 0);
+      assert.ok(error, wrong);
+      assert.equal(rz.text('afs @ main').trim(), 'int kept(char *p);');
+    }
+    for (const right of ['char * other(int a);', 'void other();', 'int sym.main(char *q, int n);']) {
+      rz.text(`afs "${right.replace('* ', '*').replace('()', '(void)').slice(0, -1)}" @ main`);
+      assert.equal(rz.text('afs @ main').trim(), right);
+    }
+    // the name of a function that returns a callback stands inside.
+    const callback = 'int (*pick(int which))(char name)';
+    rz.text(`afs "${callback}" @ main`);
+    assert.equal(rz.text('afs @ main').trim(), callback + ';');
+    assert.notEqual(rz.run('afs "int (*pick)(char name)" @ main').status, 0);
+    assert.equal(rz.text('afs @ main').trim(), callback + ';');
+    // a signature that keeps the name also keeps it from debug information, and every report shows it.
+    const shapes = readFileSync(join(dirname(sample), 'dwarf4'));
+    rz.open('/dwarf4', shapes);
+    rz.text('aa; afs "int sym.area(char *first, int second)" @ sym.area; aaa');
+    assert.equal(rz.text('afs @ sym.area').trim(), 'int sym.area(char *first, int second);');
+    rz.open('/dwarf4', shapes);
+    rz.text('aaa; afs "int dbg.area(char *first, int second)" @ dbg.area');
+    for (const report of ['afs @ dbg.area', 'pdf @ dbg.area', 'aflj', 'afij @ dbg.area']) {
+      assert.match(rz.text(report), /int dbg\.area\(char \*first, int second\)/, report);
+    }
+    // the parameters keep their names and types, and stay parameters next to debug information.
+    for (const [file, name, storage] of [['arm.o', 'sym.choose', ['r0', 'r1']], ['ppc.o', 'sym.choose', ['r3', 'r4']], ['dwarf4', 'sym.area', ['rdi', 'rsi']]]) {
+      rz.open('/' + file, readFileSync(join(dirname(sample), file)));
+      rz.text(`aa; afs "int chosen(char first, short second)" @ ${name}; aaa`);
+      assert.deepEqual(rz.text('afvl @ chosen').split('\n').filter((line) => line.startsWith('arg')),
+        [`arg char first @ ${storage[0]}`, `arg short second @ ${storage[1]}`], file);
+    }
+    // a callback with six hundred parameters took seven seconds.
+    rz.open('/tiny', readFileSync(sample));
+    rz.text('aa');
+    const start = Date.now();
+    const list = Array.from({ length: 600 }, (_, i) => 'int a' + i).join(', ');
+    rz.text(`afvt arg1 "int (*)(${list})" @ sym.inc`);
+    assert.ok(rz.text('afvl @ sym.inc').includes(`(${list}) arg1 @ rdi`));
+    assert.ok(Date.now() - start < 3000, `${Date.now() - start} ms`);
+    // the guess that a report leaves behind is no signature.
+    rz.open('/tiny', readFileSync(sample));
+    rz.text('aa; afsj @ sym.inc; afvn count arg1 @ sym.inc');
+    assert.match(rz.text('aflj'), /sym\.inc\(int64_t count\);/);
+  },
+  'project-types'(rz) {
+    rz.open('/tiny', readFileSync(sample));
+    rz.text('aa');
+    for (const type of [
+      'typedef struct { int x; int y; } point;',
+      'typedef struct pair { char a; int b; } pair;',
+      'struct ops { int (*read)(int fd, char *to); void (*done)(void); int (*table[3])(int); int a, b[4], *c; point at; };',
+      'typedef int (*pick)(const struct ops *ops, int count);',
+      'union either { const struct ops *ops; long (*run)(int, ...); };',
+      'int each(int (*)(int), pick pick, ...);',
+    ]) rz.text(`td "${type}"`);
+    rz.text('afs "int main(struct ops *ops, int (*pick)(int a, int b))" @ main');
+    const report = () => rz.text('tsc; tuc; ttc; tf; afs @ main').split('\n').map((line) => line.trim()).sort();
+    const types = report();
+    for (const line of ['struct pair {', 'int (*read)(int fd, char *to);', 'void (*done)();', 'int (*(table[3]))(int arg0);', 'int a;', 'int b[4];', 'int *c;',
+      'typedef struct anonymous struct 0 point;', 'typedef int (*pick)(const struct ops *ops, int count);', 'const struct ops *ops;',
+      'long (*run)(int arg0, ...);', 'int each(int (*anonymous_function_0)(int arg0), pick pick, ...);', 'int main(struct ops *ops, int (*pick)(int a, int b));']) assert.ok(types.includes(line), line);
+    rz.restore('/tiny');
+    assert.deepEqual(report(), types);
+    rz.text('td "typedef struct { char name[8]; } label;"');
+    assert.match(rz.text('ttc label'), /anonymous struct 1 label/);
+    // debug info has type names that c cannot spell.
+    rz.text('td "struct Ring { struct Ring *next; struct Text *text; char **names; struct Text (*read)(const struct Ring *from); };"');
+    rz.text('td "struct Text { int size; };"; td "typedef double Pair;"');
+    rz.text('afs "struct Ring *main(struct Ring *ring, struct Text text, Pair *pair, unsigned long int count)" @ main');
+    const spelled = (text) => text.replace(/\bRing\b/g, 'Ring<int *, 8>').replace(/\bText\b/g, '&[(u8, Fn(&str) -> bool); 2]')
+      .replace(/\bPair\b/g, 'complex double');
+    const named = report().map(spelled).sort();
+    assert.ok(named.includes('struct Ring<int *, 8> * main(struct Ring<int *, 8> *ring, struct &[(u8, Fn(&str) -> bool); 2] text, complex double *pair, unsigned long int count);'));
+    rz.restore('/tiny', spelled);
+    assert.deepEqual(report(), named);
+    rz.restore('/tiny');
+    assert.deepEqual(report(), named);
+    rz.text('td "struct Grid { int (*rows)[3]; int *names[3]; int (*(*deep)[3])[4]; };"');
+    const grid = rz.text('tsc Grid; ts Grid');
+    assert.match(grid, /int \(\*rows\)\[3];\n\tint \*names\[3];\n\tint \(\*\(\*deep\)\[3]\)\[4];/);
+    rz.restore('/tiny'); assert.equal(rz.text('tsc Grid; ts Grid'), grid);
+    // an opaque handle keeps its name until its body follows.
+    rz.text('td "typedef struct file_s file_s; typedef struct file_s file_s; void drop(file_s *from, struct file_s *other);"');
+    rz.restore('/tiny');
+    assert.equal(rz.text('ttc file_s; tf drop'), 'typedef file_s file_s;\nvoid drop(file_s *from, file_s *other);\n');
+    rz.text('td "struct file_s { int at; file_s *next; };"');
+    assert.equal(rz.text('tsc file_s; tf drop'),
+      'struct file_s {\n\tint at;\n\tstruct file_s *next;\n};\nvoid drop(struct file_s *from, struct file_s *other);\n');
+    rz.text('td "struct maße { int größe; int grüße; int (*(*choose)(int which))(char name); };"');
+    rz.text('td "int (*choice(int which))(char name);"');
+    const sizes = rz.text('tsc maße; ts maße; tf choice');
+    assert.match(sizes, /int größe;\n\tint grüße;\n\tint \(\*\(\*choose\)\(int which\)\)\(char name\);[^]*\nint \(\*choice\(int which\)\)\(char name\);\n/);
+    rz.restore('/tiny');
+    assert.equal(rz.text('tsc maße; ts maße; tf choice'), sizes);
+    // a saved variable stays when a later one covers a part of it.
+    rz.text('afvs -0x40 last "struct pair *" @ sym.inc');
+    rz.restore('/tiny', (text) => text.replace('"stack":-64', '"stack":-16'));
+    assert.match(rz.text('afvl @ sym.inc'), /last @ stack - 0x10\nvar int64_t var_ch/);
+  },
+  unavailable(rz) {
+    rz.open('/tiny', readFileSync(sample));
+    for (const command of ['V', 'VV', 'Vp', 'Vpp', 'Vv', 'Ve', 'v', 'e scr.interactive=true; VV']) {
+      assert.equal(rz.run(command).status, 2, command);
+    }
+    for (const command of ['dc', 'dm', 'dmm', 'dsu main', 'dsui x', 'dsuir x', 'dsuf main', 'ood', 'ood a', 'oodf gdb://x', 'oodr a=b',
+      'dx 90', 'dxr 90', 'dxa nop', 'dxe x', 'dxs close 0', 'dw', 'dk 9', 'dts+', 'dpa 1', 'dp= 5', 'dp- 5', 'dpk 5', 'dpt= 3', 'dpf']) {
+      const { status, error } = rz.run(command);
+      assert.deepEqual([status, error.trim()], [2, 'Live debugging is not available in this build.'], command);
+    }
+    for (const command of ['R= 1', 'R!= 3', 'Rg 1234 /tiny', 'Rg! 1234 /tiny', '#!pipe echo hi', '#!c /x.c', '#!cpipe /x.c', '#!lib /x.so']) {
+      const { status, error } = rz.run(command);
+      assert.equal(status, 2, command);
+      assert.match(error, /requires scr\.interactive|not available in this build/, command);
+    }
+    assert.match(rz.run('e cfg.debug=true').error, /not available in this build/);
+    assert.equal(rz.text('e cfg.debug; e io.va'), 'false\ntrue\n');
+    assert.match(rz.text('ol'), /\/tiny/);
+    for (const command of ['b~..', 'pd 1~...']) {
+      assert.match(rz.log(command), /requires scr\.interactive/, command);
+      assert.equal(rz.run(command).status, 2, command);
+    }
+    // a reset of the settings, or of everything, leaves no way to wait for a key.
+    for (const command of ['e-; VV', 'oc /tiny; V']) assert.equal(rz.run(command).status, 2, command);
+    assert.doesNotMatch(rz.log('oc /tiny'), /read only/);
+    let asked = 0;
+    rz.stop(() => ++asked);
+    rz.run('aaa');
+    rz.stop(undefined);
+    assert.ok(asked, 'a stop request is not seen after oc');
+    assert.equal(rz.run('q!!').status, 5);
+    // `B` asked a terminal for the place of its cursor and waited for the answer.
+    const { readSync } = fs;
+    fs.readSync = () => assert.fail('read from the terminal');
+    rz.text('e basefind.search.start=0; e basefind.search.end=0x10000; B 32');
+    fs.readSync = readSync;
+    // without a process, a step is emulated.
+    rz.text('s main; aei; aeim; aeip');
+    const before = rz.text('ar rip');
+    rz.text('ds');
+    assert.notEqual(rz.text('ar rip'), before);
+  },
+  'inflate-limit'(rz) {
+    // a zstd frame header that promises 1.5 gib, and zlib data that really expands to 1 gib.
+    const lie = Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0xa0, 0, 0, 0, 0x60, 1, 0, 0]);
+    const zeros = deflateRawSync(Buffer.alloc(1 << 25), { finishFlush: constants.Z_FULL_FLUSH });
+    const bomb = Buffer.concat([Buffer.from([0x78, 0x9c]), ...Array(32).fill(zeros), Buffer.from([3, 0])]);
+    for (const [type, payload, limit] of [[2, lie, 1 << 27], [1, bomb, 0x30000000]]) {
+      rz.open('/packed', packed(type, 0x60000000, payload));
+      rz.text('aa');
+      assert.match(rz.text('afl'), /main/);
+      assert.ok(rz.heap() < limit, 'heap grew to ' + rz.heap());
+      rz = rz.next();
+    }
+    // 78 bytes of lua code that promise two billion line numbers, or names.
+    for (const at of [66, 74]) {
+      const code = lua(0);
+      code.set(word(0x7fffffff), at);
+      const before = rz.heap();
+      rz.open('/table.lua', code);
+      assert.equal(rz.heap(), before);
+    }
+    // the second inner function has -21 instructions, so it ends where the first one began, and two billion follow.
+    const code = (size, count, inner, end) => [...Array(9).fill(0), 0, 2, 2, ...word(size), ...times(count, () => word(0x800026)), ...end, ...inner];
+    const flat = [...code(1, 1, [], []), ...Array(24).fill(0)];
+    rz.open('/back.lua', Uint8Array.from([...lua(0).slice(0, 34),
+      ...code(1, 1, [...word(0), ...word(0), ...word(0x7fffffff), ...flat, ...flat, ...code(-21, 0, [], [])], [])]));
+  },
+  'search-cancel'(rz) {
+    const bytes = Buffer.alloc(1 << 26);
+    for (let at = 0; at < bytes.length; at += 1 << 20) bytes[at] = 1;
+    rz.raw('/marks', bytes, 'x86', 64, '0');
+    rz.text('e search.in=range; e search.from=0; e search.to=0x1000');
+    const start = Date.now();
+    for (let i = 0; i < 20; i++) assert.match(rz.text('/xq 01'), /^0x00000000\n$/);
+    assert.ok(Date.now() - start < 2000, 'each search waits');
+    rz.text('e search.to=0x4000000');
+    let asked = 0;
+    rz.stop(() => ++asked > 0);
+    const hits = rz.text('/xq 01').trim().split('\n').length;
+    rz.stop();
+    assert.ok(asked > 0 && hits < 64, hits + ' hits after a stop');
+    assert.equal(rz.text('/xq 01').trim().split('\n').length, 64);
+    // these compare every address of one piece, for a minute and longer.
+    rz.raw('/text', Uint8Array.from({ length: 0x8000 }, (_, i) => (i * i) >> 3), 'x86', 64, '0');
+    rz.text('e search.in=range; e search.from=0; e search.to=0x8000');
+    for (const command of ['/m', '/ch md5 d41d8cd98f00b204e9800998ecf8427e 16384', '/ce 7.99 8 16384']) {
+      const begin = Date.now();
+      asked = 0;
+      rz.stop(() => ++asked > 2);
+      rz.run(command);
+      rz.stop();
+      assert.ok(asked > 2 && Date.now() - begin < 5000, `${command}: ${asked} questions, ${Date.now() - begin} ms`);
+    }
+    // eight strings and their addresses, for a file loaded at 0x8000000.
+    const image = Buffer.alloc(0x400);
+    for (let i = 0; i < 8; i++) {
+      image.write('string number ' + i, 0x100 + i * 0x20);
+      image.writeUInt32LE(0x8000100 + i * 0x20, i * 4);
+    }
+    rz.raw('/image', image, 'arm', 32, '0');
+    assert.match(rz.text('B 32'), /0x0*8000000/);
+    rz.stop(() => true);
+    assert.doesNotMatch(rz.run('B 32').text, /0x0*8000000/);
+    rz.stop();
+    // a single candidate compares every pointer with every string.
+    const long = Buffer.alloc(0x14000);
+    for (let i = 0; i < 4096; i++) {
+      long.write('string number ' + i, 0x4000 + i * 16 );
+      long.writeUInt32LE(0x8004000 + i * 16, i * 4);
+    }
+    rz.raw('/long', long, 'arm', 32, '0');
+    rz.text('e basefind.search.start=0x8000000; e basefind.search.end=0x8001000');
+    asked = 0;
+    rz.stop(() => { asked += 1; return false; });
+    rz.text('B 32');
+    rz.stop();
+    assert.ok(asked > 12, asked + ' questions');
+    // a stop freed the hits of an instruction search twice.
+    rz.raw('/code', Uint8Array.from({ length: 0x8000 }, (_, i) => [0x89, 0xd8, 0x90][i % 3]), 'x86', 64, '0');
+    rz.text('e search.in=range; e search.from=0; e search.to=0x8000');
+    for (const command of ['/ad mov', '/ai mov']) {
+      const found = () => rz.run(command).text.trim().split('\n').length;
+      const all = found();
+      asked = 0;
+      rz.stop(() => ++asked > 20);
+      const some = found();
+      rz.stop();
+      assert.ok(some > 1 && some < all, some + ' of ' + all);
+      assert.equal(found(), all);
+    }
+  },
+  // new settings and official projects bring back what the session had changed.
+  settings(rz) {
+    const state = () => ['scr.color', 'scr.prompt', 'scr.utf8', 'io.cache', 'search.str.max_region_size'].map((name) => rz.text('e ' + name).trim()).join(' ');
+    rz.open('/tiny', readFileSync(sample), 1);
+    const start = state();
+    assert.match(start, /^0 false false true /);
+    rz.text('wx 9090 @ main');
+    rz.text('e-');
+    assert.equal(state(), start);
+    rz.text('wx cccc @ main');
+    assert.equal(rz.text('wc').trim().split('\n').length, 2);
+    rz.text('Ps /limit.rzdb');
+    rz.fs.writeFile('/limit.rzdb', rz.fs.readFile('/limit.rzdb', { encoding: 'utf8' }).replace(/(max_region_size)=\S+/, '$1=0x00a00000'));
+    rz.text('Po /limit.rzdb');
+    assert.equal(state().split(' ')[4], start.split(' ')[4]);
+    // a chosen limit stays.
+    rz.text('e search.str.max_region_size=0x1400000');
+    assert.equal(Number(state().split(' ')[4]), 0x1400000);
+    // the only processor of 4 bits.
+    rz.raw('/four', Uint8Array.from([0xd0, 0xf0]), 'i4004', 4, '0');
+    assert.match(rz.text('pi 2'), /^ldm +0\nclb\n$/);
+  },
+  // without a stop the list is cut, with status 0.
+  'out-of-memory'(rz) {
+    rz.raw('/words', Buffer.from('words\0'.repeat(100000)), 'x86', 64, '0');
+    assert.equal(JSON.parse(rz.text('izzj')).length, 100000);
+    for (let size = 1 << 30; size >= 1 << 20;) if (!rz.malloc(size)) size /= 2;
+    assert.throws(() => rz.text('izzj'), /out of memory/);
+  },
+};
+
+const session = ['settings', 'out-of-memory'];
+
+async function check(name) {
+  const mod = require(resolve(directory, 'rizin.js'));
+  if (!mod.calledRun) await new Promise((done) => { mod.onRuntimeInitialized = done; });
+  checks[name](engine(mod));
+}
+
+async function main() {
+  const { version } = JSON.parse(readFileSync(resolve(directory, 'manifest.json')));
+  const prefix = `rizin-${version}-`;
+  const patches = readFileSync(join(__dirname, 'patches/series'), 'utf8').split(/\s+/).filter(Boolean)
+    .filter((name) => !name.startsWith('rizin-') || name.startsWith(prefix))
+    .map((name) => name.replace(prefix, '').replace('.patch', ''));
+  const missing = patches.filter((name) => !checks[name]);
+  const queue = [...patches.filter((name) => checks[name]), ...session];
+  const failed = [];
+  const worker = async () => {
+    for (let name; (name = queue.shift());) {
+      const problem = await new Promise((done) => execFile(process.execPath, [__filename, directory, sample, name],
+        { timeout: 180000 }, (error, stdout) => done(error && (error.killed ? 'no result after three minutes' : stdout))));
+      if (problem) failed.push(name);
+      console.log(problem ? `failed ${name}: ${problem.trim()}` : `passed ${name}`);
+    }
+  };
+  await Promise.all([worker(), worker()]);
+  assert.deepEqual(missing, [], 'patches without a check');
+  assert.deepEqual(failed, []);
+}
+
+(only ? check(only) : main()).then(() => process.exit(0), (error) => {
+  console.log(error.stack.split('\n').slice(0, 12).join('\n'));
+  process.exit(1);
+});

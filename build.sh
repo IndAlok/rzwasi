@@ -7,8 +7,9 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEFAULT_VERSION=$(cat "${SCRIPT_DIR}/VERSION" 2>/dev/null | tr -d '\r\n' || echo "0.9.1")
 RIZIN_VERSION="${RIZIN_VERSION:-$DEFAULT_VERSION}"
-OUTPUT_DIR="${OUTPUT_DIR:-${SCRIPT_DIR}/dist}"
+OUTPUT_DIR="${OUTPUT_DIR:-}"
 BUILD_JOBS="${BUILD_JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}"
+EMSDK_VERSION="${EMSDK_VERSION:-3.1.50}"
 
 # Optional jsdec decompiler (rizinorg/jsdec -> the `pdd` command). OFF by default.
 # jsdec has no v0.9.1 tag; keep the last matching release.
@@ -17,7 +18,7 @@ JSDEC_VERSION="${JSDEC_VERSION:-0.9.0}"
 
 print_status() { echo -e "\033[1;34m==>\033[0m $1"; }
 print_error() { echo -e "\033[1;31mError:\033[0m $1" >&2; }
-print_success() { echo -e "\033[1;32mâœ“\033[0m $1"; }
+print_success() { echo -e "\033[1;32mok\033[0m $1"; }
 
 # build_jsdec_wasm: compile the jsdec decompiler into ${JSDEC_STATIC_LIB}.
 build_jsdec_wasm() {
@@ -29,6 +30,10 @@ build_jsdec_wasm() {
             https://github.com/rizinorg/jsdec.git "${JSDEC_DIR}"
     fi
 
+    if ! git -C "$JSDEC_DIR" describe --tags --exact-match --match "v$JSDEC_VERSION" HEAD >/dev/null 2>&1; then
+        print_error "Cached jsdec source does not match v$JSDEC_VERSION."
+        exit 1
+    fi
     local gen_dir="${JSDEC_DIR}/.gen"
     local native_build="${JSDEC_DIR}/.build-native"
     local wasm_obj="${JSDEC_DIR}/.obj-wasm"
@@ -39,6 +44,16 @@ build_jsdec_wasm() {
 
         print_status "jsdec: downloading subprojects (quickjs-ng)..."
         meson subprojects download
+        if [ "$JSDEC_VERSION" = "0.9.0" ] && [ "$(git -C "$qjs_dir" rev-parse HEAD)" != "482291286b9960c255ff8765d18a618cc87d89a2" ]; then
+            print_error "Expected quickjs-ng v0.8.0 for jsdec v0.9.0."
+            exit 1
+        fi
+        for repo in "$JSDEC_DIR" "$qjs_dir"; do
+            if [ -n "$(git -C "$repo" status --porcelain --untracked-files=no)" ]; then
+                print_error "Local changes in ${repo}. The build uses released jsdec sources only."
+                exit 1
+            fi
+        done
 
         # Native codegen tools only. build_type=standalone avoids any rizin dep.
         print_status "jsdec: building native qjsc + modjs_gen..."
@@ -54,8 +69,8 @@ build_jsdec_wasm() {
 
     # Reuse rizin's exact -I/-D flags so jsdec sees the same rizin headers.
     print_status "jsdec: collecting rizin compile flags..."
-    local rizin_flags
-    rizin_flags=$(python3 - "${BUILD_DIR}/compile_commands.json" <<'PY'
+    local rizin_flags=()
+    python3 - "${BUILD_DIR}/compile_commands.json" >"$gen_dir/rizin-flags" <<'PY'
 import json, os, shlex, sys
 
 with open(sys.argv[1]) as f:
@@ -91,28 +106,31 @@ while i < len(args):
     i += 1
 
 # De-dup, preserve order.
-seen = set()
-print(" ".join(x for x in out if not (x in seen or seen.add(x))))
+for x in dict.fromkeys(out):
+    print(x)
 PY
-    )
+    while IFS= read -r flag; do
+        rizin_flags+=("$flag")
+    done < "$gen_dir/rizin-flags"
 
     rm -rf "${wasm_obj}"
     mkdir -p "${wasm_obj}"
 
     # quickjs-ng core. NOTE (experimental): single-threaded emscripten, the JS
     # engine is compiled without -pthread
-    local qjs_args="-O2 -D__EMSCRIPTEN__=1 -D_GNU_SOURCE=1 -fvisibility=hidden -Wno-implicit-fallthrough -Wno-sign-compare -Wno-unused-parameter -I${qjs_dir}"
+    local prefix_map="-ffile-prefix-map=$JSDEC_DIR=jsdec"
+    local qjs_args=(-O2 -D__EMSCRIPTEN__=1 -D_GNU_SOURCE=1 -fvisibility=hidden -Wno-implicit-fallthrough -Wno-sign-compare -Wno-unused-parameter "-I$qjs_dir")
     print_status "jsdec: compiling quickjs-ng (wasm)..."
     for src in cutils libbf libregexp libunicode quickjs; do
-        emcc ${qjs_args} -c "${qjs_dir}/${src}.c" -o "${wasm_obj}/qjs_${src}.o"
+        emcc "$prefix_map" "${qjs_args[@]}" -c "${qjs_dir}/${src}.c" -o "${wasm_obj}/qjs_${src}.o"
     done
 
     # jsdec C sources. -DCORELIB drops the dlopen `rizin_plugin` struct, leaving
     # rz_core_plugin_jsdec for static linking. gen_dir provides "js/bytecode*.h".
-    local jsdec_inc="-I${JSDEC_DIR} -I${JSDEC_DIR}/c -I${JSDEC_DIR}/include -I${qjs_dir} -I${gen_dir}"
+    local jsdec_inc=("-I$JSDEC_DIR" "-I$JSDEC_DIR/c" "-I$JSDEC_DIR/include" "-I$qjs_dir" "-I$gen_dir")
     print_status "jsdec: compiling plugin sources (wasm)..."
     for src in jsdec base64 jsdec-plugin; do
-        emcc -O2 -D__EMSCRIPTEN__=1 -DCORELIB ${jsdec_inc} ${rizin_flags} \
+        emcc "$prefix_map" -O2 -D__EMSCRIPTEN__=1 -DCORELIB "${jsdec_inc[@]}" "${rizin_flags[@]}" \
             -c "${JSDEC_DIR}/c/${src}.c" -o "${wasm_obj}/jsdec_${src//-/_}.o"
     done
 
@@ -122,30 +140,36 @@ PY
     print_success "jsdec static library ready"
 }
 
-CLEAN=false
-
 while [[ $# -gt 0 ]]; do
     case $1 in
         -v|--version) RIZIN_VERSION="$2"; shift 2 ;;
         -o|--output) OUTPUT_DIR="$2"; shift 2 ;;
         -j|--jobs) BUILD_JOBS="$2"; shift 2 ;;
-        -c|--clean) CLEAN=true; shift ;;
+        -c|--clean) shift ;; # every run starts clean
         --jsdec) ENABLE_JSDEC=1; shift ;;
         -h|--help) echo "Usage: $0 [-v VER] [-o DIR] [-j N] [-c] [--jsdec] [-h]"; exit 0 ;;
         *) print_error "Unknown option: $1"; exit 1 ;;
     esac
 done
 
-RIZIN_DIR="${SCRIPT_DIR}/.rizin-src"
+if [ -z "$OUTPUT_DIR" ]; then
+    OUTPUT_DIR="$SCRIPT_DIR/dist"
+    if [ "$ENABLE_JSDEC" = 1 ]; then OUTPUT_DIR="$SCRIPT_DIR/dist-jsdec"; fi
+fi
+OUTPUT_DIR=$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve())' "$OUTPUT_DIR")
+
+# upstream sources and downloads. builds only read them.
+SOURCE_DIR="${SCRIPT_DIR}/.rizin-src"
+if [ "$RIZIN_VERSION" = nightly ]; then SOURCE_DIR="${SCRIPT_DIR}/.rizin-nightly"; fi
+# the patched copy, made again by every run.
+RIZIN_DIR="${SCRIPT_DIR}/.rizin-build"
 BUILD_DIR="${RIZIN_DIR}/build-wasm"
 JSDEC_DIR="${SCRIPT_DIR}/.jsdec-src"
 # Static archive the jsdec WASM objects are bundled into; the rizin link step
 # pulls it in.
 JSDEC_STATIC_LIB="${BUILD_DIR}/libjsdec.a"
 
-echo "â•”â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•—"
-echo "â•‘           rzwasi - Build Rizin for WebAssembly           â•‘"
-echo "â•šâ•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•"
+print_status "rzwasi - Build Rizin for WebAssembly"
 echo "Version: ${RIZIN_VERSION} | Jobs: ${BUILD_JOBS}"
 if [ "${ENABLE_JSDEC}" = "1" ]; then
     echo "jsdec decompiler: ENABLED (v${JSDEC_VERSION}, experimental)"
@@ -159,73 +183,76 @@ if ! command -v emcc &> /dev/null; then
     exit 1
 fi
 print_status "Emscripten: $(emcc --version | head -1)"
+if [ "$(emcc -dumpversion | tr -d '\r')" != "$EMSDK_VERSION" ]; then
+    print_error "Expected Emscripten ${EMSDK_VERSION}. Run ./setup.sh install, or set EMSDK_VERSION to build with another one."
+    exit 1
+fi
 
-if [ ! -d "${RIZIN_DIR}/.git" ]; then
+if [ ! -d "${SOURCE_DIR}/.git" ]; then
     if [ "$RIZIN_VERSION" = "nightly" ]; then
         print_status "Cloning Rizin (nightly/HEAD)..."
-        git clone --depth 1 https://github.com/rizinorg/rizin.git "${RIZIN_DIR}"
+        git clone --depth 1 https://github.com/rizinorg/rizin.git "${SOURCE_DIR}"
     else
         print_status "Cloning Rizin v${RIZIN_VERSION}..."
         git clone --depth 1 --branch "v${RIZIN_VERSION}" \
-            https://github.com/rizinorg/rizin.git "${RIZIN_DIR}"
+            https://github.com/rizinorg/rizin.git "${SOURCE_DIR}"
     fi
 fi
 
-cd "${RIZIN_DIR}"
-
-if [ "$CLEAN" = true ] && [ -d "${BUILD_DIR}" ]; then
-    rm -rf "${BUILD_DIR}"
+if [ "$RIZIN_VERSION" != "nightly" ] && ! git -C "$SOURCE_DIR" describe --tags --exact-match --match "v${RIZIN_VERSION}" HEAD >/dev/null 2>&1; then
+    print_error "Cached source does not match v${RIZIN_VERSION}. Use a fresh source directory."
+    exit 1
 fi
 
-if [ "$RIZIN_VERSION" = "0.9.1" ]; then
-    SECURITY_PATCH="${SCRIPT_DIR}/patches/rizin-0.9.1-security.patch"
-    if ! git apply --reverse --check "$SECURITY_PATCH" 2>/dev/null; then
-        git apply "$SECURITY_PATCH"
+copy_repository() { git -c advice.detachedHead=false -c init.defaultBranch=main clone --quiet "$1" "$2"; }
+wrap_value() { sed -n "s/^$2 *= *//p" "$1" | tr -d '\r' | head -1; }
+
+print_status "Preparing a clean source tree..."
+rm -rf "$RIZIN_DIR"
+copy_repository "$SOURCE_DIR" "$RIZIN_DIR"
+cd "$RIZIN_DIR"
+archives=()
+for wrap in subprojects/*.wrap; do
+    name=$(basename "$wrap" .wrap)
+    # the signature database is not part of the runtime.
+    if [ "$name" = sigdb ]; then continue; fi
+    directory=$(wrap_value "$wrap" directory)
+    cached="${SOURCE_DIR}/subprojects/${directory:=$name}"
+    archive=$(wrap_value "$wrap" source_filename)
+    if [ -n "$archive" ]; then
+        archives+=("$name")
+        cached="${SOURCE_DIR}/subprojects/packagecache/${archive}"
     fi
-fi
+    if [ ! -e "$cached" ]; then
+        print_status "Downloading ${name}..."
+        (cd "$SOURCE_DIR" && meson subprojects download "$name")
+    fi
+    if [ -n "$archive" ]; then continue; fi
+    copy_repository "$cached" "subprojects/${directory}"
+    revision=$(wrap_value "$wrap" revision)
+    if [[ "$revision" =~ ^[0-9a-f]{40}$ ]] && [ "$(git -C "subprojects/${directory}" rev-parse HEAD)" != "$revision" ]; then
+        print_error "Cached ${name} does not match its pinned revision. Remove ${cached}."
+        exit 1
+    fi
+    overlay=$(wrap_value "$wrap" patch_directory)
+    if [ -n "$overlay" ]; then cp -R "subprojects/packagefiles/${overlay}/." "subprojects/${directory}/"; fi
+done
+# meson checks each archive against its recorded hash while unpacking.
+mkdir -p subprojects/packagecache
+cp "${SOURCE_DIR}"/subprojects/packagecache/* subprojects/packagecache/
+for name in "${archives[@]}"; do meson subprojects download "$name" >/dev/null; done
+print_success "Source tree ready"
 
-print_status "Applying wasm analysis speedup..."
-WASM_SPEED_PATCH="${SCRIPT_DIR}/patches/wasm-analysis-speedup.patch"
-if [ ! -f "$WASM_SPEED_PATCH" ]; then
-    print_error "Missing patches/wasm-analysis-speedup.patch"
-    exit 1
-fi
-if git apply --check "$WASM_SPEED_PATCH" 2>/dev/null; then
-    git apply "$WASM_SPEED_PATCH"
-    print_success "Applied wasm analysis speedup"
-elif git apply --reverse --check "$WASM_SPEED_PATCH" 2>/dev/null; then
-    print_status "Wasm analysis speedup already applied"
-else
-    print_error "Wasm analysis speedup patch did not apply"
-    exit 1
-fi
-
-python3 - "${RIZIN_DIR}/librz/core/canalysis.c" <<'PY'
-from pathlib import Path
-import sys
-
-path = Path(sys.argv[1])
-text = path.read_text()
-old = (
-    "RZ_IPI void rz_core_analysis_value_pointers(RzCore *core, RzOutputMode mode) {\n"
-    "\tut64 o_align = rz_config_get_i(core->config, \"search.align\");\n"
-)
-new = (
-    "RZ_IPI void rz_core_analysis_value_pointers(RzCore *core, RzOutputMode mode) {\n"
-    "\tif (!rz_analysis_archinfo(core->analysis, RZ_ANALYSIS_ARCHINFO_CAN_USE_POINTERS)) {\n"
-    "\t\treturn;\n"
-    "\t}\n"
-    "\tut64 o_align = rz_config_get_i(core->config, \"search.align\");\n"
-)
-if new in text:
-    print("pointer search skip already present")
-elif old in text:
-    path.write_text(text.replace(old, new, 1))
-    print("skipped pointer search where the architecture does not use pointers")
-else:
-    raise SystemExit("value_pointers prologue not found")
-PY
-print_success "Wasm pointer-search skip ready"
+print_status "Applying patches..."
+# a patch named after a release applies to that release only.
+while read -r patch; do
+    case "$patch" in rizin-*) [[ "$patch" == "rizin-${RIZIN_VERSION}-"* ]] || continue ;; esac
+    if ! git apply "${SCRIPT_DIR}/patches/${patch}"; then
+        print_error "${patch} does not apply to this source."
+        exit 1
+    fi
+done < <(tr -d '\r' < "${SCRIPT_DIR}/patches/series")
+print_success "Patches applied"
 
 # Mingw sets __WINDOWS__ without _MSC_VER, so wide file APIs need windows.h.
 FILE_C="${RIZIN_DIR}/librz/util/file.c"
@@ -261,6 +288,7 @@ PY
 fi
 
 CROSS_FILE="${RIZIN_DIR}/wasm32-emscripten.txt"
+cp "${SCRIPT_DIR}/patches/rzweb_mmap.js" "${RIZIN_DIR}/"
 cat > "${CROSS_FILE}" <<'EOF'
 [binaries]
 c = 'emcc'
@@ -271,7 +299,7 @@ ranlib = 'emranlib'
 
 [built-in options]
 c_args = ['-O2', '-DHAVE_PTY=0', '-DHAVE_FORK=0', '-D__EMSCRIPTEN__=1']
-c_link_args = ['-sALLOW_MEMORY_GROWTH=1', '-sINITIAL_MEMORY=67108864', '-sTOTAL_STACK=8388608', '-sERROR_ON_UNDEFINED_SYMBOLS=0', '-sEMULATE_FUNCTION_POINTER_CASTS=1', '-sMODULARIZE=0', '-sEXPORT_ES6=0', '-sEXPORTED_RUNTIME_METHODS=FS,callMain,ccall,cwrap,print,printErr,setValue,getValue', '-sEXPORTED_FUNCTIONS=_main,_malloc,_free', '-sINVOKE_RUN=0', '-sFORCE_FILESYSTEM=1', '-sEXIT_RUNTIME=0', '-sASSERTIONS=0']
+c_link_args = ['-sALLOW_MEMORY_GROWTH=1', '-sINITIAL_MEMORY=67108864', '-sTOTAL_STACK=8388608', '-sERROR_ON_UNDEFINED_SYMBOLS=1', '-sEMULATE_FUNCTION_POINTER_CASTS=1', '-sMODULARIZE=0', '-sEXPORT_ES6=0', '-sEXPORTED_RUNTIME_METHODS=FS,callMain,ccall,cwrap,setValue,getValue', '-sEXPORTED_FUNCTIONS=_main,_malloc,_free', '-sINVOKE_RUN=0', '-sFORCE_FILESYSTEM=1', '-sEXIT_RUNTIME=0', '-sASSERTIONS=0', '--js-library=@DIRNAME@/rzweb_mmap.js']
 
 [host_machine]
 system = 'emscripten'
@@ -318,17 +346,6 @@ if text != original:
     path.write_text(text)
 PY
 print_success "Patched meson.build host exclusions"
-
-print_status "Downloading subprojects..."
-# Parallel wrap downloads deadlock on Windows file locks. Fetch one at a time there.
-if [ -n "${WINDIR:-}" ]; then
-    for wrap in subprojects/*.wrap; do
-        name=$(basename "$wrap" .wrap)
-        meson subprojects download "$name" || true
-    done
-else
-    meson subprojects download || true
-fi
 
 print_status "Patching libzip for Emscripten..."
 LIBZIP_DIR=$(find subprojects -maxdepth 1 -name "libzip-*" -type d 2>/dev/null | head -1)
@@ -392,6 +409,7 @@ EOF
     fi
 else
     print_error "libzip not found"
+    exit 1
 fi
 
 print_status "Patching libdemangle for Emscripten..."
@@ -405,6 +423,7 @@ if [ -n "$LIBDEMANGLE_MESON" ] && [ -f "$LIBDEMANGLE_MESON" ]; then
     print_success "Patched libdemangle (static-only)"
 else
     print_error "libdemangle meson.build not found"
+    exit 1
 fi
 
 print_status "Patching Rizin source..."
@@ -413,7 +432,13 @@ SESSION_API_DEST="${RIZIN_DIR}/binrz/rizin/rzweb_session_api.c"
 STUBS_SRC="${SCRIPT_DIR}/patches/rzweb_emscripten_stubs.c"
 STUBS_DEST="${RIZIN_DIR}/binrz/rizin/rzweb_emscripten_stubs.c"
 RIZIN_MESON="${RIZIN_DIR}/binrz/rizin/meson.build"
-RZWEB_EXPORTED_FUNCTIONS="_main,_malloc,_free,_rzweb_create_session,_rzweb_close_session,_rzweb_open_file,_rzweb_cmd,_rzweb_get_seek,_rzweb_save_project,_rzweb_load_project,_rzweb_apply_project,_rzweb_get_last_error,_rzweb_autocomplete,_rzweb_get_command_catalog,_rzweb_set_write_mode,_rzweb_commit_changes,_rzweb_get_file_size"
+RZWEB_EXPORTED_FUNCTIONS=$(python3 - "$SCRIPT_DIR/session-abi.json" <<'PYTHON'
+import json, sys
+with open(sys.argv[1]) as source:
+    functions = json.load(source)['functions']
+print(','.join(['_main', '_malloc', '_free', *('_' + name for name in functions)]))
+PYTHON
+)
 
 if [ -f "$SESSION_API_SRC" ]; then
     cp "$SESSION_API_SRC" "$SESSION_API_DEST"
@@ -453,7 +478,7 @@ block = text[target_start:target_end + 3]
 
 # When jsdec is enabled, append its prebuilt static archive to the link line and
 # define RZWEB_ENABLE_JSDEC so rzweb_session_api.c registers the plugin.
-link_items = [f"'-sEXPORTED_FUNCTIONS={exports}'"]
+link_items = [f"'-sEXPORTED_FUNCTIONS={exports}'", "'-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc'"]
 if jsdec_lib:
     link_items.append(repr(jsdec_lib))
 link_args_line = f"  link_args: [{', '.join(link_items)}],\n"
@@ -466,11 +491,14 @@ else:
         raise SystemExit("Could not find install marker in rizin executable block")
     block = block.replace(marker, link_args_line + marker, 1)
 
-if jsdec_lib and "RZWEB_ENABLE_JSDEC" not in block:
-    c_args_line = "  c_args: ['-DRZWEB_ENABLE_JSDEC'],\n"
+c_args_line = "  c_args: ['-DRZWEB_ENABLE_JSDEC'],\n"
+if not jsdec_lib:
+    block = block.replace(c_args_line, "")
+elif "RZWEB_ENABLE_JSDEC" not in block:
     marker = "  install: true,\n"
-    if marker in block:
-        block = block.replace(marker, c_args_line + marker, 1)
+    if marker not in block:
+        raise SystemExit("Could not enable jsdec in the rizin executable block")
+    block = block.replace(marker, c_args_line + marker, 1)
 
 if block != text[target_start:target_end + 3]:
     text = text[:target_start] + block + text[target_end + 3:]
@@ -550,6 +578,36 @@ if old in text and new not in text:
 PY
 fi
 
+# On wasm32, negating size_t before widening to st64 makes an eight-byte
+# pop look like a 4294967288-byte push. Widen before negation on x86.
+X86_ANALYSIS="${RIZIN_DIR}/librz/arch/p/analysis/analysis_x86_zydis.c"
+if [ -f "$X86_ANALYSIS" ]; then
+    sed -i -E 's/(op->stackptr|val->delta) = -regsz;/\1 = -(st64)regsz;/g' "$X86_ANALYSIS"
+fi
+
+# MEMFS mmap uses a detached copy. Use the descriptor-backed RzBuffer so
+# changes through FS.writeFile and through Rizin see the same bytes.
+IO_DEFAULT="${RIZIN_DIR}/librz/io/p/io_default.c"
+sed -i 's/mmo->buf = rz_buf_new_mmap(mmo->filename, mmo->perm, mmo->mode, io);/mmo->buf = NULL; \/\* MEMFS file buffer \*\//' "$IO_DEFAULT"
+grep -q 'MEMFS file buffer' "$IO_DEFAULT" || { print_error "Cannot select MEMFS file buffers"; exit 1; }
+
+# File buffers lack the RzIO binding used by the native mmap backend.
+# Mirror its overflow byte and short-read behavior at the descriptor boundary.
+python3 - "$IO_DEFAULT" <<'PY'
+from pathlib import Path
+import sys
+path = Path(sys.argv[1])
+text = path.read_text()
+original = "return (int)rz_buf_read(mmo->buf, buf, count);"
+replacement = """rz_buf_set_overflow_byte(mmo->buf, io->Oxff);
+	st64 n = rz_buf_read(mmo->buf, buf, count);
+	return n >= 0 && (ut64)n < count && !io->ff ? -1 : (int)n;"""
+if original in text:
+    path.write_text(text.replace(original, replacement, 1))
+elif replacement not in text:
+    raise SystemExit("unable to align MEMFS short reads with mmap")
+PY
+
 print_status "Patching io_shm.c..."
 IO_SHM_C="${RIZIN_DIR}/librz/io/p/io_shm.c"
 if [ -f "$IO_SHM_C" ]; then
@@ -573,42 +631,6 @@ if text != original:
     path.write_text(text)
 PY
     print_success "Patched io_shm.c"
-fi
-
-print_status "Patching cons.c for Emscripten output..."
-CONS_C="${RIZIN_DIR}/librz/cons/cons.c"
-if [ -f "$CONS_C" ]; then
-    if ! grep -q 'static inline void __cons_write_ll(const char \*buf, int len) {$' "$CONS_C"; then
-        print_error "cons.c __cons_write_ll signature not found"
-        exit 1
-    fi
-    # Add emscripten.h include at the top
-    if ! grep -q "include <emscripten.h>" "$CONS_C"; then
-        sed -i '1s/^/#ifdef __EMSCRIPTEN__\n#include <emscripten.h>\n#endif\n/' "$CONS_C"
-    fi
-    
-    # Replace __cons_write_ll to use EM_ASM for WASM output
-    # Find the function and add Emscripten-specific code at the start
-    sed -i '/^static inline void __cons_write_ll(const char \*buf, int len) {$/,/^#if __WINDOWS__/ {
-        /^static inline void __cons_write_ll(const char \*buf, int len) {$/ {
-            a\
-#ifdef __EMSCRIPTEN__\
-	if (len > 0) {\
-		char *tmp = malloc(len + 1);\
-		if (tmp) {\
-			memcpy(tmp, buf, len);\
-			tmp[len] = '"'"'\\0'"'"';\
-			EM_ASM({ if (Module.print) Module.print(UTF8ToString($0)); }, tmp);\
-			free(tmp);\
-		}\
-	}\
-	return;\
-#endif
-        }
-    }' "$CONS_C"
-    print_success "Patched cons.c"
-else
-    print_error "cons.c not found"
 fi
 
 print_status "Patching thread.h..."
@@ -639,6 +661,7 @@ if [ -f "$THREAD_H" ] && [ -f "$STUBS_H" ]; then
     print_success "Patched thread.h"
 else
     print_error "Could not find thread.h or stubs header"
+    exit 1
 fi
 
 print_status "Patching thread files (Python)..."
@@ -656,9 +679,9 @@ else
 fi
 
 print_status "Configuring Rizin..."
-rm -rf "${BUILD_DIR}"
 meson setup "${BUILD_DIR}" \
     --cross-file "${CROSS_FILE}" \
+    --buildtype=release \
     --default-library=static \
     --prefer-static \
     -Dstatic_runtime=true \
@@ -673,8 +696,8 @@ meson setup "${BUILD_DIR}" \
     -Duse_sys_pcre2=disabled \
     -Duse_sys_lzma=disabled \
     -Duse_sys_libzstd=disabled \
-    -Duse_lzma=false \
-    -Duse_zlib=false \
+    -Duse_lzma=true \
+    -Duse_zlib=true \
     -Denable_tests=false \
     -Denable_rz_test=false \
     -Dcli=enabled \
@@ -691,6 +714,10 @@ find "${BUILD_DIR}" -name "*.ninja" -type f | while read ninja_file; do
     sed -i 's/ --import-memory//g' "$ninja_file"
 done
 print_success "Pthread flags removed"
+
+# The helper executables also pull in core/task.c and socket references.
+# Link the same compatibility object without exporting the session ABI there.
+sed -i -E '/^build binrz\/rz-.*\.js: c_LINKER /s@ \| @ binrz/rizin/rizin.js.p/rzweb_emscripten_stubs.c.o | @' "${BUILD_DIR}/build.ninja"
 
 print_status "Patching rz_userconf.h..."
 USERCONF="${BUILD_DIR}/rz_userconf.h"
@@ -719,17 +746,26 @@ mkdir -p "${OUTPUT_DIR}"
 for tool in rizin rz-bin rz-asm rz-hash rz-diff rz-find rz-ax; do
     for ext in wasm js; do
         src="binrz/${tool}/${tool}.${ext}"
-        [ -f "$src" ] && cp "$src" "${OUTPUT_DIR}/" && print_success "${tool}.${ext}"
+        if [ ! -f "$src" ]; then
+            print_error "Missing build output $src"
+            exit 1
+        fi
+        cp "$src" "${OUTPUT_DIR}/"
+        print_success "${tool}.${ext}"
     done
 done
 echo "${RIZIN_VERSION}" > "${OUTPUT_DIR}/VERSION"
+variant=stock
+if [ "${ENABLE_JSDEC}" = "1" ]; then variant=jsdec; fi
+JSDEC_DIR="$JSDEC_DIR" python3 "${SCRIPT_DIR}/package_runtime.py" "${BUILD_DIR}" "${OUTPUT_DIR}" "$variant"
 
-if command -v zip >/dev/null; then
-    print_status "Creating ZIP..."
-    ZIP_NAME="rizin-${RIZIN_VERSION}-wasm.zip"
-    (cd "${OUTPUT_DIR}" && zip -r "../${ZIP_NAME}" .)
-    print_success "Created ${ZIP_NAME}"
-fi
+ZIP_NAME="rizin-${RIZIN_VERSION}-wasm.zip"
+if [ "$variant" = jsdec ]; then ZIP_NAME="rizin-${RIZIN_VERSION}-jsdec-wasm.zip"; fi
+checks=(--check-sources)
+# other tool versions can be tried, but only the pinned ones make a release.
+if [ "$EMSDK_VERSION" != 3.1.50 ] || [ "$JSDEC_VERSION" != 0.9.0 ]; then checks+=(--unpinned); fi
+python3 "${SCRIPT_DIR}/verify_runtime.py" "${checks[@]}" "${OUTPUT_DIR}" "${OUTPUT_DIR}/../${ZIP_NAME}"
+print_success "Created ${ZIP_NAME}"
 
 echo ""
 print_success "Build complete! Output: ${OUTPUT_DIR}"

@@ -1,0 +1,1140 @@
+diff --git a/librz/arch/fcn.c b/librz/arch/fcn.c
+index 60ac250..9f28c7b 100644
+--- a/librz/arch/fcn.c
++++ b/librz/arch/fcn.c
+@@ -2090,10 +2090,8 @@ RZ_API bool rz_analysis_function_set_type_str(RzAnalysis *a, RZ_NONNULL RzAnalys
+ 		RZ_LOG_ERROR("Parsed function signature should not be NULL\n");
+ 		return false;
+ 	}
+-	RzCallable *callable = rz_type_callable_clone(result->callable);
+-	if (!callable) {
+-		return false;
+-	}
++	RzCallable *callable = result->callable;
++	rz_type_free(result);
+ 	rz_type_func_delete(a->typedb, callable->name);
+ 	rz_type_func_delete(a->typedb, f->name);
+ 	free(callable->name);
+diff --git a/librz/arch/serialize_analysis.c b/librz/arch/serialize_analysis.c
+index 64e088c..4bf8f93 100644
+--- a/librz/arch/serialize_analysis.c
++++ b/librz/arch/serialize_analysis.c
+@@ -716,31 +716,26 @@ RZ_API RZ_OWN RzAnalysisVar *rz_serialize_analysis_var_load(
+ 		goto beach;
+ 	}
+ 
+-	if (origin_kind == RZ_ANALYSIS_VAR_ORIGIN_NONE) {
+-		ret = rz_analysis_function_set_var(fcn, &storage, vartype, 0, name);
+-		rz_type_free(vartype);
+-	} else {
+-		ret = RZ_NEW0(RzAnalysisVar);
+-		if (!ret) {
+-			goto beach;
+-		}
+-		ret->name = rz_str_dup(name);
+-		ret->type = vartype;
+-		ret->fcn = fcn;
+-		rz_mem_copy(&ret->storage, sizeof(RzAnalysisVarStorage), &storage, sizeof(RzAnalysisVarStorage));
+-		// the debug info may be missing or another one by now
+-		RzAnalysisDebugInfo *debug_info = ctx->analysis->debug_info;
+-		if (origin_kind == RZ_ANALYSIS_VAR_ORIGIN_DWARF && debug_info) {
+-			ret->origin.dw_var = ht_up_find(debug_info->variable_by_offset, dw_var, NULL);
+-		}
+-		if (origin_kind != RZ_ANALYSIS_VAR_ORIGIN_DWARF || ret->origin.dw_var) {
+-			ret->origin.kind = origin_kind;
+-		}
+-		ret = rz_analysis_function_add_var(fcn, ret);
+-	}
++	ret = rz_analysis_var_new();
+ 	if (!ret) {
++		rz_type_free(vartype);
+ 		goto beach;
+ 	}
++	ret->name = rz_str_dup(name);
++	ret->type = vartype;
++	ret->fcn = fcn;
++	ret->storage = storage;
++	rz_analysis_var_storage_poolify(fcn->analysis, &ret->storage);
++	// the debug info may be missing or another one by now
++	RzAnalysisDebugInfo *debug_info = ctx->analysis->debug_info;
++	if (origin_kind == RZ_ANALYSIS_VAR_ORIGIN_DWARF && debug_info) {
++		ret->origin.dw_var = ht_up_find(debug_info->variable_by_offset, dw_var, NULL);
++	}
++	if (origin_kind != RZ_ANALYSIS_VAR_ORIGIN_DWARF || ret->origin.dw_var) {
++		ret->origin.kind = origin_kind;
++	}
++	// the function was saved with all of these, so none replaces another
++	rz_pvector_push(&fcn->vars, ret);
+ 
+ 	ret->kind = k;
+ 	ret->manual_name = manual_name;
+@@ -1141,6 +1136,12 @@ static void function_store(RZ_NONNULL Sdb *db, const char *key, RzAnalysisFuncti
+ 	if (function->manual_type) {
+ 		pj_kb(j, "manual_type", true);
+ 	}
++	if (function->has_debuginfo) {
++		pj_kb(j, "debuginfo", true);
++	}
++	if (function->is_variadic) {
++		pj_kb(j, "variadic", true);
++	}
+ 
+ 	pj_ka(j, "bbs");
+ 	rz_pvector_foreach (function->bbs, vit) {
+@@ -1204,6 +1205,8 @@ enum {
+ 	FUNCTION_FIELD_NORETURN,
+ 	FUNCTION_FIELD_MANUAL_NAME,
+ 	FUNCTION_FIELD_MANUAL_TYPE,
++	FUNCTION_FIELD_DEBUGINFO,
++	FUNCTION_FIELD_VARIADIC,
+ 	FUNCTION_FIELD_BBS,
+ 	FUNCTION_FIELD_IMPORTS,
+ 	FUNCTION_FIELD_VARS,
+@@ -1315,6 +1318,12 @@ static bool function_load_cb(void *user, const SdbKv *kv) {
+ 		case FUNCTION_FIELD_MANUAL_TYPE:
+ 			function->manual_type = child->type == RZ_JSON_BOOLEAN && child->num.u_value;
+ 			break;
++		case FUNCTION_FIELD_DEBUGINFO:
++			function->has_debuginfo = child->type == RZ_JSON_BOOLEAN && child->num.u_value;
++			break;
++		case FUNCTION_FIELD_VARIADIC:
++			function->is_variadic = child->type == RZ_JSON_BOOLEAN && child->num.u_value;
++			break;
+ 		case FUNCTION_FIELD_BBS: {
+ 			if (child->type != RZ_JSON_ARRAY) {
+ 				break;
+@@ -1435,6 +1444,8 @@ RZ_API bool rz_serialize_analysis_functions_load(RZ_NONNULL Sdb *db, RZ_NONNULL
+ 	rz_key_parser_add(ctx.parser, "noreturn", FUNCTION_FIELD_NORETURN);
+ 	rz_key_parser_add(ctx.parser, "manual_name", FUNCTION_FIELD_MANUAL_NAME);
+ 	rz_key_parser_add(ctx.parser, "manual_type", FUNCTION_FIELD_MANUAL_TYPE);
++	rz_key_parser_add(ctx.parser, "debuginfo", FUNCTION_FIELD_DEBUGINFO);
++	rz_key_parser_add(ctx.parser, "variadic", FUNCTION_FIELD_VARIADIC);
+ 	rz_key_parser_add(ctx.parser, "bbs", FUNCTION_FIELD_BBS);
+ 	rz_key_parser_add(ctx.parser, "imports", FUNCTION_FIELD_IMPORTS);
+ 	rz_key_parser_add(ctx.parser, "vars", FUNCTION_FIELD_VARS);
+diff --git a/librz/arch/var.c b/librz/arch/var.c
+index b3a89cf..2db496a 100644
+--- a/librz/arch/var.c
++++ b/librz/arch/var.c
+@@ -1872,7 +1872,7 @@ RZ_API char *rz_analysis_fcn_format_sig(RZ_NONNULL RzAnalysis *analysis, RZ_NONN
+ 			if (i == argc - 1) {
+ 				comma = false;
+ 			}
+-			const char *sp = type->kind == RZ_TYPE_KIND_POINTER ? "" : " ";
++			const char *sp = type->kind == RZ_TYPE_KIND_POINTER && !rz_str_endswith(type_str, "]") ? "" : " ";
+ 			rz_strbuf_appendf(buf, "%s%s%s%s", type_str, sp, name, comma ? ", " : "");
+ 			free(type_str);
+ 		}
+diff --git a/librz/type/parser/c_cpp_parser.c b/librz/type/parser/c_cpp_parser.c
+index a7e219d..db35d8d 100644
+--- a/librz/type/parser/c_cpp_parser.c
++++ b/librz/type/parser/c_cpp_parser.c
+@@ -87,6 +87,14 @@ struct rz_type_parser_t {
+ 	CParserState *state;
+ };
+ 
++void c_parser_read_library(RzTypeParser *parser, bool library) {
++	parser->state->library = library;
++}
++
++void c_parser_read_names(RzTypeParser *parser, Sdb *names) {
++	parser->state->names = names;
++}
++
+ void c_parser_use_db(RzTypeParser *parser, const RzTypeDB *typedb) {
+ 	parser->state->typedb = typedb;
+ }
+@@ -365,9 +373,160 @@ RZ_API void rz_type_parse_reset(RzTypeDB *typedb) {
+ 	c_parser_use_db(typedb->parser, typedb);
+ }
+ 
++#define ODD_NAME "rz_odd_name_"
++
++// `anonymous struct 0` stands for a type without a name
++static size_t nameless_length(const char *text) {
++	static const char *const prefixes[] = { "anonymous struct ", "anonymous union ", "anonymous enum " };
++	for (size_t i = 0; i < RZ_ARRAY_SIZE(prefixes); i++) {
++		if (rz_str_startswith(text, prefixes[i])) {
++			const size_t prefix = strlen(prefixes[i]);
++			const size_t digits = strspn(text + prefix, "0123456789");
++			const char end = text[prefix + digits];
++			return digits && !isalnum((ut8)end) && end != '_' ? prefix + digits : 0;
++		}
++	}
++	return 0;
++}
++
++// the grammar reads `long unsigned int`, `struct a` and `char *`, but not `complex double`
++static bool is_c_name(const char *name) {
++	static const char *const words[] = {
++		"const", "struct", "union", "enum", "signed", "unsigned", "long", "short", "int", "char", "float", "double"
++	};
++	for (;;) {
++		size_t length = 0;
++		while (isalnum((ut8)name[length]) || name[length] == '_') {
++			length++;
++		}
++		const char *next = name + length;
++		if (*next != ' ' || (!isalnum((ut8)next[1]) && next[1] != '_')) {
++			return length && !next[strspn(next, " *")];
++		}
++		size_t i = 0;
++		while (i < RZ_ARRAY_SIZE(words) && (strlen(words[i]) != length || strncmp(name, words[i], length))) {
++			i++;
++		}
++		if (i == RZ_ARRAY_SIZE(words)) {
++			return false;
++		}
++		name = next + 1;
++	}
++}
++
++// where a name ends at the latest: at a comma or bracket that belongs to the text around it
++static size_t name_limit(const char *text) {
++	int depth = 0, angles = 0; // angle brackets only count outside of others
++	size_t at = 0;
++	for (; text[at]; at++) {
++		if (strchr("([{", text[at])) {
++			depth++;
++		} else if (strchr(")]}", text[at])) {
++			if (!depth) {
++				break;
++			}
++			depth--;
++		} else if (depth) {
++			continue;
++		} else if (rz_str_startswith(text + at, "operator") && !(at && (isalnum((ut8)text[at - 1]) || text[at - 1] == '_'))) {
++			at += strlen("operator") - 1;
++			at += strspn(text + at + 1, "<>=-,");
++		} else if (text[at] == '<') {
++			angles++;
++		} else if (text[at] == '>' && angles && text[at - 1] != '-') {
++			angles--;
++		} else if (text[at] == ',' && !angles) {
++			break;
++		}
++	}
++	return at;
++}
++
++// length of the longest type name at the start of the text that the grammar can't read, like `pair<int, char>`
++static size_t odd_name_length(CParserState *state, const char *text) {
++	size_t length = name_limit(text);
++	char *name = rz_str_ndup(text, length);
++	for (; length; length--) {
++		if (text[length] && !strchr(" *[](),", text[length])) {
++			continue;
++		}
++		name[length] = '\0';
++		if (!is_c_name(name) && (ht_sp_find(state->types, name, NULL) || (state->names && sdb_exists(state->names, name)))) {
++			break;
++		}
++	}
++	free(name);
++	return length ? length : nameless_length(text);
++}
++
++// write such names as identifiers made of their bytes
++static char *hide_odd_names(CParserState *state, const char *text) {
++	RzStrBuf *sb = rz_strbuf_new(NULL);
++	while (*text) {
++		size_t length = odd_name_length(state, text);
++		if (length) {
++			rz_strbuf_append(sb, ODD_NAME);
++			for (size_t i = 0; i < length; i++) {
++				rz_strbuf_appendf(sb, "%02x", (ut8)text[i]);
++			}
++		} else {
++			// the next name starts after a space or a parenthesis
++			length = strcspn(text, " (");
++			length += text[length] != '\0';
++			rz_strbuf_append_n(sb, text, length);
++		}
++		text += length;
++	}
++	return rz_strbuf_drain(sb);
++}
++
++static void restore_odd_names(RzType *type) {
++	switch (type->kind) {
++	case RZ_TYPE_KIND_IDENTIFIER: {
++		char *name = type->identifier.name;
++		if (rz_str_startswith(name, ODD_NAME)) {
++			const int length = rz_hex_str2bin(name + strlen(ODD_NAME), (ut8 *)name);
++			name[RZ_MAX(length, 0)] = '\0';
++		}
++		break;
++	}
++	case RZ_TYPE_KIND_POINTER:
++		restore_odd_names(type->pointer.type);
++		break;
++	case RZ_TYPE_KIND_ARRAY:
++		restore_odd_names(type->array.type);
++		break;
++	case RZ_TYPE_KIND_CALLABLE: {
++		void **it;
++		rz_pvector_foreach (type->callable->args, it) {
++			restore_odd_names(((RzCallableArg *)*it)->type);
++		}
++		if (type->callable->ret) {
++			restore_odd_names(type->callable->ret);
++		}
++		break;
++	}
++	}
++}
++
++// `int (*name)(int)` and `int name(int)`, but not `int (*)(int)`
++static bool is_named_function(const char *code) {
++	const char *p = strchr(code, '(');
++	if (!p) {
++		return false;
++	}
++	if (p == code || !isalnum((ut8)p[-1])) {
++		p += strspn(p, "(* ");
++	}
++	return isalpha((ut8)*p) || *p == '_' || *p == '(';
++}
++
++static RzType *type_parse_expression(RzTypeParser *parser, const char *code, char **error_msg);
++
+ /**
+- * \brief Parses the single C type definition.
+- * \brief Struct member offsets are set to 0. (temporary: see parse_struct_node() in librz/type/parser/types_parser.c)
++ * \brief parses a single C type, as rz_type_as_string() writes it
++ *
++ * Struct member offsets are set to 0. (temporary: see parse_struct_node() in librz/type/parser/types_parser.c)
+  *
+  * \param parser RzTypeParser parser instance
+  * \param code The C type itself
+@@ -375,6 +534,36 @@ RZ_API void rz_type_parse_reset(RzTypeDB *typedb) {
+  */
+ RZ_API RZ_OWN RzType *rz_type_parse_string_single(RzTypeParser *parser, const char *code, char **error_msg) {
+ 	rz_return_val_if_fail(parser && code, NULL);
++	char *text = hide_odd_names(parser->state, code);
++	if (!text) {
++		return NULL;
++	}
++	RzType *type = NULL;
++	if (strchr(text, '(')) {
++		// the functions in it are part of the type, not of the list of functions
++		HtSP *callables = parser->state->callables;
++		parser->state->callables = ht_sp_new(HT_STR_DUP, NULL, (HtSPFreeValue)rz_type_callable_free);
++		if (is_named_function(text)) {
++			char *declaration = rz_str_newf("%s;", text);
++			type = rz_type_parse_string_declaration_single(parser, declaration, NULL);
++			free(declaration);
++		}
++		if (!type) {
++			type = type_parse_expression(parser, text, error_msg);
++		}
++		ht_sp_free(parser->state->callables);
++		parser->state->callables = callables;
++	} else {
++		type = type_parse_expression(parser, text, error_msg);
++	}
++	if (type) {
++		restore_odd_names(type);
++	}
++	free(text);
++	return type;
++}
++
++static RzType *type_parse_expression(RzTypeParser *parser, const char *code, char **error_msg) {
+ 	if (error_msg) {
+ 		*error_msg = NULL;
+ 	}
+@@ -521,7 +710,8 @@ RZ_API RZ_OWN RzType *rz_type_parse_string_declaration_single(RzTypeParser *pars
+ 	for (i = 0; i < root_node_child_count; i++) {
+ 		parser_debug(parser->state, "Processing %d child...\n", i);
+ 		TSNode child = ts_node_named_child(root_node, i);
+-		if (!parse_declaration_node(parser->state, child, code, &tpair)) {
++		result = parse_declaration_node(parser->state, child, code, &tpair);
++		if (!result) {
+ 			break;
+ 		}
+ 	}
+@@ -551,5 +741,7 @@ RZ_API RZ_OWN RzType *rz_type_parse_string_declaration_single(RzTypeParser *pars
+ 	c_parser_state_reset_keep_ht(parser->state);
+ 	ts_tree_delete(tree);
+ 	ts_parser_delete(tsparser);
+-	return tpair ? tpair->type : NULL;
++	RzType *ret = tpair && !result ? tpair->type : NULL;
++	free(tpair);
++	return ret;
+ }
+diff --git a/librz/type/parser/types_parser.c b/librz/type/parser/types_parser.c
+index 3b3e338..57fd623 100644
+--- a/librz/type/parser/types_parser.c
++++ b/librz/type/parser/types_parser.c
+@@ -509,10 +509,24 @@ void parser_warning(CParserState *state, const char *fmt, ...) {
+ 	va_end(ap);
+ }
+ 
++// the list of functions gets a copy, so removing an entry there leaves the type intact
++static bool list_callable(CParserState *state, const RzCallable *callable) {
++	RzType copy = { .kind = RZ_TYPE_KIND_CALLABLE, .callable = rz_type_callable_clone(callable) };
++	if (!copy.callable) {
++		return false;
++	}
++	if (!c_parser_callable_type_store(state, callable->name, &copy)) {
++		rz_type_callable_free(copy.callable);
++		return false;
++	}
++	return true;
++}
++
+ static bool is_abstract_declarator(const char *declarator) {
+ 	return !strcmp(declarator, "abstract_pointer_declarator") ||
+ 		!strcmp(declarator, "abstract_array_declarator") ||
+-		!strcmp(declarator, "abstract_function_declarator");
++		!strcmp(declarator, "abstract_function_declarator") ||
++		!strcmp(declarator, "abstract_parenthesized_declarator");
+ }
+ 
+ static bool is_declarator(const char *declarator) {
+@@ -954,7 +968,10 @@ int parse_struct_node(CParserState *state, TSNode node, const char *text, Parser
+ 		}
+ 
+ 		// We could have multiple declarator members of the same type
++		RzType *declared = membtpair->type;
+ 		do {
++			// `int *a, b;` has one pointer
++			membtpair->type = rz_type_clone(declared);
+ 			// First we extract the identifier
+ 			free(real_identifier);
+ 			real_identifier = ts_node_sub_string(field_declarator, text);
+@@ -1058,11 +1075,12 @@ int parse_struct_node(CParserState *state, TSNode node, const char *text, Parser
+ 				free(wrong);
+ 			}
+ 			field_declarator = ts_node_next_named_sibling(field_declarator);
++			rz_type_free(membtpair->type);
+ 		} while (!ts_node_is_null(field_declarator));
+ 		// The member type is cloned into each declarator above, so the
+ 		// type pair built for this field is no longer needed. Its btype
+ 		// is borrowed from the type database, only the type is owned.
+-		rz_type_free(membtpair->type);
++		rz_type_free(declared);
+ 		free(membtpair);
+ 	}
+ 	// If parsing successfull completed - we store the state
+@@ -1256,7 +1274,10 @@ int parse_union_node(CParserState *state, TSNode node, const char *text, ParserT
+ 		}
+ 
+ 		// We could have multiple declarator members of the same type
++		RzType *declared = membtpair->type;
+ 		do {
++			// `int *a, b;` has one pointer
++			membtpair->type = rz_type_clone(declared);
+ 			// First we extract the identifier
+ 			free(real_identifier);
+ 			real_identifier = ts_node_sub_string(field_declarator, text);
+@@ -1354,11 +1375,12 @@ int parse_union_node(CParserState *state, TSNode node, const char *text, ParserT
+ 				parser_debug(state, "Appended member \"%s\" into union \"%s\"\n", membname, name);
+ 			}
+ 			field_declarator = ts_node_next_named_sibling(field_declarator);
++			rz_type_free(membtpair->type);
+ 		} while (!ts_node_is_null(field_declarator));
+ 		// The member type is cloned into each declarator above, so the
+ 		// type pair built for this field is no longer needed. Its btype
+ 		// is borrowed from the type database, only the type is owned.
+-		rz_type_free(membtpair->type);
++		rz_type_free(declared);
+ 		free(membtpair);
+ 	}
+ 	// If parsing successfull completed - we store the state
+@@ -1659,8 +1681,10 @@ int parse_typedef_node(CParserState *state, TSNode node, const char *text, Parse
+ 		return -1;
+ 	}
+ 
++	RzType *declared = type_pair->type;
+ 	do {
+ 		// Then we augment resulting type field with the data from parsed declarator
++		type_pair->type = rz_type_clone(declared);
+ 		char *typedef_name = NULL;
+ 		if (parse_type_declarator_node(state, typedef_declarator, text, &type_pair, &typedef_name)) {
+ 			parser_error(state, "ERROR: parsing typedef declarator\n");
+@@ -1673,6 +1697,16 @@ int parse_typedef_node(CParserState *state, TSNode node, const char *text, Parse
+ 		// use the RzType identifier instead;
+ 		const char *base_type_name = rz_type_identifier(type_pair->type);
+ 		parser_debug(state, "typedef \"%s\" -> \"%s\"\n", typedef_name, base_type_name);
++		if (type_pair->type->kind == RZ_TYPE_KIND_IDENTIFIER &&
++			type_pair->type->identifier.kind != RZ_TYPE_IDENTIFIER_KIND_UNSPECIFIED &&
++			!strcmp(typedef_name, base_type_name) &&
++			(type_pair->btype || c_parser_base_type_is_opaque(state, typedef_name))) {
++			// "typedef struct foo foo": the name already stands for that type
++			free(typedef_name);
++			*tpair = type_pair;
++			typedef_declarator = ts_node_next_named_sibling(typedef_declarator);
++			continue;
++		}
+ 		ParserTypePair *typedef_pair = c_parser_new_typedef(state, typedef_name, base_type_name);
+ 		if (!typedef_pair) {
+ 			parser_error(state, "Error forming RzType and RzBaseType pair out of typedef: \"%s\"\n", typedef_name);
+@@ -1747,6 +1781,10 @@ int parse_type_node_single(CParserState *state, TSNode node, const char *text, P
+ 			return -1;
+ 		}
+ 	}
++	// native forgets the const of named types, its libraries are still read that way
++	if (!result && is_const && !state->library && (*tpair)->type->kind == RZ_TYPE_KIND_IDENTIFIER) {
++		(*tpair)->type->identifier.is_const = true;
++	}
+ 	// Another case where there is a declaration clause
+ 	// In this case we should drop the declaration itself
+ 	// and parse only the corresponding type
+@@ -1776,10 +1814,6 @@ int parse_parameter_list(CParserState *state, TSNode paramlist, const char *text
+ 		return -1;
+ 	}
+ 	int paramlist_child_count = ts_node_named_child_count(paramlist);
+-	if (paramlist_child_count < 1) {
+-		node_malformed_error(state, paramlist, text, "parameter_list");
+-		return -1;
+-	}
+ 	int i;
+ 	for (i = 0; i < paramlist_child_count; i++) {
+ 		parser_debug(state, "parameter_list: processing %d field...\n", i);
+@@ -1792,8 +1826,7 @@ int parse_parameter_list(CParserState *state, TSNode paramlist, const char *text
+ 			return -1;
+ 		}
+ 		if (!strcmp(node_type, "variadic_parameter")) {
+-			// This is a variadic parameter "...", let's ignore it for now
+-			parser_debug(state, "Processing variadic parameter, ignoring for now...\n", i);
++			(*tpair)->type->callable->has_unspecified_parameters = true;
+ 			continue;
+ 		}
+ 		char *identifier = NULL;
+@@ -1942,6 +1975,7 @@ int parse_type_abstract_declarator_node(CParserState *state, TSNode node, const
+ 		// It also can contain the following abstract declarators as a child:
+ 		// - abstract_array_declarator
+ 		// - abstract_pointer_declarator
++		// - abstract_parenthesized_declarator
+ 		TSNode array_declarator = ts_node_child_by_field_name(node, "declarator", 10);
+ 		if (!ts_node_is_null(array_declarator)) {
+ 			const char *declarator_type = ts_node_type(array_declarator);
+@@ -1957,25 +1991,13 @@ int parse_type_abstract_declarator_node(CParserState *state, TSNode node, const
+ 		} else {
+ 			result = 0;
+ 		}
++	} else if (!strcmp(node_type, "abstract_parenthesized_declarator")) {
++		TSNode declarator = ts_node_named_child(node, 0);
++		result = ts_node_is_null(declarator) ? 0 : parse_type_abstract_declarator_node(state, declarator, text, tpair);
+ 	} else if (!strcmp(node_type, "abstract_function_declarator")) {
+ 		// It can only contain two nodes:
+-		// - abstract_parenthesized_declarator (usually empty)
++		// - abstract_parenthesized_declarator, with the pointer to the function
+ 		// - parameter_list
+-		int function_node_child_count = ts_node_named_child_count(node);
+-		if (function_node_child_count != 1) {
+-			node_malformed_error(state, node, text, "abstract_function_declarator");
+-			return -1;
+-		}
+-		TSNode parenthesized_declarator = ts_node_child_by_field_name(node, "declarator", 10);
+-		if (ts_node_is_null(parenthesized_declarator) || !ts_node_is_named(parenthesized_declarator)) {
+-			node_malformed_error(state, parenthesized_declarator, text, "parenthesized_declarator");
+-			return -1;
+-		}
+-		const char *declarator_type = ts_node_type(parenthesized_declarator);
+-		if (strcmp(declarator_type, "parenthesized_declarator")) {
+-			node_malformed_error(state, parenthesized_declarator, text, "parenthesized_declarator");
+-			return -1;
+-		}
+ 		// Parsing parameters list
+ 		TSNode parameter_list = ts_node_child_by_field_name(node, "parameters", 10);
+ 		if (ts_node_is_null(parameter_list) || !ts_node_is_named(parameter_list)) {
+@@ -1988,26 +2010,28 @@ int parse_type_abstract_declarator_node(CParserState *state, TSNode node, const
+ 			return -1;
+ 		}
+ 		// Generate a sequential function type name if it's not specified
+-		const char *name = c_parser_new_anonymous_callable_name(state);
+-		RzType *parent_type = (*tpair)->type;
+-		(*tpair)->type = c_parser_new_callable(state, name);
+-		if (!(*tpair)->type) {
+-			parser_error(state, "ERROR: creating new callable type: \"%s\"\n", name);
+-			return -1;
+-		}
+-
+-		result = parse_parameter_list(state, parameter_list, text, tpair);
+-		if (result) {
+-			parser_error(state, "ERROR: parsing parameters for callable type: \"%s\"\n", name);
++		RzType *naked_callable = c_parser_new_naked_callable(state);
++		if (!naked_callable) {
++			parser_error(state, "ERROR: creating naked callable type\n");
+ 			return -1;
+ 		}
+ 		// The previously fetched type in this case is the callable return type
+-		(*tpair)->type->callable->ret = parent_type;
+-		if (!c_parser_callable_type_store(state, name, (*tpair)->type)) {
+-			parser_error(state, "ERROR: storing the new callable type: \"%s\"\n", name);
++		naked_callable->callable->ret = (*tpair)->type;
++		naked_callable->callable->name = c_parser_new_anonymous_callable_name(state);
++		(*tpair)->type = naked_callable;
++		if (parse_parameter_list(state, parameter_list, text, tpair)) {
++			parser_error(state, "ERROR: parsing parameters for callable type: \"%s\"\n", naked_callable->callable->name);
+ 			return -1;
+ 		}
++		list_callable(state, naked_callable->callable);
+ 		result = 0;
++		TSNode parenthesized = ts_node_child_by_field_name(node, "declarator", 10);
++		if (!ts_node_is_null(parenthesized) && ts_node_named_child_count(parenthesized)) {
++			TSNode inner = ts_node_named_child(parenthesized, 0);
++			if (is_abstract_declarator(ts_node_type(inner))) {
++				result = parse_type_abstract_declarator_node(state, inner, text, tpair);
++			}
++		}
+ 	}
+ 	return result;
+ }
+@@ -2222,7 +2246,8 @@ int parse_type_declarator_node(CParserState *state, TSNode node, const char *tex
+ 		}
+ 		// Restore the true parent type
+ 		(*tpair)->type = parent_type;
+-		if (!c_parser_callable_type_store(state, *identifier, naked_callable)) {
++		// `int (*read)(int)` does not declare read()
++		if (!list_callable(state, naked_callable->callable) && is_identifier(declarator_type)) {
+ 			parser_error(state, "ERROR: storing the new callable type: \"%s\"\n", *identifier);
+ 			return -1;
+ 		}
+@@ -2437,6 +2462,9 @@ int parse_type_nodes_save(CParserState *state, TSNode node, const char *text) {
+ 	}
+ 
+ 	if (tpair) {
++		if (tpair->type && tpair->type->kind == RZ_TYPE_KIND_CALLABLE) {
++			rz_type_callable_free(tpair->type->callable);
++		}
+ 		rz_type_free(tpair->type);
+ 		free(tpair);
+ 	}
+diff --git a/librz/type/parser/types_parser.h b/librz/type/parser/types_parser.h
+index 3d8f4fe..4769c6a 100644
+--- a/librz/type/parser/types_parser.h
++++ b/librz/type/parser/types_parser.h
+@@ -10,6 +10,8 @@ typedef struct {
+ 
+ typedef struct {
+ 	bool verbose;
++	bool library; ///< reading a type library
++	Sdb *names; ///< has the names of all types that are being read
+ 	const RzTypeDB *typedb; ///< for the sizes of types
+ 	HtSP *types;
+ 	HtSP *callables;
+@@ -27,6 +29,8 @@ typedef struct {
+ 
+ CParserState *c_parser_state_new(HtSP *base_types, HtSP *callable_types);
+ void c_parser_state_free(CParserState *state);
++void c_parser_read_library(RzTypeParser *parser, bool library);
++void c_parser_read_names(RzTypeParser *parser, Sdb *names);
+ void c_parser_use_db(RzTypeParser *parser, const RzTypeDB *typedb);
+ 
+ int parse_type_nodes_save(CParserState *state, TSNode node, const char *text);
+@@ -45,6 +49,7 @@ void parser_warning(CParserState *state, const char *fmt, ...);
+ RzBaseType *c_parser_base_type_find(CParserState *state, RZ_NONNULL const char *name);
+ bool c_parser_base_type_is_forward_definition(CParserState *state, RZ_NONNULL const char *name);
+ bool c_parser_base_type_exists(CParserState *state, RZ_NONNULL const char *name);
++bool c_parser_base_type_is_opaque(CParserState *state, RZ_NONNULL const char *name);
+ bool c_parser_base_type_store(CParserState *state, RZ_NONNULL const char *name, ParserTypePair *tpair);
+ bool c_parser_forward_definition_store(CParserState *state, RZ_NONNULL const char *name);
+ bool c_parser_forward_definition_remove(CParserState *state, RZ_NONNULL const char *name);
+diff --git a/librz/type/parser/types_storage.c b/librz/type/parser/types_storage.c
+index be97b3d..0ae14de 100644
+--- a/librz/type/parser/types_storage.c
++++ b/librz/type/parser/types_storage.c
+@@ -33,17 +33,29 @@ bool c_parser_base_type_exists(CParserState *state, RZ_NONNULL const char *name)
+ 	return c_parser_base_type_find(state, name) != NULL;
+ }
+ 
++// "typedef struct foo foo" without a body, like the handles of many libraries
++bool c_parser_base_type_is_opaque(CParserState *state, RZ_NONNULL const char *name) {
++	const RzBaseType *type = c_parser_base_type_find(state, name);
++	return type && type->kind == RZ_BASE_TYPE_KIND_TYPEDEF && type->type &&
++		type->type->kind == RZ_TYPE_KIND_IDENTIFIER && !strcmp(type->type->identifier.name, name);
++}
++
++// an opaque name is free for the body that follows
++static bool is_defined(CParserState *state, const char *name) {
++	return c_parser_base_type_exists(state, name) && !c_parser_base_type_is_opaque(state, name);
++}
++
+ bool c_parser_base_type_store(CParserState *state, RZ_NONNULL const char *name, ParserTypePair *tpair) {
+ 	rz_return_val_if_fail(state && name && tpair && tpair->btype, -1);
+ 
+-	if (c_parser_base_type_exists(state, name)) {
++	if (is_defined(state, name)) {
+ 		// We don't create the type if it exists already in the parser
+ 		// state with the same name
+ 		return false;
+ 	}
+ 
+ 	// We store only RzBaseType part of the type pair
+-	ht_sp_insert(state->types, name, tpair->btype);
++	ht_sp_update(state->types, name, tpair->btype);
+ 	return true;
+ }
+ 
+@@ -271,7 +283,7 @@ RZ_OWN ParserTypePair *c_parser_new_structure_naked_type(CParserState *state, RZ
+ RZ_OWN ParserTypePair *c_parser_new_structure_type(CParserState *state, RZ_NONNULL const char *name, size_t members_count) {
+ 	rz_return_val_if_fail(state && name, NULL);
+ 
+-	if (c_parser_base_type_exists(state, name)) {
++	if (is_defined(state, name)) {
+ 		// We don't create the structure if it exists already in the parser
+ 		// state with the same name
+ 		parser_error(state, "Structure type \"%s\" already exists\n", name);
+@@ -340,7 +352,7 @@ RZ_OWN ParserTypePair *c_parser_get_structure_type(CParserState *state, RZ_NONNU
+ RZ_OWN ParserTypePair *c_parser_new_structure_forward_definition(CParserState *state, RZ_NONNULL const char *name) {
+ 	rz_return_val_if_fail(state && name, NULL);
+ 
+-	if (c_parser_base_type_exists(state, name)) {
++	if (is_defined(state, name)) {
+ 		// We don't create the structure if it exists already in the parser
+ 		// state with the same name
+ 		return NULL;
+@@ -398,7 +410,7 @@ RZ_OWN ParserTypePair *c_parser_new_union_naked_type(CParserState *state, RZ_NON
+ RZ_OWN ParserTypePair *c_parser_new_union_type(CParserState *state, RZ_NONNULL const char *name, size_t members_count) {
+ 	rz_return_val_if_fail(state && name, NULL);
+ 
+-	if (c_parser_base_type_exists(state, name)) {
++	if (is_defined(state, name)) {
+ 		// We don't create the structure if it exists already in the parser
+ 		// state with the same name
+ 		parser_error(state, "Union type \"%s\" already exists\n", name);
+@@ -468,7 +480,7 @@ RZ_OWN ParserTypePair *c_parser_get_union_type(CParserState *state, RZ_NONNULL c
+ RZ_OWN ParserTypePair *c_parser_new_union_forward_definition(CParserState *state, RZ_NONNULL const char *name) {
+ 	rz_return_val_if_fail(state && name, NULL);
+ 
+-	if (c_parser_base_type_exists(state, name)) {
++	if (is_defined(state, name)) {
+ 		// We don't create the union if it exists already in the parser
+ 		// state with the same name
+ 		return NULL;
+@@ -526,7 +538,7 @@ RZ_OWN ParserTypePair *c_parser_new_enum_naked_type(CParserState *state, RZ_NONN
+ RZ_OWN ParserTypePair *c_parser_new_enum_type(CParserState *state, RZ_NONNULL const char *name, size_t cases_count) {
+ 	rz_return_val_if_fail(state && name, NULL);
+ 
+-	if (c_parser_base_type_exists(state, name)) {
++	if (is_defined(state, name)) {
+ 		// We don't create the structure if it exists already in the parser
+ 		// state with the same name
+ 		parser_error(state, "Enum type \"%s\" already exists\n", name);
+@@ -596,7 +608,7 @@ RZ_OWN ParserTypePair *c_parser_get_enum_type(CParserState *state, RZ_NONNULL co
+ RZ_OWN ParserTypePair *c_parser_new_enum_forward_definition(CParserState *state, RZ_NONNULL const char *name) {
+ 	rz_return_val_if_fail(state && name, NULL);
+ 
+-	if (c_parser_base_type_exists(state, name)) {
++	if (is_defined(state, name)) {
+ 		// We don't create the enum if it exists already in the parser
+ 		// state with the same name
+ 		return NULL;
+@@ -896,26 +908,34 @@ bool c_parser_array_set_subtype(CParserState *state, RZ_BORROW ParserTypePair *t
+ 	return true;
+ }
+ 
+-RZ_OWN char *c_parser_new_anonymous_structure_name(CParserState *state) {
+-	char *name = rz_str_newf("anonymous struct %zu", state->anon.structs);
+-	state->anon.structs++;
++// an opened project can have such names already
++static RZ_OWN char *new_anonymous_name(CParserState *state, const char *kind, size_t *count) {
++	char *name = NULL;
++	do {
++		free(name);
++		name = rz_str_newf("anonymous %s %zu", kind, (*count)++);
++	} while (c_parser_base_type_exists(state, name));
+ 	return name;
+ }
+ 
++RZ_OWN char *c_parser_new_anonymous_structure_name(CParserState *state) {
++	return new_anonymous_name(state, "struct", &state->anon.structs);
++}
++
+ RZ_OWN char *c_parser_new_anonymous_union_name(CParserState *state) {
+-	char *name = rz_str_newf("anonymous union %zu", state->anon.unions);
+-	state->anon.unions++;
+-	return name;
++	return new_anonymous_name(state, "union", &state->anon.unions);
+ }
+ 
+ RZ_OWN char *c_parser_new_anonymous_enum_name(CParserState *state) {
+-	char *name = rz_str_newf("anonymous enum %zu", state->anon.enums);
+-	state->anon.enums++;
+-	return name;
++	return new_anonymous_name(state, "enum", &state->anon.enums);
+ }
+ 
+ RZ_OWN char *c_parser_new_anonymous_callable_name(CParserState *state) {
+-	char *name = rz_str_newf("anonymous function %zu", state->anon.callables);
+-	state->anon.enums++;
++	char *name = NULL;
++	do {
++		free(name);
++		// printed inside of the type, so it has to be an identifier
++		name = rz_str_newf("anonymous_function_%zu", state->anon.callables++);
++	} while (c_parser_callable_type_exists(state, name));
+ 	return name;
+ }
+diff --git a/librz/type/serialize_functions.c b/librz/type/serialize_functions.c
+index b9575b3..662a177 100644
+--- a/librz/type/serialize_functions.c
++++ b/librz/type/serialize_functions.c
+@@ -6,6 +6,8 @@
+ #include <rz_vector.h>
+ #include <rz_type.h>
+ #include <sdb.h>
++#include <tree_sitter/api.h>
++#include <types_parser.h>
+ 
+ /**
+  * Parse a type or take it from the cache if it has been parsed before already.
+@@ -19,7 +21,7 @@ static RzType *parse_type_string_cached(RzTypeParser *parser, HtSP *cache, const
+ 	RzType *r = ht_sp_find(cache, str, NULL);
+ 	if (r) {
+ 		*error_msg = NULL;
+-		return rz_type_clone(r);
++		return rz_type_clone_shallow(r);
+ 	}
+ 	r = rz_type_parse_string_single(parser, str, error_msg);
+ 	if (r) {
+@@ -68,9 +70,12 @@ static RzCallable *get_callable_type(RzTypeDB *typedb, Sdb *sdb, const char *nam
+ 			goto error;
+ 		}
+ 		char arg_name[32];
+-		char *argument_name;
+-		char *argument_type = sdb_anext(values, &argument_name);
+-		if (!argument_name) {
++		char *argument_type = values;
++		// a function pointer has commas in its type, a name has none
++		char *argument_name = strrchr(values, ',');
++		if (argument_name) {
++			*argument_name++ = '\0';
++		} else {
+ 			// Autoname unnamed arguments
+ 			argument_name = rz_strf(arg_name, "arg%d", i);
+ 		}
+@@ -95,23 +100,22 @@ static RzCallable *get_callable_type(RzTypeDB *typedb, Sdb *sdb, const char *nam
+ 		}
+ 	}
+ 
++	// stays unknown without the key
+ 	const char *rettype = sdb_const_get(sdb, rz_strbuf_setf(&key, "func.%s.ret", name));
+-	if (!rettype) {
+-		// best we can do for a broken database
+-		rettype = "void";
+-	}
+-
+-	char *error_msg = NULL;
+-	RzType *ttype = parse_type_string_cached(typedb->parser, type_str_cache, rettype, &error_msg, cache_newly_added);
+-	if (!ttype || error_msg) {
+-		eprintf("error parsing \"%s\" func return type \"%s\": %s \n", name, rettype, error_msg);
+-		free(error_msg);
+-		goto error;
++	if (rettype) {
++		char *error_msg = NULL;
++		RzType *ttype = parse_type_string_cached(typedb->parser, type_str_cache, rettype, &error_msg, cache_newly_added);
++		if (!ttype || error_msg) {
++			eprintf("error parsing \"%s\" func return type \"%s\": %s \n", name, rettype, error_msg);
++			free(error_msg);
++			goto error;
++		}
++		callable->ret = ttype;
+ 	}
+-	callable->ret = ttype;
+ 
+ 	// Optional "noreturn" attribute
+ 	callable->noret = sdb_bool_get(sdb, rz_strbuf_setf(&key, "func.%s.noreturn", name));
++	callable->has_unspecified_parameters = sdb_bool_get(sdb, rz_strbuf_setf(&key, "func.%s.variadic", name));
+ 
+ 	rz_strbuf_fini(&key);
+ 	rz_list_free(cache_newly_added);
+@@ -158,7 +162,9 @@ static bool sdb_load_by_path(RZ_NONNULL RzTypeDB *typedb, RZ_NONNULL const char
+ 		return false;
+ 	}
+ 	Sdb *db = sdb_new(0, path, 0);
++	c_parser_read_library(typedb->parser, true);
+ 	bool result = sdb_load_callables(typedb, db);
++	c_parser_read_library(typedb->parser, false);
+ 	sdb_close(db);
+ 	sdb_free(db);
+ 	return result;
+@@ -171,7 +177,9 @@ static bool sdb_load_from_string(RZ_NONNULL RzTypeDB *typedb, RZ_NONNULL const c
+ 	}
+ 	Sdb *db = sdb_new0();
+ 	sdb_query_lines(db, string);
++	c_parser_read_library(typedb->parser, true);
+ 	bool result = sdb_load_callables(typedb, db);
++	c_parser_read_library(typedb->parser, false);
+ 	sdb_close(db);
+ 	sdb_free(db);
+ 	return result;
+@@ -209,7 +217,8 @@ static void save_callable(const RzTypeDB *typedb, Sdb *sdb, const RzCallable *ca
+ 	rz_pvector_foreach (callable->args, it) {
+ 		RzCallableArg *arg = *it;
+ 		// func.name.arg.N=type,paramN
+-		char *arg_name = rz_str_sanitize_sdb_key(arg->name);
++		char *arg_name = rz_str_dup(rz_str_get(arg->name));
++		rz_str_replace_char(arg_name, ',', '_');
+ 		char *arg_type = rz_type_as_string(typedb, arg->type);
+ 		sdb_set(sdb,
+ 			rz_strbuf_setf(&param_key, "func.%s.arg.%zu", cname, i++),
+@@ -234,6 +243,11 @@ static void save_callable(const RzTypeDB *typedb, Sdb *sdb, const RzCallable *ca
+ 		sdb_bool_set(sdb, noreturn_key, true);
+ 		free(noreturn_key);
+ 	}
++	if (callable->has_unspecified_parameters) {
++		char *variadic_key = rz_str_newf("func.%s.variadic", cname);
++		sdb_bool_set(sdb, variadic_key, true);
++		free(variadic_key);
++	}
+ }
+ 
+ struct typedb_sdb {
+diff --git a/librz/type/serialize_types.c b/librz/type/serialize_types.c
+index b092d39..112afa6 100644
+--- a/librz/type/serialize_types.c
++++ b/librz/type/serialize_types.c
+@@ -6,6 +6,8 @@
+ #include <rz_vector.h>
+ #include <rz_type.h>
+ #include <sdb.h>
++#include <tree_sitter/api.h>
++#include <types_parser.h>
+ 
+ typedef struct {
+ 	RzBaseType *type;
+@@ -33,6 +35,36 @@ static char *get_type_data(Sdb *sdb, const char *type, const char *sname) {
+ 	return members;
+ }
+ 
++// older projects have members like `_vptr.Shape` under a key without the dot
++static char *get_member_data(Sdb *sdb, const char *kind, const char *sname, const char *member) {
++	char *type = rz_str_newf("%s.%s", kind, sname);
++	char *data = get_type_data(sdb, type, member);
++	if (!data) {
++		char *key = rz_str_sanitize_sdb_key(member);
++		data = key ? get_type_data(sdb, type, key) : NULL;
++		free(key);
++	}
++	free(type);
++	return data;
++}
++
++// `type,offset,bitsize` without the bitsize in older projects, a function pointer has commas in its type
++static bool split_member_data(char *data, char **offset, char **bitsize) {
++	char *fields[2] = { NULL, NULL };
++	for (int i = 0; i < 2; i++) {
++		char *comma = strrchr(data, ',');
++		if (!comma || comma[1 + strspn(comma + 1, "0123456789")]) {
++			break;
++		}
++		*comma = '\0';
++		fields[1] = fields[0];
++		fields[0] = comma + 1;
++	}
++	*offset = fields[0];
++	*bitsize = fields[1];
++	return fields[0];
++}
++
+ static TypeFormatPair *get_enum_type(RzTypeDB *typedb, Sdb *sdb, const char *sname) {
+ 	rz_return_val_if_fail(typedb && sdb && RZ_STR_ISNOTEMPTY(sname), NULL);
+ 
+@@ -54,18 +86,13 @@ static TypeFormatPair *get_enum_type(RzTypeDB *typedb, Sdb *sdb, const char *sna
+ 
+ 	char *cur;
+ 	sdb_aforeach(cur, members) {
+-		char *val_key = rz_str_newf("enum.%s.%s", sname, cur);
+-		if (!val_key) {
+-			goto error;
+-		}
+-		const char *value = sdb_const_get(sdb, val_key);
+-		free(val_key);
+-
++		char *value = get_member_data(sdb, "enum", sname, cur);
+ 		if (!value) { // if nothing is found, ret NULL
+ 			goto error;
+ 		}
+ 
+ 		RzTypeEnumCase cas = { .name = rz_str_dup(cur), .val = (st64)strtoull(value, NULL, 16) };
++		free(value);
+ 
+ 		void *element = rz_vector_push(cases, &cas); // returns null if no space available
+ 		if (!element) {
+@@ -129,36 +156,25 @@ static TypeFormatPair *get_struct_type(RzTypeDB *typedb, Sdb *sdb, const char *s
+ 
+ 		char *cur;
+ 		sdb_aforeach(cur, sdb_members) {
+-			char *type_key = rz_str_newf("struct.%s.%s", sname, cur);
+-			if (!type_key) {
+-				goto error;
+-			}
+-			char *values = sdb_get(sdb, type_key);
+-			free(type_key);
+-
++			char *values = get_member_data(sdb, "struct", sname, cur);
+ 			if (!values) {
+ 				goto error;
+ 			}
+-			char *offset = NULL;
+-			char *type = sdb_anext(values, &offset);
+-			if (!offset) { // offset is missing, malformed state
++			char *member_offset = NULL;
++			char *member_bitsize = NULL;
++			if (!split_member_data(values, &member_offset, &member_bitsize)) { // offset is missing, malformed state
+ 				free(values);
+ 				goto error;
+ 			}
+ 			// Parse type as a C string
+ 			char *error_msg = NULL;
+-			RzType *ttype = rz_type_parse_string_single(typedb->parser, type, &error_msg);
++			RzType *ttype = rz_type_parse_string_single(typedb->parser, values, &error_msg);
+ 			if (!ttype || error_msg) {
+ 				free(error_msg);
+ 				free(values);
+ 				goto error;
+ 			}
+ 
+-			// offset still points at the "offset,bitsize" tail; split it so the
+-			// 3rd field is the bitfield width in bits (0, or absent in
+-			// pre-bitfield projects, if the member is not a bitfield).
+-			char *member_bitsize = NULL;
+-			char *member_offset = sdb_anext(offset, &member_bitsize);
+ 			RzTypeStructMember memb = {
+ 				.name = rz_str_dup(cur),
+ 				.type = ttype,
+@@ -213,32 +229,20 @@ static TypeFormatPair *get_union_type(RzTypeDB *typedb, Sdb *sdb, const char *sn
+ 
+ 		char *cur;
+ 		sdb_aforeach(cur, sdb_members) {
+-			char *type_key = rz_str_newf("union.%s.%s", sname, cur);
+-			if (!type_key) {
+-				goto error;
+-			}
+-			char *values = sdb_get(sdb, type_key);
+-			free(type_key);
+-
++			char *values = get_member_data(sdb, "union", sname, cur);
+ 			if (!values) {
+ 				goto error;
+ 			}
+-			char *member_rest = NULL; // "offset,bitsize" tail after the type
+-			char *value = sdb_anext(values, &member_rest);
++			char *member_offset = NULL; // always 0
++			char *member_bitsize = NULL;
++			split_member_data(values, &member_offset, &member_bitsize);
+ 			char *error_msg = NULL;
+-			RzType *ttype = rz_type_parse_string_single(typedb->parser, value, &error_msg);
++			RzType *ttype = rz_type_parse_string_single(typedb->parser, values, &error_msg);
+ 			if (!ttype || error_msg) {
+ 				free(values);
+ 				goto error;
+ 			}
+ 
+-			// split the "offset,bitsize" tail; the 3rd comma-field (after the
+-			// unused union member offset) is the bitfield width in bits, 0 if
+-			// the member is not a bitfield.
+-			char *member_bitsize = NULL;
+-			if (member_rest) {
+-				sdb_anext(member_rest, &member_bitsize);
+-			}
+ 			RzTypeUnionMember memb = {
+ 				.name = rz_str_dup(cur),
+ 				.type = ttype,
+@@ -355,6 +359,7 @@ bool sdb_load_base_types(RzTypeDB *typedb, Sdb *sdb) {
+ 	rz_return_val_if_fail(typedb && sdb, false);
+ 	void **iter;
+ 	RzPVector *items = sdb_get_items(sdb, false);
++	c_parser_read_names(typedb->parser, sdb);
+ 	rz_pvector_foreach (items, iter) {
+ 		SdbKv *kv = *iter;
+ 		TypeFormatPair *tpair = NULL;
+@@ -385,6 +390,7 @@ bool sdb_load_base_types(RzTypeDB *typedb, Sdb *sdb) {
+ 		}
+ 		free(tpair);
+ 	}
++	c_parser_read_names(typedb->parser, NULL);
+ 	rz_pvector_free(items);
+ 	return true;
+ }
+@@ -417,13 +423,11 @@ static void save_struct(const RzTypeDB *typedb, Sdb *sdb, const RzBaseType *type
+ 	RzTypeStructMember *member;
+ 	rz_vector_foreach (&type->struct_data.members, member) {
+ 		// struct.name.param=type,offset,bitsize
+-		char *member_sname = rz_str_sanitize_sdb_key(member->name);
+ 		char *member_type = rz_type_as_string(typedb, member->type);
+ 		sdb_set(sdb,
+-			rz_strbuf_setf(&param_key, "%s.%s.%s", kind, sname, member_sname),
++			rz_strbuf_setf(&param_key, "%s.%s.%s", kind, sname, member->name),
+ 			rz_strbuf_setf(&param_val, "%s,%zu,%u", member_type, member->offset, (unsigned)member->size));
+ 		free(member_type);
+-		free(member_sname);
+ 
+ 		rz_strbuf_appendf(&arglist, (i++ == 0) ? "%s" : ",%s", member->name);
+ 	}
+@@ -465,13 +469,11 @@ static void save_union(const RzTypeDB *typedb, Sdb *sdb, const RzBaseType *type)
+ 	RzTypeUnionMember *member;
+ 	rz_vector_foreach (&type->union_data.members, member) {
+ 		// union.name.arg1=type,offset,bitsize
+-		char *member_sname = rz_str_sanitize_sdb_key(member->name);
+ 		char *member_type = rz_type_as_string(typedb, member->type);
+ 		sdb_set(sdb,
+-			rz_strbuf_setf(&param_key, "%s.%s.%s", kind, sname, member_sname),
++			rz_strbuf_setf(&param_key, "%s.%s.%s", kind, sname, member->name),
+ 			rz_strbuf_setf(&param_val, "%s,%zu,%u", member_type, member->offset, (unsigned)member->size));
+ 		free(member_type);
+-		free(member_sname);
+ 
+ 		rz_strbuf_appendf(&arglist, (i++ == 0) ? "%s" : ",%s", member->name);
+ 	}
+@@ -514,15 +516,13 @@ static void save_enum(const RzTypeDB *typedb, Sdb *sdb, const RzBaseType *type)
+ 	RzTypeEnumCase *cas;
+ 	rz_vector_foreach (&type->enum_data.cases, cas) {
+ 		// enum.name.arg1=type,offset,???
+-		char *case_sname = rz_str_sanitize_sdb_key(cas->name);
+ 		sdb_set(sdb,
+-			rz_strbuf_setf(&param_key, "enum.%s.%s", sname, case_sname),
++			rz_strbuf_setf(&param_key, "enum.%s.%s", sname, cas->name),
+ 			rz_strbuf_setf(&param_val, "0x%" PFMT64x, cas->val));
+ 
+ 		sdb_set(sdb,
+ 			rz_strbuf_setf(&param_key, "enum.%s.0x%" PFMT64x, sname, cas->val),
+-			case_sname);
+-		free(case_sname);
++			cas->name);
+ 
+ 		rz_strbuf_appendf(&arglist, (i++ == 0) ? "%s" : ",%s", cas->name);
+ 	}
+@@ -665,7 +665,9 @@ static bool sdb_load_by_path(RZ_NONNULL RzTypeDB *typedb, RZ_NONNULL const char
+ 		return false;
+ 	}
+ 	Sdb *db = sdb_new(0, path, 0);
++	c_parser_read_library(typedb->parser, true);
+ 	bool result = types_load_sdb(db, typedb);
++	c_parser_read_library(typedb->parser, false);
+ 	sdb_close(db);
+ 	sdb_free(db);
+ 	return result;
+@@ -678,7 +680,9 @@ static bool sdb_load_from_string(RZ_NONNULL RzTypeDB *typedb, RZ_NONNULL const c
+ 	}
+ 	Sdb *db = sdb_new0();
+ 	sdb_query_lines(db, string);
++	c_parser_read_library(typedb->parser, true);
+ 	bool result = types_load_sdb(db, typedb);
++	c_parser_read_library(typedb->parser, false);
+ 	sdb_close(db);
+ 	sdb_free(db);
+ 	return result;
+diff --git a/librz/type/type.c b/librz/type/type.c
+index bff745a..eb0d23b 100644
+--- a/librz/type/type.c
++++ b/librz/type/type.c
+@@ -926,9 +926,12 @@ static bool type_decl_as_pretty_string(const RzTypeDB *typedb, const RzType *typ
+ 			rz_strbuf_append(phbuf.typename, typestr);
+ 			free(typestr);
+ 		} else {
++			// `int (*)[3]`, because `int *[3]` is an array of pointers
++			const bool is_array = type->pointer.type->kind == RZ_TYPE_KIND_ARRAY;
++			rz_strbuf_append(phbuf.arraybuf, is_array ? ")" : "");
+ 			type_decl_as_pretty_string(typedb, type->pointer.type, used_types, phbuf, self_ref, self_ref_typename,
+ 				zero_vla, print_anon, show_typedefs, allow_non_exist);
+-			rz_strbuf_append(phbuf.pointerbuf, "*");
++			rz_strbuf_append(phbuf.pointerbuf, is_array ? "(*" : "*");
+ 			rz_strbuf_appendf(phbuf.pointerbuf, "%s", type->pointer.is_const ? " const " : "");
+ 		}
+ 		break;

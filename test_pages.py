@@ -1,0 +1,90 @@
+import json
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+from unittest import mock
+
+import pages
+from test_verify_runtime import FILES
+import test_verify_runtime
+
+
+class PagesTest(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.remote = self.root / 'remote.git'
+        subprocess.run(['git', 'init', '--quiet', '--bare', self.remote], check=True)
+        self.first, self.second = (self.package(source * 40) for source in 'ab')
+
+    def package(self, source):
+        case = test_verify_runtime.RuntimePackageTest()
+        case.setUp()
+        case.manifest['source'] = source
+        case.files['manifest.json'] = json.dumps(case.manifest).encode()
+        dist = self.root / source
+        dist.mkdir()
+        for name, data in case.files.items():
+            (dist / name).write_bytes(data)
+        return dist
+
+    def git(self, *args):
+        return subprocess.check_output(['git', *args], cwd=self.remote).strip()
+
+    def published(self):
+        names = self.git('ls-tree', '-r', '--name-only', 'gh-pages').decode().split()
+        return {name: self.git('show', f'gh-pages:{name}') for name in names}
+
+    def engine(self, dist):
+        return f'engine/{pages.digest(dist / "manifest.json")[:16]}'
+
+    def test_earlier_engines_stay(self):
+        for dists in ([self.first], [self.first, self.second], [self.first, self.second]):
+            latest = dists[-1]
+            pages.publish(latest, self.remote)
+            expected = {name: (latest / name).read_bytes().strip() for name in FILES}
+            for dist in dists:
+                expected.update({f'{self.engine(dist)}/{name}': (dist / name).read_bytes().strip() for name in pages.ENGINE})
+            self.assertEqual(self.published(), expected)
+            self.assertEqual(self.git('rev-list', '--count', 'gh-pages'), b'1')
+
+    def test_published_engine_never_changes(self):
+        pages.publish(self.first, self.remote)
+        site = self.root / 'site'
+        subprocess.run(['git', 'clone', '--quiet', '-b', 'gh-pages', self.remote, site], check=True)
+        (site / self.engine(self.first) / 'rizin.js').write_text('other')
+        with self.assertRaisesRegex(ValueError, 'rizin.js'):
+            pages.stage(self.first, site, pages.LIMIT)
+
+    def test_damaged_package(self):
+        (self.first / 'rizin.js').write_text('damaged')
+        with self.assertRaisesRegex(ValueError, 'rizin.js'):
+            pages.publish(self.first, self.remote)
+        self.assertEqual(self.git('branch'), b'')
+
+    def test_size_limit(self):
+        pages.publish(self.first, self.remote)
+        before = self.git('rev-parse', 'gh-pages')
+        with self.assertRaises(ValueError) as failure:
+            pages.publish(self.second, self.remote, limit=100)
+        for dist in (self.first, self.second):
+            self.assertIn(self.engine(dist), str(failure.exception))
+        self.assertEqual(self.git('rev-parse', 'gh-pages'), before)
+
+    def test_concurrent_publish(self):
+        stage = pages.stage
+
+        def interrupted(dist, site, limit):
+            with mock.patch('pages.stage', stage):
+                pages.publish(self.second, self.remote)
+            return stage(dist, site, limit)
+
+        with mock.patch('pages.stage', interrupted), self.assertRaises(subprocess.CalledProcessError):
+            pages.publish(self.first, self.remote)
+        self.assertIn(f'{self.engine(self.second)}/rizin.wasm', self.published())
+
+
+if __name__ == '__main__':
+    unittest.main()

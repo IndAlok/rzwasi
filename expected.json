@@ -1,0 +1,617 @@
+{
+ "A range shorter than one block is drawn, where the pinned release draws nothing": {
+  "reports": {
+   "constant.wasm": {
+    "open": {
+     "p=rt": "addr index edge_type            entropy_value \n----------------------------------------------\n 0x0     0 falling entropy edge      0.708530\n",
+     "p=": "0x00000000 000 0000 |#\n",
+     "p=e": "0x00000000 000 0075 |########################\n"
+    }
+   },
+   "answer.class": {
+    "open": {
+     "p=rt": "addr index edge_type            entropy_value \n----------------------------------------------\n 0x0     0 falling entropy edge      0.605888\n",
+     "p==": "88395fe6bc91b950be18769d3e4547e3d5ba7793afd967ec8815046e5b664773",
+     "p=": "0x00000000 000 00ca |#########################################\n",
+     "p=e": "0x00000000 000 008e |#############################\n"
+    }
+   }
+  }
+ },
+ "WebAssembly functions and blocks end where they should, and newer instructions are decoded": {
+  "reports": {
+   "flow.wasm": {
+    "open": {
+     "pd 8": "ea46db7c1e77bb85a4e6a02315cb762c264a233208543900b8dc0b18db86511d",
+     "pD 16": "ea3c05229a1d1c59c74d6763e8c4f55bdce9886b5abe035e8f268b9635087b92"
+    },
+    "aa": {
+     "afl": "0x0000006a    4 34   -> 33   entry0\n0x0000008e    1 25           sym.fcn.1\n0x000000a9    7 24           sym.fcn.2\n0x000000c3    1 53           sym.fcn.3\n0x000000fa    1 6            sym.fcn.4\n",
+     "aflj": "74d6ca2498bdb828fc32e5c812decccf08372b1af4d941b7587fbc3c7a0f74d3",
+     "aflt": "a7998b35b29ad6b0671045e1eeef3c35483946082d9d8f61b3d33ebd49605cf6",
+     "flj": "a8ba9b1470679838ee217e00e67bd2a56615ddbf09df7a45be5454176b5d969b",
+     "axl": "f5e3f464d85572fd4dbabc889d0f635ab980b274f0266e946a030bb2d273c6bf",
+     "axlj": "[{\"from\":133,\"to\":112,\"type\":\"CODE\"},{\"from\":182,\"to\":185,\"type\":\"CODE\"},{\"from\":186,\"to\":189,\"type\":\"CODE\"},{\"from\":190,\"to\":106,\"type\":\"CALL\"},{\"from\":253,\"to\":169,\"type\":\"CALL\"}]\n",
+     "afij": "81abbec0aab84fc68665d6a806ea07197a015b62876fcb5927867a0a63af6ab3",
+     "afbj": "421bc1533836c7fdf09aff2ab735292d608bdce7e2be767733730b155e95e193",
+     "agf json": "65a10240ae99472a9807826c8da8e10e8465d10a5570c7baf51d0f1d069a6804",
+     "afxj": "[{\"from\":133,\"to\":112,\"type\":\"CODE\"}]\n",
+     "pd 8": "db592d432b922f746a7062eccacba870e193d23b976bde050067a2df2ebfc07f",
+     "pdj 8": "1aa7a81b97bdda8f32b0337aa2029e355c966a06ea187459f485ea5ff08f8851",
+     "pDj 8": "26eaa21a8d8f10f5e5c3de6f7c2058079619e1c13935f7edc7feb5d61bc59fac",
+     "pdfj": "6e75c99c7a7cd7ef57af8ce376b57a068f7b97366aa3855a0fb84e3b622302aa",
+     "afi @ functions": "0f928933e11869b49c96cb5627e65aad8d6218d0f7b5337443de0bc21a5df69f",
+     "afij @ functions": "7f43264632df9a2e550c2aaa0216b51b9020fd43a5f2ebfc9fc85f13fd84384f",
+     "afb @ functions": "a8f1353401fea7107f96a5607dfd1c38ec6cfce9029957e0a2afeeca8aa2901a",
+     "afbj @ functions": "b140efe8fe19ec1658853a639b05769b406fa76dacf4d02a7f09ee7862a94243",
+     "afx @ functions": "c 0x00000085 -> 0x00000070 br 0\n\u0000\u0000c 0x000000b6 -> 0x000000b9 else\nc 0x000000ba -> 0x000000bd else\nC 0x000000be -> 0x0000006a call sym.fcn.0\n\u0000\u0000C 0x000000fd -> 0x000000a9 call sym.fcn.2\n",
+     "afxj @ functions": "[{\"from\":133,\"to\":112,\"type\":\"CODE\"}]\n\u0000[]\n\u0000[{\"from\":182,\"to\":185,\"type\":\"CODE\"},{\"from\":186,\"to\":189,\"type\":\"CODE\"},{\"from\":190,\"to\":106,\"type\":\"CALL\"}]\n\u0000[]\n\u0000[{\"from\":253,\"to\":169,\"type\":\"CALL\"}]\n",
+     "agf @ functions": "fdabb1ef5e2a143e741fedf2da4a825156a0e2253b3229b2204781d28a615f2c",
+     "agf json @ functions": "3cf71620fb356a7c85c546b05729789c3e4cdf8b635ad317443f6a5d0afe945f",
+     "agf json_disasm @ functions": "3cf71620fb356a7c85c546b05729789c3e4cdf8b635ad317443f6a5d0afe945f",
+     "pdf @ functions": "3b9a1249c1406294df65c466ef4d45ff5d17bf075b27f6e422fd3d08fa3d7ded",
+     "pdfj @ functions": "168995b2bcdaf16ca332e31d60c0880afe45b4fabf37fb6562b990fd85ae2a1b",
+     "pdfs @ functions": "dba75d1444afef433442997a82312ee3773fe30c8da67cd063ff465948e358f6",
+     "aoj 8": "659e64c1bd534bb6db6ff2cc1adad9ff516fda84df661bb4d7a6ac2c15e03c56",
+     "aoj 8 @ functions": "e026a3a8baa4ce7c26cc1e84e7eed056f8da159bd167aa11a5c508aab86601c1"
+    },
+    "aaa": {
+     "afl": "0x0000006a    4 34   -> 33   entry0\n0x0000008e    1 25           sym.fcn.1\n0x000000a9    7 24           sym.fcn.2\n0x000000c3    1 53           sym.fcn.3\n0x000000fa    1 6            sym.fcn.4\n",
+     "aflj": "92864c92e77aa565048115d8889a156997a5ee1409a995fe45d9dd8f874d6798",
+     "aflt": "6595950ad40029cc2ebb17424aa6af5f4b4b15154990d7886597633aea32d1fa",
+     "flj": "a2654f745daede49d3975e73fec09b2c845ad75403e9228a7508cef4cc85c9cd",
+     "axl": "3238806f6303939fe8fa4c24a8e4ba673c76bfadff839b85130f6a697a68a7d3",
+     "axlj": "8171dc8cd2c452abda90d915887adfcfa7e1e71f908d798bff1578c184e597ac",
+     "afij": "f64e2d97cf4a05b60ae061bf26e0a8963270c2349ec8b4069cea82ed8f70a861",
+     "afbj": "421bc1533836c7fdf09aff2ab735292d608bdce7e2be767733730b155e95e193",
+     "agf json": "f48389756a3ae2e3c4487ea74040371a95ecca7618cee980767a0d085a04f57a",
+     "afxj": "[{\"from\":133,\"to\":112,\"type\":\"CODE\"}]\n",
+     "pd 8": "db592d432b922f746a7062eccacba870e193d23b976bde050067a2df2ebfc07f",
+     "pdj 8": "1aa7a81b97bdda8f32b0337aa2029e355c966a06ea187459f485ea5ff08f8851",
+     "pDj 8": "26eaa21a8d8f10f5e5c3de6f7c2058079619e1c13935f7edc7feb5d61bc59fac",
+     "pdfj": "d2738049a61cb075dd2c00ee4857bb169e54f877bdbdcd051391fabfef968581",
+     "afi @ functions": "28067d093f65af7ca2274c52026ae05b03b3451451964dc180a4b9fee0882dda",
+     "afij @ functions": "924b1da360ebe1b7ac75c75ce8a97baa2766e5184d1921864bd17233ab49dbb1",
+     "afb @ functions": "0e9402b36e2477d61f52f9893a15c461db33e3b10b228cc8da147cde25e34e3e",
+     "afbj @ functions": "c9ca669ed9e8db3d8075dc3c276ef924e1e924795d09401c8b0402eb4ec776df",
+     "afx @ functions": "c 0x00000085 -> 0x00000070 br 0\n\u0000\u0000\u0000c 0x000000b6 -> 0x000000b9 else\nc 0x000000ba -> 0x000000bd else\nC 0x000000be -> 0x0000006a call sym.fcn.0\n\u0000\u0000C 0x000000fd -> 0x000000a9 call sym.fcn.2\n",
+     "afxj @ functions": "[{\"from\":133,\"to\":112,\"type\":\"CODE\"}]\n\u0000[]\n\u0000[]\n\u0000[{\"from\":182,\"to\":185,\"type\":\"CODE\"},{\"from\":186,\"to\":189,\"type\":\"CODE\"},{\"from\":190,\"to\":106,\"type\":\"CALL\"}]\n\u0000[]\n\u0000[{\"from\":253,\"to\":169,\"type\":\"CALL\"}]\n",
+     "agf @ functions": "83e0829babf95b5189e1e44dce717a9d945def9948741de7b74bc26a4f322c21",
+     "agf json @ functions": "99d1adfa555de1ff3c9ff8fc059971e0b3cb34b8ea18eb6c8de6496c6dfa3011",
+     "agf json_disasm @ functions": "99d1adfa555de1ff3c9ff8fc059971e0b3cb34b8ea18eb6c8de6496c6dfa3011",
+     "pdf @ functions": "d016f8d1042ab9f45f18223b7c4845596f1a6d77b5909c0ad1d2d503836659a2",
+     "pdfj @ functions": "dae88f8fcf009b6bab2f5c96c506d9a29883e7854cd59ce60ccd966d28041f2a",
+     "pdfs @ functions": "70f15ef36e7561768943f831201beb23f4820eedd709de8691d61eaf75b8c04b",
+     "aoj 8": "659e64c1bd534bb6db6ff2cc1adad9ff516fda84df661bb4d7a6ac2c15e03c56",
+     "aoj 8 @ functions": "9fce25e67cef422672627c286289dbad8e0fab3eaafb663732f0cd443e87075f"
+    },
+    "aaaa": {
+     "afl": "0x0000006a    4 34   -> 33   entry0\n0x0000008e    1 25           sym.fcn.1\n0x000000a9    7 24           sym.fcn.2\n0x000000c3    1 53           sym.fcn.3\n0x000000fa    1 6            sym.fcn.4\n",
+     "aflj": "92864c92e77aa565048115d8889a156997a5ee1409a995fe45d9dd8f874d6798",
+     "aflt": "6595950ad40029cc2ebb17424aa6af5f4b4b15154990d7886597633aea32d1fa",
+     "flj": "a2654f745daede49d3975e73fec09b2c845ad75403e9228a7508cef4cc85c9cd",
+     "axl": "3238806f6303939fe8fa4c24a8e4ba673c76bfadff839b85130f6a697a68a7d3",
+     "axlj": "8171dc8cd2c452abda90d915887adfcfa7e1e71f908d798bff1578c184e597ac",
+     "afij": "f64e2d97cf4a05b60ae061bf26e0a8963270c2349ec8b4069cea82ed8f70a861",
+     "afbj": "421bc1533836c7fdf09aff2ab735292d608bdce7e2be767733730b155e95e193",
+     "agf json": "f48389756a3ae2e3c4487ea74040371a95ecca7618cee980767a0d085a04f57a",
+     "afxj": "[{\"from\":133,\"to\":112,\"type\":\"CODE\"}]\n",
+     "pd 8": "db592d432b922f746a7062eccacba870e193d23b976bde050067a2df2ebfc07f",
+     "pdj 8": "1aa7a81b97bdda8f32b0337aa2029e355c966a06ea187459f485ea5ff08f8851",
+     "pDj 8": "26eaa21a8d8f10f5e5c3de6f7c2058079619e1c13935f7edc7feb5d61bc59fac",
+     "pdfj": "d2738049a61cb075dd2c00ee4857bb169e54f877bdbdcd051391fabfef968581",
+     "afi @ functions": "71f4962c1cf41cd2244c599e8a9769a5cb782611143d7bfc5e615daf799543f9",
+     "afij @ functions": "57b2c165d5d18d980e12b866ec334acdbc5b55ff1320ed7117fcc3f4c0c64414",
+     "afb @ functions": "282bb97d507724cb7a6f15d3da00d9a32559089c30c4e941618642997d9bdc37",
+     "afbj @ functions": "5310511aa2c4727aee05e62ca33161c6214898d1d31b1e4bed940eb7c7faa1cb",
+     "afx @ functions": "c 0x00000085 -> 0x00000070 br 0\n\u0000\u0000\u0000\u0000c 0x000000b6 -> 0x000000b9 else\nc 0x000000ba -> 0x000000bd else\nC 0x000000be -> 0x0000006a call sym.fcn.0\n\u0000\u0000C 0x000000fd -> 0x000000a9 call sym.fcn.2\n",
+     "afxj @ functions": "[{\"from\":133,\"to\":112,\"type\":\"CODE\"}]\n\u0000[]\n\u0000[]\n\u0000[]\n\u0000[{\"from\":182,\"to\":185,\"type\":\"CODE\"},{\"from\":186,\"to\":189,\"type\":\"CODE\"},{\"from\":190,\"to\":106,\"type\":\"CALL\"}]\n\u0000[]\n\u0000[{\"from\":253,\"to\":169,\"type\":\"CALL\"}]\n",
+     "agf @ functions": "88e7b470161d1b89656a73fcaea424ac6b1ba241e1f93c05c93a6c47f6556627",
+     "agf json @ functions": "71c4db3e63dc310f1c5891f6fd124bee607552f8b310223f66d3e99d36d0ed58",
+     "agf json_disasm @ functions": "71c4db3e63dc310f1c5891f6fd124bee607552f8b310223f66d3e99d36d0ed58",
+     "pdf @ functions": "a546aba8335836278cfa2f866abcd64d9a00e149fe1e28beaa351219d28a4d18",
+     "pdfj @ functions": "3ee5e527a4da0444917b3de6b563aa458af1563563fc20071ddff3a3aa5e32fd",
+     "pdfs @ functions": "e2c2dbbb1bb18ba1d0e55bad8e51155a9e8c9a7346ac9c659cb089b1df0407f7",
+     "aoj 8": "659e64c1bd534bb6db6ff2cc1adad9ff516fda84df661bb4d7a6ac2c15e03c56",
+     "aoj 8 @ functions": "b7efd3e6e197e24330b68848edb6407d1288bcfe7ae20fa798551b80b5c59ef5"
+    },
+    "again": {
+     "aflj": "92864c92e77aa565048115d8889a156997a5ee1409a995fe45d9dd8f874d6798"
+    }
+   },
+   "constant.wasm": {
+    "aaa": {
+     "pdj 8": "431ff25a06a137d585fae607b3ad490efcc5ddab544a53c5236aa3eb165409c5",
+     "pDj 8": "b38bf8b25cb8918237b6dfddc2106e6eeaf5f9900f179015660e38bf53f5ab06",
+     "pdfj": "cdf732636d0fa5eb0ec9d8fc00c5b7f62e3f19693fdf866a12a8e09001119e0d",
+     "pdfj @ functions": "cdf732636d0fa5eb0ec9d8fc00c5b7f62e3f19693fdf866a12a8e09001119e0d",
+     "aoj 8": "231565a53ed74a2c99d22a35276e49a0928afa6dc3571f234f9a4811b7c89022",
+     "aoj 8 @ functions": "231565a53ed74a2c99d22a35276e49a0928afa6dc3571f234f9a4811b7c89022"
+    },
+    "aaaa": {
+     "pdj 8": "431ff25a06a137d585fae607b3ad490efcc5ddab544a53c5236aa3eb165409c5",
+     "pDj 8": "b38bf8b25cb8918237b6dfddc2106e6eeaf5f9900f179015660e38bf53f5ab06",
+     "pdfj": "cdf732636d0fa5eb0ec9d8fc00c5b7f62e3f19693fdf866a12a8e09001119e0d",
+     "pdfj @ functions": "cdf732636d0fa5eb0ec9d8fc00c5b7f62e3f19693fdf866a12a8e09001119e0d",
+     "aoj 8": "231565a53ed74a2c99d22a35276e49a0928afa6dc3571f234f9a4811b7c89022",
+     "aoj 8 @ functions": "231565a53ed74a2c99d22a35276e49a0928afa6dc3571f234f9a4811b7c89022"
+    }
+   },
+   "strings.wasm": {
+    "open": {
+     "pD 16": "d77a71f0765a07bf179c6ea5fbcec1908c7e59a40d5a492e85926bf597331d02"
+    }
+   }
+  },
+  "resume": {
+   "flow.wasm": {
+    "aa": {
+     "Ps": "88ba9918a7485a1d961d28fdc963be3dbd53344bef379c490054f0ebcfd1c703"
+    },
+    "restored": {
+     "pd 8": "db592d432b922f746a7062eccacba870e193d23b976bde050067a2df2ebfc07f",
+     "pdj 8": "1aa7a81b97bdda8f32b0337aa2029e355c966a06ea187459f485ea5ff08f8851",
+     "pDj 8": "26eaa21a8d8f10f5e5c3de6f7c2058079619e1c13935f7edc7feb5d61bc59fac",
+     "pdfj": "6e75c99c7a7cd7ef57af8ce376b57a068f7b97366aa3855a0fb84e3b622302aa",
+     "aoj 8": "659e64c1bd534bb6db6ff2cc1adad9ff516fda84df661bb4d7a6ac2c15e03c56",
+     "agf json": "65a10240ae99472a9807826c8da8e10e8465d10a5570c7baf51d0f1d069a6804"
+    },
+    "aaa": {
+     "aflj": "92864c92e77aa565048115d8889a156997a5ee1409a995fe45d9dd8f874d6798",
+     "aflt": "6595950ad40029cc2ebb17424aa6af5f4b4b15154990d7886597633aea32d1fa",
+     "axl": "3238806f6303939fe8fa4c24a8e4ba673c76bfadff839b85130f6a697a68a7d3",
+     "axlj": "8171dc8cd2c452abda90d915887adfcfa7e1e71f908d798bff1578c184e597ac",
+     "afij": "f64e2d97cf4a05b60ae061bf26e0a8963270c2349ec8b4069cea82ed8f70a861",
+     "afxj": "[{\"from\":133,\"to\":112,\"type\":\"CODE\"}]\n",
+     "pd 8": "db592d432b922f746a7062eccacba870e193d23b976bde050067a2df2ebfc07f",
+     "pdj 8": "1aa7a81b97bdda8f32b0337aa2029e355c966a06ea187459f485ea5ff08f8851",
+     "pDj 8": "26eaa21a8d8f10f5e5c3de6f7c2058079619e1c13935f7edc7feb5d61bc59fac",
+     "pdfj": "d2738049a61cb075dd2c00ee4857bb169e54f877bdbdcd051391fabfef968581",
+     "aoj 8": "659e64c1bd534bb6db6ff2cc1adad9ff516fda84df661bb4d7a6ac2c15e03c56",
+     "agf json": "f48389756a3ae2e3c4487ea74040371a95ecca7618cee980767a0d085a04f57a"
+    },
+    "aaaa": {
+     "aflj": "92864c92e77aa565048115d8889a156997a5ee1409a995fe45d9dd8f874d6798",
+     "aflt": "6595950ad40029cc2ebb17424aa6af5f4b4b15154990d7886597633aea32d1fa",
+     "axl": "3238806f6303939fe8fa4c24a8e4ba673c76bfadff839b85130f6a697a68a7d3",
+     "axlj": "8171dc8cd2c452abda90d915887adfcfa7e1e71f908d798bff1578c184e597ac",
+     "afij": "f64e2d97cf4a05b60ae061bf26e0a8963270c2349ec8b4069cea82ed8f70a861",
+     "afxj": "[{\"from\":133,\"to\":112,\"type\":\"CODE\"}]\n",
+     "pd 8": "db592d432b922f746a7062eccacba870e193d23b976bde050067a2df2ebfc07f",
+     "pdj 8": "1aa7a81b97bdda8f32b0337aa2029e355c966a06ea187459f485ea5ff08f8851",
+     "pDj 8": "26eaa21a8d8f10f5e5c3de6f7c2058079619e1c13935f7edc7feb5d61bc59fac",
+     "pdfj": "d2738049a61cb075dd2c00ee4857bb169e54f877bdbdcd051391fabfef968581",
+     "aoj 8": "659e64c1bd534bb6db6ff2cc1adad9ff516fda84df661bb4d7a6ac2c15e03c56",
+     "agf json": "f48389756a3ae2e3c4487ea74040371a95ecca7618cee980767a0d085a04f57a"
+    }
+   },
+   "constant.wasm": {
+    "aaa": {
+     "pdj 8": "431ff25a06a137d585fae607b3ad490efcc5ddab544a53c5236aa3eb165409c5",
+     "pDj 8": "b38bf8b25cb8918237b6dfddc2106e6eeaf5f9900f179015660e38bf53f5ab06",
+     "pdfj": "cdf732636d0fa5eb0ec9d8fc00c5b7f62e3f19693fdf866a12a8e09001119e0d",
+     "aoj 8": "231565a53ed74a2c99d22a35276e49a0928afa6dc3571f234f9a4811b7c89022"
+    },
+    "aaaa": {
+     "pdj 8": "431ff25a06a137d585fae607b3ad490efcc5ddab544a53c5236aa3eb165409c5",
+     "pDj 8": "b38bf8b25cb8918237b6dfddc2106e6eeaf5f9900f179015660e38bf53f5ab06",
+     "pdfj": "cdf732636d0fa5eb0ec9d8fc00c5b7f62e3f19693fdf866a12a8e09001119e0d",
+     "aoj 8": "231565a53ed74a2c99d22a35276e49a0928afa6dc3571f234f9a4811b7c89022"
+    }
+   }
+  },
+  "edits": {
+   "flow.wasm": {
+    "renamed": {
+     "afl": "0x0000006a    4 34   -> 33   renamed\n0x0000008e    1 25           sym.fcn.1\n0x000000a9    7 24           sym.fcn.2\n0x000000c3    1 53           sym.fcn.3\n0x000000fa    1 6            sym.fcn.4\n",
+     "aflj": "81d986e0e0c46b015f74186a3c698931d3cdfa6c0559e78ce7e759cabe7198f6",
+     "fl": "bea3efcfa6a2d23b09b31ed774df268d841fa4d257f5bcd5468bd774d9ddff99",
+     "flj": "a6e63aa14388505fb601e544d014ab0c6451c53624f239ca38aeaf7c9b977fb5",
+     "agC json": "a1930cdbb4c5a32b9cbe5c7dbf55e5a1a850c746c96e07d4260b906c615c8bc0",
+     "pdf @ function": "cf5b4008a5fec2759a635241872e0dbd5f4191cebe126082312221bffc6f2595"
+    },
+    "commented": {
+     "pdj 2 @ function": "bdf96674456fecc204a30e8429588f241c9a6a88f4264eb9d989880a23c4aa3f"
+    },
+    "flagged": {
+     "fl": "8a80290a6e52a75afdfa0ba90b93139be467e0b92c43c1c99566ba6a8970a2be",
+     "flj": "113c6edacbef556920f108f7691ffde94ce56def9fe29fe29a3fc8e68de999f7",
+     "flt": "316b1332418b5c74a817b11480ac9ea156db0e335614a433a718f0cb40096f07"
+    },
+    "marked": {
+     "pdj 2 @ function": "39a12b442a255ea11ef3e2a97baa202cd837d0e75cdf0532c438baf5b2c28ee1",
+     "pd 2 @ function": "acc6574814dbfaa4286f2b8327086a9b139b143ab23851d45d565614ffaa8ec9"
+    },
+    "hinted": {
+     "ahl": "ac8e03d3e02d3914c5341940dd362595c188ba37a1f6f6c1522b13b19df50653",
+     "ahlj": "751e855878cd3ca1249b39b3567d5a13deef324899c9ff15f95ec9acffa0184f",
+     "pdj 3 @ function": "f414fc9ce80270e299857890d7822beff392d9ee2052b969dd9bb25d9ec666fa",
+     "pd 3 @ function": "c9d74ae794e11adc0814d7e22a4550c9bf1992f346f8926cf1fba0c7a64e2c85"
+    },
+    "linked": {
+     "Ps": "dcc740752b6f3034387ae5caf7700dd4481e2c465ca713ca1f3affa5cf7e0a0d",
+     "axl": "93446eefa3fb4b99eb1ea44ba8bcab1af6206c1a3893e1e9e765604f24db4e43",
+     "axlj": "f75882e3efda45d11b9f9ae86236c5faac9bac3905c98f7f5a1eb60e920899af"
+    },
+    "restored": {
+     "pdf @ function": "f3165fbfaa438f596c5c75cf662bbbc2267feea667e3fe5866c67f39c19446f4",
+     "ahl": "ac8e03d3e02d3914c5341940dd362595c188ba37a1f6f6c1522b13b19df50653",
+     "ahlj": "751e855878cd3ca1249b39b3567d5a13deef324899c9ff15f95ec9acffa0184f",
+     "pd 3 @ function": "5e37253d18d115c58f656b11f8c86968d7feea06bbb19cd068a849a22603514e",
+     "pdj 3 @ function": "b73e1c50695c436de2aa59c9b29aca1296e25d86d99cf993866e96a45ee6b1d1"
+    }
+   },
+   "constant.wasm": {
+    "commented": {
+     "pdj 2 @ function": "8826869eca66a03d8657f3a1c0c0e46e07beea0936898edf0d50e969d2f3b817"
+    },
+    "marked": {
+     "pdj 2 @ function": "d0a92159ff5d784226b795dc1880da51915453438d7311222974b5567f3f7feb"
+    },
+    "hinted": {
+     "ahl": "c57a73eca1ad160434648ada35202e83ffa11303303270a5df19ff6ae9920560",
+     "ahlj": "622f9217c2e1c8c3561e35b015e0b11c52efb446390d888248bec3061fe58e84",
+     "pdj 3 @ function": "0fb0c8288b3941f271634f7d0292304b4f4af507dcde2f01af94139e881ecd56"
+    },
+    "linked": {
+     "Ps": "8a7811b3b17c8dfafc77912824521131da180007fa9314abb66c1e8c078dfdb1"
+    }
+   }
+  }
+ },
+ "The star belongs to the return type": {
+  "own": {
+   "functions.elf": {
+    "open": {
+     "aa; afs char *pick(int a) @ sym.choose; afs @ sym.choose; afl": "0 \u00000 \u00000 char * pick(int a);\n\u00000 0x00400200    4 65           entry0\n0x00400250    7 43           pick\n0x00400280    4 14           sym.length\n0x00400290    3 7    -> 8    sym.early\n0x004002a0    1 5            sym.half\n"
+    }
+   }
+  }
+ },
+ "A function with (void) takes no arguments": {
+  "own": {
+   "functions.elf": {
+    "open": {
+     "aa; afs int choose(void) @ sym.choose; afs @ sym.choose": "0 \u00000 \u00000 int choose();\n"
+    }
+   }
+  }
+ },
+ "A name with dots is kept": {
+  "own": {
+   "functions.elf": {
+    "open": {
+     "aa; afs int sym.choose(int a, int b) @ sym.choose; afs @ sym.choose": "0 \u00000 \u00000 int sym.choose(int a, int b);\n"
+    }
+   }
+  }
+ },
+ "A mistyped signature changes nothing": {
+  "own": {
+   "functions.elf": {
+    "open": {
+     "aa; afs int other @ sym.choose; afs @ sym.choose": "0 \u00002 \u00000 void sym.choose(int64_t arg1);\n"
+    }
+   }
+  },
+  "commands": {
+   "functions.elf": {
+    "aaa": {
+     "afs foo": "2\u0000",
+     "afsj foo": "2\u0000"
+    }
+   }
+  }
+ },
+ "A variable that was renamed by hand keeps its name in the next analysis": {
+  "own": {
+   "functions.elf": {
+    "open": {
+     "aaa; afn renamed @ sym.choose; afvn count arg1 @ sym.choose; aaa; afl; afvl @ renamed": "0 \u00000 \u00000 \u00000 \u00000 0x00400200    4 65           entry0\n0x00400250    7 43           renamed\n0x00400280    4 14           sym.length\n0x00400290    3 7    -> 8    sym.early\n0x004002a0    1 5            sym.half\n\u00000 arg unsigned long count @ rdi\n",
+     "aaa; afn renamed @ sym.choose; afvn count arg1 @ sym.choose; Ps saved.rzdb; Poo saved.rzdb; aaa; afl; afvl @ renamed": "f322e336fab0652da633c281409f54611509ce4255cc3caf69d23ccfbf3e9781"
+    }
+   }
+  }
+ },
+ "Values and sizes written as expressions are computed": {
+  "own": {
+   "functions.elf": {
+    "open": {
+     "td \"enum sum_e { a = 1 << 4, b = (2 + 3) * 2 };\"; te sum_e": "0 \u00000 a = 0x10\nb = 0xa\n",
+     "td \"struct room_s { char text[4 * 2]; };\"; ts room_s": "0 \u00000 pf \"[8]c text\"\n",
+     "td \"enum top_e { top = 1u << 31, rest = ~top };\"; te top_e": "0 \u00000 top = 0x80000000\nrest = 0x7fffffff\n",
+     "td \"struct size_s { char text[sizeof(int) * 2]; };\"; ts size_s": "0 \u00000 pf \"[8]c text\"\n"
+    }
+   }
+  }
+ },
+ "A saved enum keeps its negative values": {
+  "own": {
+   "functions.elf": {
+    "open": {
+     "td \"enum low_e { low = -1 };\"; Ps saved.rzdb; Poo saved.rzdb; te low_e": "0 \u00000 \u00000 \u00000 low = 0xffffffffffffffff\n"
+    }
+   }
+  }
+ },
+ "A hint changes the code from its address on, not the code before it": {
+  "own": {
+   "functions.elf": {
+    "open": {
+     "aa; ahb 16 @ 0x400212; pdj 4 @ 0x400204": "baa1c65ce4d54fa84e1f9181f785a8cde930cc6d663d8c7930af5c8275c9b20d"
+    }
+   }
+  }
+ },
+ "The pinned release crashes": {
+  "own": {
+   "functions.elf": {
+    "open": {
+     "aa; abll": "0 \u00002 ",
+     "fl=": "656cfcc2e7ee39950eee957031ac6c3900bc4f1705925ee9cfd9237ac0a52b6b",
+     "cu 0x10": "2 ",
+     "pb 8 65536 @ 0x400000": "0 11111111\n",
+     "e asm.arch=ppc; aoma": "f42f32c2106fb823354be84f2d40eb334b8f236fa7f6b264011eb629651c0d6e",
+     "aa; afb+ $F $S+0x90000000 16; afM": "446cf3c938b4a945cb9e9bba2fe32e570d1b5e539188813c10c2b1253db7df05",
+     "aa; afb+ $F $S+0x90000000 16; aau": "0 \u00000 \u00000 "
+    }
+   }
+  }
+ },
+ "Settings name the user and the folders of the browser": {
+  "commands": {
+   "functions.elf": {
+    "aaa": {
+     "elJ": "015ede5f46e5ceb76b853b0094b890b611ee4c8ebd868d7b4ebd2d9962a0c5ac",
+     "elj": "7a543698f999086faa50d18f601cd082586bb342eb27efd1f06899696c8b61e5",
+     "ell": "7c8bde95c5b480baba9ff2cd684dbd447d9b2f55aecb454d7adedb8834e3dd3e",
+     "elq": "7360af6ef94a2d82d9055fa4880567894780271dcd4360535e48ffe9bdadcb1c"
+    }
+   }
+  }
+ },
+ "The pinned release prints text that it has already freed": {
+  "commands": {
+   "functions.elf": {
+    "aaa": {
+     "/a1 foo": "ae925c51c5d86921e75a72b05ffc133ac9db7c221be4fdd5f60fd9c8cae043c9",
+     "/a1j foo": "ae925c51c5d86921e75a72b05ffc133ac9db7c221be4fdd5f60fd9c8cae043c9"
+    }
+   }
+  }
+ },
+ "Plug-ins that need a host process are left out": {
+  "commands": {
+   "functions.elf": {
+    "aaa": {
+     "oLj": "db53ca265257f4953567e3a1b73576cea792962c8261b3147abb51086f65ed09",
+     "oLq": "ar\nbochs\ndebug\ndefault\ndmp\nfd\ngdb\ngzip\nhttp\nihex\nmach\nmalloc\nnull\nqnx\nself\nshm\nsparse\nsrec\ntcp\ntitxt\nvfile\nwinedbg\nwinkd\nzip\n",
+     "oLt": "ee8e7153529e80fba6440ffbfcba09baa9efdcee90c6ea8fd92402ea83fde509",
+     "oL": "ee8e7153529e80fba6440ffbfcba09baa9efdcee90c6ea8fd92402ea83fde509",
+     "Ld": "0  ---  bochs    LGPL3\n1  ---  dmp      LGPL3\n2  ---  gdb      LGPL3\n3  ---  io       MIT\n4  ---  null     MIT\n5  ---  qnx      LGPL3\n6  ---  winkd    LGPL3\n",
+     "Ldj": "0abc8cf08d7b038931dfa3af939aad0134b8b6cf1072851ab654a8f9af66570a",
+     "Ldq": "bochs\ndmp\ngdb\nio\nnull\nqnx\nwinkd\n",
+     "Ldt": "5754a6a4f5c14331d9de627621b4561a9e820e74e5959241e9f4384d6910c398",
+     "Lo": "df861ee6e7dc64761bda90f6b23655b1e8ba2fa766e9f9d042f8d6f5daf644da",
+     "Loj": "db53ca265257f4953567e3a1b73576cea792962c8261b3147abb51086f65ed09",
+     "Loq": "ar\nbochs\ndebug\ndefault\ndmp\nfd\ngdb\ngzip\nhttp\nihex\nmach\nmalloc\nnull\nqnx\nself\nshm\nsparse\nsrec\ntcp\ntitxt\nvfile\nwinedbg\nwinkd\nzip\n",
+     "Lot": "ee8e7153529e80fba6440ffbfcba09baa9efdcee90c6ea8fd92402ea83fde509"
+    }
+   }
+  }
+ },
+ "The pinned release prints a column without its name": {
+  "commands": {
+   "functions.elf": {
+    "aaa": {
+     "oml.t": "54d27dc2edde90c8718bcc8c6d9348210e3ad6777a49d9ab11667cc939bc5e43"
+    }
+   }
+  }
+ },
+ "Each name in a declaration has its own type": {
+  "own": {
+   "functions.elf": {
+    "open": {
+     "td \"struct mix_s { int a, b[4], *c; };\"; ts mix_s": "0 \u00000 pf \"d4[4]d4*d4 a b c\"\n"
+    }
+   }
+  }
+ },
+ "A member can have the name of a library function": {
+  "own": {
+   "functions.elf": {
+    "open": {
+     "td \"struct open_s { int read; int (*open)(int); };\"; ts open_s": "0 \u00000 pf \"d4p read (open)open\"\n"
+    }
+   }
+  }
+ },
+ "A saved callback keeps its type": {
+  "own": {
+   "functions.elf": {
+    "open": {
+     "td \"struct hook_s { int (*call)(int a, char *b); };\"; Ps saved.rzdb; Poo saved.rzdb; ts hook_s": "0 \u00000 \u00000 \u00000 pf \"p (call)call\"\n",
+     "aa; afs int choose(int (*pick)(int a, char *b)) @ sym.choose; Ps saved.rzdb; Poo saved.rzdb; afs @ sym.choose": "0 \u00000 \u00000 \u00000 \u00000 int choose(int (*pick)(int a, char *b));\n",
+     "td \"typedef int (*pick_t)(int a, char *b);\"; Ps saved.rzdb; Poo saved.rzdb; ttc pick_t": "0 \u00000 \u00000 \u00000 typedef int (*pick_t)(int a, char *b);\n"
+    }
+   }
+  }
+ },
+ "A saved signature keeps its variable arguments": {
+  "own": {
+   "functions.elf": {
+    "open": {
+     "aa; afs int choose(const char *text, ...) @ sym.choose; Ps saved.rzdb; Poo saved.rzdb; afs @ sym.choose": "0 \u00000 \u00000 \u00000 \u00000 int choose(const char *text, ...);\n"
+    }
+   }
+  }
+ },
+ "A typedef can have the name of its struct": {
+  "own": {
+   "functions.elf": {
+    "open": {
+     "td \"typedef struct late_s late_s; struct late_s { int a; };\"; ts late_s": "0 \u00000 pf \"d4 a\"\n",
+     "td \"typedef struct both_s { int a; } both_s, *both_p;\"; tt both_p": "0 \u00000 both_p = struct both_s *\n",
+     "td \"typedef struct node_s node_s;\"; td \"struct node_s { int a; };\"; ts node_s": "0 \u00000 \u00000 pf \"d4 a\"\n"
+    }
+   }
+  }
+ },
+ "A pointer to a const struct stays const": {
+  "own": {
+   "functions.elf": {
+    "open": {
+     "td \"struct look_s { const struct tm *when; };\"; tsc look_s": "0 \u00000 struct look_s {\n\tconst struct tm *when;\n};\n"
+    }
+   }
+  }
+ },
+ "A saved struct without a name keeps its typedef": {
+  "own": {
+   "functions.elf": {
+    "open": {
+     "td \"typedef struct { int a; } plain_t;\"; Ps saved.rzdb; Poo saved.rzdb; tt plain_t": "0 \u00000 \u00000 \u00000 plain_t = struct anonymous struct 0\n"
+    }
+   }
+  }
+ },
+ "Listing the types of a block keeps the block": {
+  "own": {
+   "functions.elf": {
+    "open": {
+     "aa; afbet main none; af-*; af @ main; afb @ main": "0 \u00003 \u00000 \u00000 \u00000 0x00400200 0x0040021b 00:0000 27 j 0x0040022a\n0x0040021b 0x0040022a 00:0000 15 j 0x0040022a\n0x0040022a 0x00400232 00:0000 8 j 0x0040021b f 0x00400232\n0x00400232 0x00400241 00:0000 15\n"
+    }
+   }
+  }
+ },
+ "A flag that is removed after an alias leaves no name behind": {
+  "own": {
+   "functions.elf": {
+    "open": {
+     "fa entry0 other; f- @ entry0; f new 1 @ 0x100; fl": "c04ca5db295482b6a12fe1c4b4b00ae2a956b48fbd2f97e42373cb0adedd7171"
+    }
+   }
+  }
+ },
+ "A listing stops at the end of its block": {
+  "own": {
+   "functions.elf": {
+    "open": {
+     "aa; pdj 40 @! 16": "b06855274a6c0101d7c48304ce2d61658784eb00087088afd3635ee3863e197e"
+    }
+   }
+  }
+ },
+ "The optional decompiler adds a plug-in and its settings": {
+  "commands with jsdec": {
+   "functions.elf": {
+    "aaa": {
+     "elJ": "9f4938e5722439d87407c9f468311c9fc116d4fcaaad68c22c8e26407e7e7ed6",
+     "elj": "f87c8d2ddecf20228ea0969e9c3558e5b33cd6a625c7a9f3caa537134cd43144",
+     "ell": "b41fba25df740ff4bff59b1234b633a579ba3437e96d2d9601678e13baa1dfef",
+     "elq": "c5ca36824adf07cc0b6641aaff6e30c250ddf3ba26f0af1958f8502d10417ff4"
+    }
+   }
+  }
+ },
+ "A switch of the architecture or its bits keeps changed signatures and noreturn marks": {
+  "own": {
+   "functions.elf": {
+    "open": {
+     "aa; afs int puts(int number) @ sym.choose; tn- exit; ahb 32 @ sym.half; pd 1 @ sym.half; afs @ sym.choose; tn": "9825cbf6dac6a5184e2bda1ba014c7c059b038daf839e540e1e76fda59dba9a8",
+     "tn- exit; e asm.arch=arm; tn": "0 \u00000 \u00000 __assert_fail\n__stack_chk_fail\nabort\n__libc_start_main\n__uClibc_main\nerrc\n_exit\n_Exit\nerr\n__libc_init\nerrx\n__cxa_throw\n"
+    }
+   }
+  }
+ },
+ "A pointer to an array is written as in C": {
+  "own": {
+   "functions.elf": {
+    "open": {
+     "aa; afs int choose(int (*rows)[3]) @ sym.choose; afvl @ sym.choose; Ps saved.rzdb; Poo saved.rzdb; afs @ sym.choose": "0 \u00000 \u00000 arg int (*)[3] rows @ rdi\n\u00000 \u00000 \u00000 int choose(int (*rows)[3]);\n",
+     "aa; afvt var_1ch \"int (*)[3]\" @ entry0; afvl @ entry0": "0 \u00000 \u00000 var int (*)[3] var_1ch @ stack - 0x1c\nvar int64_t var_10h @ stack - 0x10\nvar int64_t var_ch @ stack - 0xc\narg int64_t arg1 @ rdi\n",
+     "td \"struct grid_s { int (*rows)[3]; int *cells[3]; };\"; tsc grid_s; Ps saved.rzdb; Poo saved.rzdb; ts grid_s": "0 \u00000 struct grid_s {\n\tint (*rows)[3];\n\tint *cells[3];\n};\n\u00000 \u00000 \u00000 pf \"*[3]d4[3]*d4 rows cells\"\n"
+    }
+   }
+  }
+ },
+ "A saved variable that another one covers in part is kept": {
+  "own": {
+   "functions.elf": {
+    "open": {
+     "aa; td \"struct grow_s { int a; };\"; afvt var_10h \"struct grow_s\" @ entry0; t- grow_s; td \"struct grow_s { int a; int b; };\"; Ps saved.rzdb; Poo saved.rzdb; afvl @ entry0": "0 \u00000 \u00000 \u00000 \u00000 \u00000 \u00000 \u00000 var int64_t var_1ch @ stack - 0x1c\nvar struct grow_s var_10h @ stack - 0x10\nvar int64_t var_ch @ stack - 0xc\narg int64_t arg1 @ rdi\n"
+    }
+   }
+  }
+ },
+ "An instruction that crosses the end of a block is decoded with its own bytes": {
+  "own": {
+   "functions.elf": {
+    "open": {
+     "/ae 0x48,rbp": "0 0x004001ff   # 0: dl,0x48,rbp,+,+=[1],7,$o,of,:=,7,$s,sf,:=,$z,zf,:=,7,$c,cf,:=,$p,pf,:=,3,$c,af,:=\n"
+    }
+   }
+  }
+ },
+ "What a person names or types is marked, so that another analysis keeps it": {
+  "commands": {
+   "functions.elf": {
+    "aaa": {
+     "af foo": "foo manual_name",
+     "afvn other var_10h": "foo manual_name manual_name",
+     "afvs -0x20 count int": "foo manual_name manual_name manual_name manual_type",
+     "afvt var_ch int": "foo manual_name manual_type manual_name manual_name manual_type",
+     "afva": "foo manual_name",
+     "af-": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+   }
+  }
+ },
+ "A function that returns a callback is written as in C": {
+  "own": {
+   "functions.elf": {
+    "open": {
+     "aa; afs int (*pick(int which))(char name) @ sym.choose; afs @ sym.choose; afl": "0 \u00000 \u00000 int (*pick(int which))(char name);\n\u00000 0x00400200    4 65           entry0\n0x00400250    7 43           pick\n0x00400280    4 14           sym.length\n0x00400290    3 7    -> 8    sym.early\n0x004002a0    1 5            sym.half\n",
+     "td \"int (*choose(int which))(char name);\"; tf choose; Ps saved.rzdb; Poo saved.rzdb; tf choose": "0 \u00000 int (*choose(int which))(char name);\n\u00000 \u00000 \u00000 int (*choose(int which))(char name);\n"
+    }
+   }
+  }
+ },
+ "An enum is printed to its end": {
+  "own": {
+   "functions.elf": {
+    "open": {
+     "td \"enum long_names_e { one = 1 };\"; tec long_names_e": "0 \u00000 enum long_names_e {\n\tone = 0x1\n};\n"
+    }
+   }
+  }
+ },
+ "A saved struct can have names that are not ASCII": {
+  "own": {
+   "functions.elf": {
+    "open": {
+     "td \"struct wide_s { int größe; };\"; Ps saved.rzdb; Poo saved.rzdb; ts wide_s": "0 \u00000 \u00000 \u00000 pf \"d4 größe\"\n"
+    }
+   }
+  }
+ },
+ "The setting for the write cache is put back as true, where the pinned release leaves 1": {
+  "commands": {
+   "functions.elf": {
+    "aaa": {
+     "avD": "-io.cache=1\n+io.cache=true"
+    }
+   }
+  }
+ },
+ "Code that an analysis emulates leaves no writes in the cache": {
+  "own": {
+   "functions.elf": {
+    "open": {
+     "e io.cache=true; aaa; wc": "0 \u00000 \u00000 "
+    }
+   }
+  }
+ }
+}

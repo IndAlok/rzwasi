@@ -1,0 +1,282 @@
+"""Verify distribution contents before publishing a runtime or its ZIP."""
+from package_runtime import DATA, LICENSES, PACK_START, TOOL_DATA, abi_manifest, build_inputs
+import base64
+import hashlib
+import json
+from pathlib import Path
+import re
+from zipfile import ZipInfo, ZipFile, ZIP_DEFLATED
+
+TOOLS = 'rizin rz-bin rz-asm rz-ax rz-hash rz-diff rz-find'.split()
+ASSETS = {f'{tool}.{ext}' for tool in TOOLS for ext in ('js', 'wasm')}
+FILES = sorted(ASSETS | {'VERSION', 'manifest.json', LICENSES})
+# sources and tools of a published build.
+PINS = {'0.9.1': {
+    'source': 'c3a90e9226d977f58f4e9c75f78fa6b07afe13c7',
+    'compiler': '3.1.50',
+    'plugins': {'jsdec': '8180b60b9a29253590958115e4cadae271737a21',
+                'quickjs-ng': '482291286b9960c255ff8765d18a618cc87d89a2'},
+}}
+WASM_TYPES = {'i32': 0x7f, 'utf8': 0x7f, 'bytes': 0x7f, 'f64': 0x7c}
+
+
+def exported_functions(module):
+    """Parameter and result types of every function a WebAssembly module exports."""
+    position = 8
+
+    def byte():
+        nonlocal position
+        position += 1
+        return module[position - 1]
+
+    def number():
+        value = shift = 0
+        while (part := byte()) > 127:
+            value |= (part & 127) << shift
+            shift += 7
+        return value | part << shift
+
+    def text():
+        nonlocal position
+        length = number()
+        position += length
+        return module[position - length:position].decode()
+
+    def limits():
+        for _ in range(1 + (number() & 1)):
+            number()
+
+    types, functions, exports = [], [], {}
+    while position < len(module) and not exports:
+        section, size = byte(), number()
+        end = position + size
+        if section in (1, 2, 3, 7):
+            for _ in range(number()):
+                if section == 1:
+                    if byte() != 0x60:
+                        raise ValueError('unsupported WebAssembly type')
+                    types.append(tuple(tuple(byte() for _ in range(number())) for _ in range(2)))
+                elif section == 3:
+                    functions.append(number())
+                elif section == 2:
+                    text(), text()
+                    kind = byte()
+                    if kind == 0:
+                        functions.append(number())
+                    elif kind == 3:
+                        byte(), byte()
+                    else:
+                        if kind == 1:
+                            byte()
+                        limits()
+                else:
+                    name, kind, index = text(), byte(), number()
+                    if kind == 0:
+                        exports[name] = types[functions[index]]
+        position = end
+    return exports
+
+
+def verify_exports(module):
+    abi = json.loads((Path(__file__).parent / 'session-abi.json').read_text())
+    exports = exported_functions(module)
+    for name, function in abi['functions'].items():
+        expected = (tuple(WASM_TYPES[kind] for _, kind in function['parameters']), (WASM_TYPES[function['result']],))
+        if exports.get(name) != expected:
+            raise ValueError(f'session function missing or changed: {name}')
+
+
+def read_pack(script, tool):
+    if not script.startswith(PACK_START.encode()):
+        raise ValueError(f'missing database pack: {tool}')
+    line, end, _ = script.partition(b'})(Module, ')[2].partition(b');\n')
+    if not end:
+        raise ValueError(f'missing database pack: {tool}')
+    return json.loads(line)
+
+
+def compare_data(files, root, groups):
+    installed = {path.relative_to(root).as_posix() for group in groups
+                 for path in (root / group, *(root / group).rglob('*')) if path.is_file()}
+    if installed != files.keys():
+        raise ValueError(f'native resource inventory differs: {sorted(installed ^ files.keys())}')
+    for name, encoded in files.items():
+        if (root / name).read_bytes() != base64.b64decode(encoded, validate=True):
+            raise ValueError(f'native resource content differs: {name}')
+    print(f'matched {len(installed)} native resources')
+
+
+def verify_provenance(manifest, check_sources, pinned):
+    schema = manifest.get('schema', 1)
+    if schema == 1 and not any(k in manifest for k in ('provenance', 'sessionAbi', 'databaseHashes')):
+        if check_sources:
+            raise ValueError('legacy artifact has no build provenance')
+        return
+    if schema != 2:
+        raise ValueError('invalid manifest schema')
+    if manifest.get('sessionAbi') != abi_manifest():
+        raise ValueError('session ABI mismatch')
+    provenance = manifest.get('provenance') or {}
+    compiler = provenance.get('compiler') or {}
+    if compiler.get('id') != 'emscripten' or not compiler.get('version') or not provenance.get('meson'):
+        raise ValueError('missing toolchain identity')
+    if not isinstance(provenance.get('subprojects'), dict) or not provenance['subprojects']:
+        raise ValueError('missing dependency inventory')
+    pins = PINS.get(manifest['version']) if pinned else None
+    if pins and (manifest['source'] != pins['source'] or compiler['version'] != pins['compiler']):
+        raise ValueError('source or compiler differs from the pinned release')
+    plugins = provenance.get('plugins')
+    required = {'jsdec', 'quickjs-ng'} if manifest['variant'] == 'jsdec' else set()
+    if not isinstance(plugins, dict) or set(plugins) != required or any(
+            not re.fullmatch('[0-9a-f]{40}', rev) for rev in plugins.values()):
+        raise ValueError('invalid plugin provenance')
+    if pins and any(rev != pins['plugins'][name] for name, rev in plugins.items()):
+        raise ValueError('plugin differs from the pinned release')
+    inputs = provenance.get('inputs')
+    if not isinstance(inputs, dict) or not {'build.sh', 'package_runtime.py', 'patches/rzweb_session_api.c'} <= inputs.keys():
+        raise ValueError('missing build inputs')
+    if check_sources and inputs.keys() != set(build_inputs(manifest['version'])):
+        raise ValueError('build inputs differ from this checkout')
+    if check_sources or 'patches/series' in inputs:
+        found = provenance.get('dependencies')
+        if not re.fullmatch('[0-9a-f]{40}', provenance.get('tree') or '') or not isinstance(found, dict) or not found or any(
+                not re.fullmatch('[0-9a-f]{40}([0-9a-f]{24})?', rev) for rev in found.values()):
+            raise ValueError('missing source identity')
+    for filename, digest in inputs.items():
+        if not re.fullmatch(r'(?:patches/)?[a-zA-Z0-9_-][a-zA-Z0-9._-]*', filename) or not re.fullmatch('[0-9a-f]{64}', digest):
+            raise ValueError('invalid build input')
+        if check_sources and hashlib.sha256((Path(__file__).parent / filename).read_bytes()).hexdigest() != digest:
+            raise ValueError(f'build input mismatch: {filename}')
+    if not isinstance(manifest.get('databaseHashes'), dict) or sorted(manifest['databaseHashes']) != manifest['databases']:
+        raise ValueError('missing database hashes')
+
+
+def verify(read, native_data=None, check_sources=False, pinned=True):
+    manifest = json.loads(read('manifest.json'))
+    version = read('VERSION').decode().strip()
+    if not version or manifest['version'] != version or manifest['variant'] not in ('stock', 'jsdec'):
+        raise ValueError('invalid version or variant')
+    if not re.fullmatch('[0-9a-f]{40}', manifest['source']) or set(manifest['assets']) != ASSETS:
+        raise ValueError('invalid source or tool inventory')
+    verify_provenance(manifest, check_sources, pinned)
+    # older packages carry data for rizin only, without the source commit.
+    packs = manifest.get('toolData', {'rizin': sorted(DATA - {'gittip'})})
+    if check_sources and packs != {tool: sorted(groups) for tool, groups in TOOL_DATA.items()}:
+        raise ValueError('tool data differs from this checkout')
+    # packages from before the collection carry no licenses.
+    terms = manifest.get('licenses')
+    if terms or check_sources:
+        text = read(LICENSES)
+        if not text or terms != {'sha256': hashlib.sha256(text).hexdigest(), 'bytes': len(text)}:
+            raise ValueError('licenses missing or changed')
+    contents = {}
+    for name in sorted(ASSETS):
+        data = read(name)
+        expected = manifest['assets'][name]
+        if not data or len(data) != expected['bytes'] or hashlib.sha256(data).hexdigest() != expected['sha256']:
+            raise ValueError(f'asset mismatch: {name}')
+        if name.endswith('.wasm') and not data.startswith(b'\0asm\1\0\0\0'):
+            raise ValueError(f'invalid module header: {name}')
+        if name == 'rizin.wasm' and manifest.get('schema') == 2:
+            verify_exports(data)
+        tool = name.removesuffix('.js')
+        if tool in packs:
+            contents[tool] = read_pack(data, tool)
+    files = contents.get('rizin', {})
+    for path, encoded in files.items():
+        if path.split('/')[0] not in DATA or '\\' in path or set(path.split('/')) & {'', '.', '..'}:
+            raise ValueError(f'invalid database path: {path}')
+        content = base64.b64decode(encoded, validate=True)
+        if manifest.get('schema') == 2 and hashlib.sha256(content).hexdigest() != manifest['databaseHashes'].get(path):
+            raise ValueError(f'database hash mismatch: {path}')
+    for path in ('types/types-atomic.sdb', 'types/cc-x86-64.sdb'):
+        if not files.get(path):
+            raise ValueError(f'missing database: {path}')
+    if 'gittip' in files and base64.b64decode(files['gittip']).decode() != manifest['source']:
+        raise ValueError('source commit mismatch')
+    for tool, groups in packs.items():
+        wanted = [path for path in manifest['databases'] if path.split('/')[0] in groups]
+        if sorted(contents[tool]) != wanted or any(files.get(path) != value for path, value in contents[tool].items()):
+            raise ValueError(f'database inventory mismatch: {tool}')
+    if native_data is not None:
+        compare_data(files, native_data, packs['rizin'])
+    print(f"verified {version} {manifest['variant']}, {len(ASSETS)} assets, {len(files)} databases")
+
+
+def add_file(output, source, name):
+    # Stable DOS timestamp and mode make repeated releases byte-comparable.
+    from shutil import copyfileobj
+    info = ZipInfo(name, (1980, 1, 1, 0, 0, 0))
+    info.create_system = 3
+    info.external_attr = 0o100644 << 16
+    info.compress_type = ZIP_DEFLATED
+    with source.open('rb') as reader, output.open(info, 'w') as writer:
+        copyfileobj(reader, writer)
+
+
+def compare_builds(first, second):
+    """Compare all installed payloads, including metadata and generated JS."""
+    # filecmp caches by path, size and mtime even with shallow=False. Rebuilt
+    # files can retain both size and mtime on low-resolution filesystems.
+    def equal(name):
+        with (first / name).open('rb') as a, (second / name).open('rb') as b:
+            while chunk := a.read(1024 * 1024):
+                if chunk != b.read(len(chunk)):
+                    return False
+            return not b.read(1)
+    if first.samefile(second):
+        raise ValueError('expected two distinct build directories')
+    for root in (first, second):
+        verify(lambda name: (root / name).read_bytes())
+    changed = [name for name in FILES if not equal(name)]
+    if changed:
+        raise ValueError('build outputs differ: ' + ', '.join(changed))
+    print(f'matched all {len(FILES)} packaged files across two builds')
+
+
+def verify_archive(path):
+    with ZipFile(path) as release:
+        collected = 'licenses' in json.loads(release.read('manifest.json'))
+        if sorted(release.namelist()) != [name for name in FILES if collected or name != LICENSES]:
+            raise ValueError('unexpected or duplicate runtime ZIP entries')
+        verify(release.read)
+
+
+def archive(dist, target):
+    # Always create a new archive so files removed in a later release disappear.
+    from tempfile import NamedTemporaryFile
+    with NamedTemporaryFile(dir=target.parent, delete=False) as temp:
+        staging = Path(temp.name)
+    try:
+        with ZipFile(staging, 'w', ZIP_DEFLATED) as output:
+            for name in FILES:
+                add_file(output, dist / name, name)
+        verify_archive(staging)
+        staging.chmod(0o644)
+        staging.replace(target)
+    finally:
+        staging.unlink(missing_ok=True)
+
+
+if __name__ == '__main__':
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument('dist', type=Path)
+    parser.add_argument('output', type=Path, nargs='?')
+    parser.add_argument('--native-data', type=Path, help='compare against native share/rizin')
+    parser.add_argument('--compare', type=Path, help='verify and compare a second build directory')
+    parser.add_argument('--check-sources', action='store_true', help='check recorded scripts and patches against this checkout')
+    parser.add_argument('--unpinned', action='store_true', help='accept other compiler and plugin versions than the release')
+    args = parser.parse_args()
+    dist = args.dist
+    if dist.is_file():
+        if args.output or args.native_data or args.compare or args.check_sources or args.unpinned:
+            parser.error('repacking and native data comparison require a directory')
+        verify_archive(dist)
+        raise SystemExit(0)
+    if args.compare:
+        compare_builds(dist, args.compare)
+    if not args.compare or args.native_data or args.check_sources:
+        verify(lambda name: (dist / name).read_bytes(), args.native_data, args.check_sources, not args.unpinned)
+    if args.output:
+        archive(dist, args.output)

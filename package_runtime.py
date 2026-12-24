@@ -1,0 +1,230 @@
+"""Add Rizin's installed data to the classic glue before the first core starts."""
+import base64
+from configparser import ConfigParser
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+
+ROOT = Path(__file__).resolve().parent
+# gittip is the source commit that every program prints as part of its version.
+DATA = {"types", "syscall", "opcodes", "reg", "arch", "asm", "format", "flag", "cons", "magic", "gittip"}
+# what each program reads.
+TOOL_DATA = {
+    "rizin": DATA,
+    "rz-asm": DATA - {"cons", "format", "magic"},
+    "rz-ax": {"gittip"},
+    "rz-bin": DATA - {"cons"},
+    "rz-diff": DATA - {"cons"},
+    "rz-find": {"magic", "gittip"},
+    "rz-hash": {"gittip"},
+}
+LICENSES = 'LICENSES.txt'
+LICENSE_NAME = re.compile(r'(copying|copyright|licen[cs]e|notice)(?!.*\.(sh|jinja2)$)', re.I)
+PACK_START = 'var Module = typeof Module !== "undefined" ? Module : {};\n(function (module, files) {'
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def abi_manifest():
+    abi = json.loads((ROOT / 'session-abi.json').read_text())
+    return {'version': abi['version'], 'functions': sorted(abi['functions']),
+            'sha256': hashlib.sha256(json.dumps(abi, separators=(',', ':'), sort_keys=True).encode()).hexdigest()}
+
+
+def build_inputs(version):
+    """Files of this repository that shape a build. A patch named after a release applies to that release only."""
+    patches = [name for name in (ROOT / 'patches/series').read_text().split()
+               if not name.startswith('rizin-') or name.startswith(f'rizin-{version}-')]
+    return ['build.sh', 'package_runtime.py', 'session-abi.json', *(f'patches/{name}' for name in (
+        'series', 'rzweb_session_api.c', 'rzweb_emscripten_stubs.c', 'rzweb_mmap.js', 'patch_threads.py',
+        'rz_emscripten_thread_stubs.h', *patches))]
+
+
+def revision(repository):
+    return subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repository, text=True).strip()
+
+
+def source_tree(build):
+    """Git tree of the patched sources. Rizin ignores its dependencies and build folders."""
+    env = {**os.environ, 'GIT_INDEX_FILE': str(build / 'source-index')}
+
+    def git(*args):
+        return subprocess.check_output(['git', *args], cwd=build.parent, env=env, text=True).strip()
+
+    git('read-tree', 'HEAD')
+    git('add', '-A')
+    return git('write-tree')
+
+
+def wrapped(source):
+    """wrap section and folder of every unpacked dependency."""
+    for path in sorted((source / 'subprojects').glob('*.wrap')):
+        wrap = ConfigParser(interpolation=None)
+        wrap.read(path)
+        section = wrap[next(name for name in wrap.sections() if name.startswith('wrap-'))]
+        folder = source / 'subprojects' / section.get('directory', path.stem)
+        if folder.is_dir():
+            yield path.stem, section, folder
+
+
+def dependencies(source):
+    """Commit or archive hash of every unpacked dependency."""
+    return {name: section['source_hash'] if section.name == 'wrap-file' else revision(folder)
+            for name, section, folder in wrapped(source)}
+
+
+def license_files(folder):
+    """license texts of a project. amalgamated sources have them only in comments."""
+    files = {path.relative_to(folder): path for path in sorted(folder.rglob('*')) if path.is_file()}
+    found = {name.as_posix(): path.read_text() for name, path in files.items()
+             if LICENSE_NAME.match(name.name) or 'LICENSES' in name.parts}
+    return {name: text for name, text in found.items() if text.strip()} or {
+        f'{name.as_posix()} ({i})': comment for name, path in files.items() if name.suffix in ('.c', '.h')
+        for i, comment in enumerate(re.findall(r'/\*.*?\*/', path.read_text(), re.S), 1)
+        if 'Permission is hereby granted' in comment}
+
+
+def holders(*folders):
+    """spdx texts are templates, so the names come from the tags in the sources."""
+    return {'copyright holders named in its sources': '\n'.join(sorted({
+        name.strip(' */') for folder in folders for path in folder.rglob('*')
+        if path.suffix in ('.c', '.h', '.inc', '.js') and path.is_file()
+        for name in re.findall(r'SPDX-FileCopyrightText:(.*)', path.read_text(errors='replace'))}))}
+
+
+def license_text(source, names, plugins, emscripten):
+    """terms of rizin and everything linked with it. each distinct text appears once."""
+    texts, external = {}, {**{name: folder for name, _, folder in wrapped(source) if name in names}, **plugins}
+    owned = {name: source / 'subprojects' / name for name in names if name not in external}
+
+    def add(project, files):
+        for name, text in files.items():
+            if text.strip():
+                texts.setdefault(text.strip(), []).append(f'{project}: {name}')
+
+    top = [source / name for name in ('COPYING', 'COPYING.LESSER', 'REUSE.toml')]
+    add('rizin', {path.relative_to(source).as_posix(): path.read_text()
+                  for path in (*top, *sorted((source / 'LICENSES').iterdir()))})
+    add('rizin', holders(source / 'librz', source / 'binrz'))
+    for name, folder in sorted({**owned, **external}.items()):
+        files = license_files(folder)
+        if not files and name in external:
+            raise SystemExit(f'No license text found for {name}')
+        add(name, {**files, **holders(folder)})
+    add('emscripten', {name: (emscripten / name).read_text()
+                       for name in ('LICENSE', 'system/lib/libc/musl/COPYRIGHT', 'system/lib/compiler-rt/LICENSE.TXT')})
+    rule = '=' * 80
+    return 'Licenses of the software in this package.\n' + ''.join(
+        f'\n{rule}\n' + '\n'.join(sorted(where)) + f'\n{rule}\n\n{text}\n' for text, where in texts.items())
+
+
+def plugin_folders(variant):
+    jsdec = Path(os.environ.get('JSDEC_DIR', ROOT / '.jsdec-src'))
+    return {'jsdec': jsdec, 'quickjs-ng': jsdec / 'subprojects/libquickjs'} if variant == 'jsdec' else {}
+
+
+def provenance(build, variant, version):
+    def info(name):
+        return json.loads((build / 'meson-info' / f'{name}.json').read_text())
+
+    compiler = info('intro-compilers')['host']['c']
+    subprojects = info('intro-projectinfo')['subprojects']
+    return {
+        'compiler': {key: compiler[key] for key in ('id', 'version')},
+        'meson': info('meson-info')['meson_version']['full'],
+        'subprojects': dict(sorted((dep['name'], dep['version']) for dep in subprojects)),
+        'dependencies': dependencies(build.parent),
+        'tree': source_tree(build),
+        'inputs': {name: digest(ROOT / name) for name in sorted(build_inputs(version))},
+        'plugins': {name: revision(folder) for name, folder in plugin_folders(variant).items()},
+    }
+
+
+def package(build, dist, variant):
+    emcc = shutil.which('emcc')
+    if not emcc:
+        raise SystemExit('Put emcc on PATH. The package includes the license texts of its runtime libraries.')
+    installed = json.loads(subprocess.check_output(
+        ["meson", "introspect", "--installed", build], text=True))
+    files = {}
+    for source, target in sorted(installed.items()):
+        if not isinstance(target, str) or "/share/rizin/" not in target:
+            continue
+        relative = target.split("/share/rizin/", 1)[1]
+        if relative.split("/")[0] not in DATA:
+            continue
+        path = Path(source)
+        if path.is_dir():
+            for entry in sorted(path.rglob("*")):
+                # Meson excludes build definitions from installed themes.
+                if entry.is_file() and entry.name != "meson.build":
+                    name = (Path(relative) / entry.relative_to(path)).as_posix()
+                    files[name] = base64.b64encode(entry.read_bytes()).decode("ascii")
+        else:
+            files[relative] = base64.b64encode(path.read_bytes()).decode("ascii")
+    for required in ("types/types-atomic.sdb", "types/cc-x86-64.sdb"):
+        if required not in files:
+            raise SystemExit(f"Missing required Rizin database: {required}")
+
+    # Emscripten consumes preRun in both Node and the browser worker.
+    prefix = PACK_START + """
+  const previous = module.preRun || [];
+  module.preRun = [function () {
+    const fs = module.FS;
+    const directories = new Set();
+    for (const [name, encoded] of Object.entries(files)) {
+      const path = "/usr/local/share/rizin/" + name;
+      let directory = "";
+      for (const part of path.split("/").slice(1, -1)) {
+        directory += "/" + part;
+        if (!directories.has(directory)) {
+          if (!fs.analyzePath(directory).exists) fs.mkdir(directory);
+          directories.add(directory);
+        }
+      }
+      const text = atob(encoded);
+      const bytes = new Uint8Array(text.length);
+      for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+      fs.writeFile(path, bytes);
+    }
+  }].concat(previous);
+})(Module, """
+    for tool, groups in TOOL_DATA.items():
+        glue = dist / f"{tool}.js"
+        script = glue.read_bytes()
+        if script.startswith(PACK_START.encode()):
+            raise ValueError(f"{glue.name} already contains an installed data pack")
+        pack = {name: files[name] for name in files if name.split("/")[0] in groups}
+        glue.write_bytes((prefix + json.dumps(pack, separators=(",", ":")) + ");\n").encode() + script)
+    version = (dist / "VERSION").read_text().strip()
+    origin = provenance(build, variant, version)
+    terms = dist / LICENSES
+    terms.write_text(license_text(build.parent, origin['subprojects'], plugin_folders(variant), Path(emcc).resolve().parent))
+    manifest = {
+        "schema": 2,
+        "version": version,
+        "sessionAbi": abi_manifest(),
+        "provenance": origin,
+        "licenses": {"sha256": digest(terms), "bytes": terms.stat().st_size},
+        "databaseHashes": {name: hashlib.sha256(base64.b64decode(files[name])).hexdigest()
+                           for name in sorted(files)},
+        "source": revision(build),
+        "variant": variant,
+        "databases": sorted(files),
+        "toolData": {tool: sorted(groups) for tool, groups in TOOL_DATA.items()},
+        "assets": {p.name: {"sha256": digest(p), "bytes": p.stat().st_size}
+                   for p in sorted(dist.iterdir()) if p.suffix in (".wasm", ".js")},
+    }
+    (dist / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    package(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])
