@@ -1,0 +1,61 @@
+diff --git a/librz/flag/flag.c b/librz/flag/flag.c
+index 6aa7aab..30012c9 100644
+--- a/librz/flag/flag.c
++++ b/librz/flag/flag.c
+@@ -87,6 +87,12 @@ static void delete_item_realname(RzFlag *f, RzFlagItem *item) {
+ 	}
+ }
+ 
++/// the flag with this very name, because the table also knows flags by their real name
++static RzFlagItem *find_named(const RzFlag *f, const char *name) {
++	RzFlagItem *item = ht_sp_find(f->ht_name, name, NULL);
++	return item && !strcmp(item->name, name) ? item : NULL;
++}
++
+ static ut32 home_slot(const RzFlag *f, ut64 off) {
+ 	return (ut32)((off * 0x9e3779b97f4a7c15ULL) >> 32) & (f->at_off_size - 1);
+ }
+@@ -259,6 +265,11 @@ static bool update_flag_item_name(RzFlag *f, RzFlagItem *item, const char *newna
+ 	if (!fname) {
+ 		return false;
+ 	}
++	const RzFlagItem *known = ht_sp_find(f->ht_name, fname, NULL);
++	if (known && strcmp(known->name, fname)) {
++		// a name goes before the same real name
++		ht_sp_delete(f->ht_name, fname);
++	}
+ 	bool res = (item->name)
+ 		? ht_sp_update_key(f->ht_name, item->name, fname)
+ 		: ht_sp_insert(f->ht_name, fname, item);
+@@ -828,8 +839,9 @@ static bool try_set_flag(RzFlag *f, const char *name, ut64 off, ut32 size, RzFla
+ 		*r = NULL;
+ 		return true;
+ 	}
+-	RzFlagItem *fi = rz_flag_get(f, filtered);
++	RzFlagItem *fi = find_named(f, filtered);
+ 	if (fi) {
++		evalFlag(f, fi);
+ 		free(filtered);
+ 		if (fi->offset == off && fi->size == size) {
+ 			*r = fi;
+@@ -898,9 +910,9 @@ RZ_API RZ_BORROW RzFlagItem *rz_flag_set(RZ_BORROW RZ_NONNULL RzFlag *f, RZ_NONN
+ 		return NULL;
+ 	}
+ 
+-	RzFlagItem *item = rz_flag_get(f, itemname);
++	RzFlagItem *item = find_named(f, itemname);
+ 	free(itemname);
+-	if (item && item->offset == off) {
++	if (item && evalFlag(f, item)->offset == off) {
+ 		item->size = size;
+ 		return item;
+ 	}
+@@ -1071,7 +1083,7 @@ RZ_API int rz_flag_unset_glob(RzFlag *f, const char *glob) {
+  * returns true if the item is found and unset, false otherwise. */
+ RZ_API bool rz_flag_unset_name(RzFlag *f, const char *name) {
+ 	rz_return_val_if_fail(f, false);
+-	RzFlagItem *item = ht_sp_find(f->ht_name, name, NULL);
++	RzFlagItem *item = find_named(f, name);
+ 	return item && rz_flag_unset(f, item);
+ }
+ 
