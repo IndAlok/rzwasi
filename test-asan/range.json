@@ -1,0 +1,4 @@
+[{"file":"lim/empty.bin","commands":["s","oml","e search.in","/x 90","s"]},
+{"file":"samples/thumb.o","raw":["x86",64,0,"0xffffffffffff0000"],"commands":["oml","/x 00b5","s"]},
+{"file":"samples/thumb.o","commands":["e search.in=range","e search.from=0","e search.to=0xffffffffffffffff","/x 00b5","s"]},
+{"file":"samples/thumb.o","commands":["e search.in=range","e search.from=0x8000000","e search.to=0x8800000000","/x 00b5","s"]}]
