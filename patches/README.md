@@ -88,6 +88,7 @@ done
 | `temporary-target.patch` | `@a:` leaves `asm.bits` at the word size of the other processor. a raw x86-64 file is read with 32 bits after `pad b5 @a:lh5801` | open |
 | `analysis-stops.patch` | an analysis stopped with ctrl-c leaves half functions that no later analysis completes, and functions whose calls are never followed. the next one goes on with them now. a stopped emulation leaves emulated values in the registers, and the next analysis finds variables that are none | open |
 | `search-windows.patch` | a search lists all its windows of 4 kib before it reads the first one. a damaged header that claims a section of a terabyte takes all memory and ends the session | open |
+| `search-answers.patch` | `/mb` goes on behind the end of the file and never ends, `/p` writes to the error output only, `/+j`, `/+q`, `/+t`, `/afj`, `/amj`, `/atj` print nothing, `/al` runs a command that is gone, `/g` and `/gg` refuse names, `f.l*j` and `fsslj` are no valid json, `fzl` prints a wrong start address | open |
 
 ## other inputs
 

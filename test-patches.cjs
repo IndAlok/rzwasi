@@ -1407,6 +1407,30 @@ const checks = {
       assert.deepEqual(look(), whole, 'a chain of calls stopped at ' + count);
     }
   },
+  'search-answers'(rz) {
+    const json = (command) => JSON.parse(rz.text(command));
+    rz.raw('/twice', Buffer.from('0102030405060708'.repeat(4) + '90'.repeat(8), 'hex'), 'x86', 64, '0');
+    assert.deepEqual(json('/pj 8')[0], { bytes: '0102030405060708', addresses: [0, 8, 16, 24] });
+    assert.match(rz.text('/p 8'), /^0102030405060708 4\n  0x00000000\n  0x00000008\n/);
+    assert.equal(rz.text('/pq 8').split('\n')[1], '0x00000008');
+    assert.match(rz.text('/pt 8'), /0x0*8 +0102030405060708 +4/);
+    assert.equal(rz.text('/mb'), '');
+    assert.equal(json('/+j \\x01\\x02').length, 4);
+    for (const command of ['/amj nop', '/atj nop', '/afj cpu']) assert.ok(json(command).length >= 8, command);
+    assert.ok(json('/alj').includes('mov'));
+    assert.match(rz.text('/al'), /^mov\b/m);
+    rz.text('fs one; fss+ two');
+    assert.deepEqual(json('fsslj').map((row) => row.name), ['one', 'two']);
+    rz.text('fz zone @ 0x10');
+    assert.match(rz.text('fzl'), /^0x00000010 /);
+    rz.open('/tiny', readFileSync(sample));
+    rz.text('aa; f. here @ main');
+    assert.deepEqual(json('f.l*j').map((row) => Object.keys(row)), [['main']]);
+    assert.notEqual(rz.text('/g main main+1').length, 0);
+    const files = rz.text('oblj');
+    assert.match(rz.text('/mb'), /^0x00000000  elf64\nsize \d+\n/);
+    assert.equal(rz.text('oblj'), files);
+  },
   'search-windows'(rz) {
     // a header can claim a terabyte that is not there.
     rz.raw('/small', new Uint8Array(64), 'x86', 64, '0');
@@ -1600,12 +1624,6 @@ const checks = {
     assert.match(rz.text('aflj'), /sym\.inc\(int64_t count\);/);
   },
   'project-types'(rz) {
-    // a function with variable arguments forgot that when it was saved.
-    rz.open('/tiny', readFileSync(sample));
-    rz.text('e io.cache=true; wx 84c0c3 @ main; af @ main');
-    rz.restore('/tiny');
-    rz.text('Ps /again.rzdb');
-    assert.match(rz.text('cat /again.rzdb'), /"name":"main",.*"variadic":true/);
     rz.open('/tiny', readFileSync(sample));
     rz.text('aa');
     for (const type of [

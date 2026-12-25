@@ -1,0 +1,560 @@
+diff --git a/librz/core/cmd/cmd_flag.c b/librz/core/cmd/cmd_flag.c
+index db00ea6..d5f7063 100644
+--- a/librz/core/cmd/cmd_flag.c
++++ b/librz/core/cmd/cmd_flag.c
+@@ -274,12 +274,14 @@ RZ_IPI RzCmdStatus rz_flag_local_list_all_handler(RzCore *core, int argc, const
+ 			continue;
+ 		}
+ 		if (state->mode == RZ_OUTPUT_MODE_JSON) {
+-			pj_k(state->d.pj, fcn->name);
++			pj_o(state->d.pj);
++			pj_ka(state->d.pj, fcn->name);
+ 		}
+ 		PrintFcnLabelsCtx ctx = { fcn, state, core->cons };
+ 		ht_up_foreach(fcn->labels, print_function_labels_cb, &ctx);
+ 		if (state->mode == RZ_OUTPUT_MODE_JSON) {
+ 			pj_end(state->d.pj);
++			pj_end(state->d.pj);
+ 		}
+ 	}
+ 	rz_cmd_state_output_array_end(state);
+@@ -497,7 +499,7 @@ static void flag_zone_list(RzCons *cons, RzFlag *f, RzCmdStateOutput *state) {
+ 			pj_end(pj);
+ 			break;
+ 		case RZ_OUTPUT_MODE_STANDARD:
+-			rz_cons_printf(cons, "0x08%" PFMT64x "  0x%08" PFMT64x "  %s\n",
++			rz_cons_printf(cons, "0x%08" PFMT64x "  0x%08" PFMT64x "  %s\n",
+ 				zi->from, zi->to, zi->name);
+ 			break;
+ 		default:
+@@ -784,11 +786,13 @@ RZ_IPI RzCmdStatus rz_flag_space_stack_list_handler(RzCore *core, int argc, cons
+ 	RzListIter *iter;
+ 	char *space;
+ 	int i = 0;
++	rz_cmd_state_output_array_start(state);
+ 	rz_list_foreach (core->flags->spaces.spacestack, iter, space) {
+ 		print_space_stack(core->cons, core->flags, i++, space, false, state);
+ 	}
+ 	const char *cur_name = rz_flag_space_cur_name(core->flags);
+ 	print_space_stack(core->cons, core->flags, i++, cur_name, true, state);
++	rz_cmd_state_output_array_end(state);
+ 	return RZ_CMD_STATUS_OK;
+ }
+ 
+diff --git a/librz/core/cmd/cmd_search.c b/librz/core/cmd/cmd_search.c
+index eddf256..b89ec82 100644
+--- a/librz/core/cmd/cmd_search.c
++++ b/librz/core/cmd/cmd_search.c
+@@ -219,19 +219,16 @@ RZ_IPI RzCmdStatus rz_cmd_clear_jop_gadget_cache_handler(RzCore *core, int argc,
+ 	return RZ_CMD_STATUS_OK;
+ }
+ 
+-static void cmd_search_bin(RzCore *core, RzInterval itv) {
+-	ut64 from = itv.addr, to = rz_itv_end(itv);
+-	int size; // , sz = sizeof (buf);
+-
++static void cmd_search_bin(RzCore *core, ut64 from, ut64 to) {
+ 	int fd = core->file->fd;
+ 	RzIOBind *iob = rz_analysis_get_io_bind(core->analysis);
+ 	RzBuffer *b = rz_buf_new_with_io_fd(iob, fd);
++	RzBinFile *cur = core->bin->cur;
++	const ut64 size = rz_buf_size(b);
++	to = RZ_MIN(to, size);
+ 	rz_interrupt_break_push(core->intr, NULL, NULL);
+-	while (from < to) {
+-		if (rz_interrupt_is_breaked(core->intr)) {
+-			break;
+-		}
+-		RzBuffer *ref = rz_buf_new_slice(b, from, to);
++	for (; from < to && !rz_interrupt_is_breaked(core->intr); from++) {
++		RzBuffer *ref = rz_buf_new_slice(b, from, size - from);
+ 		RzBinPlugin *plug = rz_bin_get_binplugin_by_buffer(core->bin, ref);
+ 		if (plug) {
+ 			rz_cons_printf(core->cons, "0x%08" PFMT64x "  %s\n", from, plug->name);
+@@ -239,19 +236,21 @@ static void cmd_search_bin(RzCore *core, RzInterval itv) {
+ 				RzBinOptions opt = {
+ 					.pluginname = plug->name,
+ 					.obj_opts = { 0 },
+-					.sz = 4096,
+-					.xtr_idx = 0,
++					.sz = size - from,
+ 					.fd = fd,
+ 				};
+-				rz_bin_open_io(core->bin, &opt);
+-				size = plug->size(core->bin->cur);
+-				if (size > 0) {
+-					rz_cons_printf(core->cons, "size %d\n", size);
++				RzBinFile *bf = rz_bin_open_buf(core->bin, ref, &opt);
++				if (bf) {
++					ut64 length = plug->size(bf);
++					if (length) {
++						rz_cons_printf(core->cons, "size %" PFMT64u "\n", length);
++					}
++					rz_bin_file_delete(core->bin, bf);
+ 				}
++				core->bin->cur = cur;
+ 			}
+ 		}
+ 		rz_buf_free(ref);
+-		from++;
+ 	}
+ 	rz_buf_free(b);
+ 	rz_interrupt_break_pop(core->intr);
+@@ -839,7 +838,7 @@ static bool do_analysis_search(RzCore *core, struct search_parameters *param, co
+ 				break;
+ 			}
+ 			case 0:
+-				rz_core_cmd0(core, "aoml");
++				rz_core_cmd0(core, "aoma");
+ 				break;
+ 			default:
+ 				RZ_LOG_ERROR("/al%c - unknown command\n", type);
+@@ -864,6 +863,7 @@ static bool do_analysis_search(RzCore *core, struct search_parameters *param, co
+ 		return true;
+ 	}
+ 	if (mode == 'j') {
++		param->outmode = RZ_OUTPUT_MODE_JSON;
+ 		pj_a(param->pj);
+ 	}
+ 	input = rz_str_trim_head_ro(input);
+@@ -1499,25 +1499,6 @@ reread:
+ 			dosearch = do_analysis_search(core, &param, input + 1);
+ 		}
+ 		break;
+-	case 'p': // "/p"
+-	{
+-		if (input[param_offset - 1]) {
+-			int ps = atoi(input + param_offset);
+-			if (ps > 1) {
+-				RzListIter *iter;
+-				RzIOMap *map;
+-				rz_list_foreach (param.boundaries, iter, map) {
+-					eprintf("-- %" PFMT64x " %" PFMT64x "\n", map->itv.addr, rz_itv_end(map->itv));
+-					rz_interrupt_break_push(core->intr, NULL, NULL);
+-					rz_search_pattern_size(core->search, ps);
+-					rz_search_pattern(core->search, core->intr, map->itv.addr, rz_itv_end(map->itv));
+-					rz_interrupt_break_pop(core->intr);
+-				}
+-				break;
+-			}
+-		}
+-		RZ_LOG_ERROR("core: Invalid pattern size (must be > 0)\n");
+-	} break;
+ 	case 'd': // "/d" search delta key
+ 		if (input[1]) {
+ 			rz_search_reset(core->search, RZ_SEARCH_DELTAKEY);
+@@ -1529,44 +1510,6 @@ reread:
+ 			RZ_LOG_ERROR("core: Missing delta\n");
+ 		}
+ 		break;
+-	case '+': // "/+"
+-		if (input[1] == ' ') {
+-			// TODO: support /+j
+-			char *buf = malloc(strlen(input) * 2);
+-			char *str = rz_str_dup(input + 2);
+-			int ochunksize;
+-			int i, len, chunksize = rz_config_get_i(core->config, "search.chunk");
+-			if (chunksize < 1) {
+-				chunksize = rz_asm_get_bits(core->rasm) / 8;
+-			}
+-			len = rz_str_unescape(str);
+-			ochunksize = chunksize = RZ_MIN(len, chunksize);
+-			RZ_LOG_ERROR("core: Using chunksize: %d\n", chunksize);
+-			core->in_search = false;
+-			for (i = 0; i < len; i += chunksize) {
+-				chunksize = ochunksize;
+-			again:
+-				rz_hex_bin2str((ut8 *)str + i, RZ_MIN(chunksize, len - i), buf);
+-				RZ_LOG_ERROR("core: /x %s\n", buf);
+-				rz_core_cmdf(core, "/x %s", buf);
+-				if (core->num->value == 0) {
+-					chunksize--;
+-					if (chunksize < 1) {
+-						RZ_LOG_ERROR("core: Oops\n");
+-						free(buf);
+-						free(str);
+-						goto beach;
+-					}
+-					RZ_LOG_ERROR("core: Repeat with chunk size %d\n", chunksize);
+-					goto again;
+-				}
+-			}
+-			free(str);
+-			free(buf);
+-		} else {
+-			RZ_LOG_ERROR("core: Usage: /+ [string]\n");
+-		}
+-		break;
+ 	default:
+ 		RZ_LOG_ERROR("core: See /? for help.\n");
+ 		break;
+@@ -1813,8 +1756,56 @@ error:
+ }
+ 
+ // "/+"
+-RZ_IPI RzCmdStatus rz_cmd_search_str_chunk_handler(RzCore *core, int argc, const char **argv, RzOutputMode mode) {
+-	return pass_to_legacy_api(core, argc, argv, RZ_OUTPUT_MODE_STANDARD);
++RZ_IPI RzCmdStatus rz_cmd_search_str_chunk_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state) {
++	char *str = rz_str_dup(argv[1]);
++	const int len = rz_str_unescape(str);
++	int most = rz_config_get_i(core->config, "search.chunk");
++	if (most < 1) {
++		most = rz_asm_get_bits(core->rasm) / 8;
++	}
++	RzSearchOpt *opts = setup_search_options(core);
++	RzList *all = NULL;
++	if (len < 1 || !opts) {
++		RZ_LOG_ERROR("Failed to perform search.\n");
++		goto error;
++	}
++	CMD_SEARCH_BEGIN();
++	for (int i = 0, size; i < len; i += size) {
++		// the longest part of the text that stands somewhere
++		for (size = RZ_MIN(most, len - i); size > 0; size--) {
++			RzSearchBytesPattern *pattern = rz_search_bytes_pattern_new(rz_mem_dup(str + i, size), NULL, size, "bytes", false);
++			RzList *hits = pattern ? rz_core_search_bytes(core, opts, pattern) : NULL;
++			if (!hits) {
++				CMD_SEARCH_END();
++				RZ_LOG_ERROR("Failed to perform search.\n");
++				goto error;
++			}
++			const bool found = !rz_list_empty(hits);
++			if (all) {
++				rz_list_join(all, hits);
++				rz_list_free(hits);
++			} else {
++				all = hits;
++			}
++			if (found) {
++				break;
++			}
++		}
++		if (size < 1) {
++			CMD_SEARCH_END();
++			RZ_LOG_ERROR("The byte 0x%02x of the text is nowhere in the searched range.\n", (ut8)str[i]);
++			goto error;
++		}
++	}
++	CMD_SEARCH_END();
++	rz_search_opt_free(opts);
++	free(str);
++	return cmd_core_handle_search_hits(core, state, all);
++error:
++	rz_list_free(all);
++	rz_search_opt_free(opts);
++	free(str);
++	return RZ_CMD_STATUS_ERROR;
+ }
+ 
+ // "/a"
+@@ -1914,7 +1905,31 @@ RZ_IPI RzCmdStatus rz_cmd_search_assemble_i_handler(RzCore *core, int argc, cons
+ 
+ // "/al"
+ RZ_IPI RzCmdStatus rz_cmd_search_assemble_l_handler(RzCore *core, int argc, const char **argv, RzOutputMode mode) {
+-	return pass_to_legacy_api(core, argc, argv, RZ_OUTPUT_MODE_STANDARD);
++	char *names = rz_asm_mnemonics(core->rasm, -1, false);
++	if (!names) {
++		RZ_LOG_ERROR("The disassembler of %s has no list of its instructions.\n", rz_config_get(core->config, "asm.arch"));
++		return RZ_CMD_STATUS_ERROR;
++	}
++	if (mode != RZ_OUTPUT_MODE_JSON) {
++		free(names);
++		return rz_list_mne_handler(core, 1, argv);
++	}
++	RzList *list = rz_str_split_duplist(names, "\n", true);
++	free(names);
++	PJ *pj = pj_new();
++	pj_a(pj);
++	RzListIter *it;
++	const char *name;
++	rz_list_foreach (list, it, name) {
++		if (*name) {
++			pj_s(pj, name);
++		}
++	}
++	pj_end(pj);
++	rz_cons_println(core->cons, pj_string(pj));
++	pj_free(pj);
++	rz_list_free(list);
++	return RZ_CMD_STATUS_OK;
+ }
+ 
+ // "/am"
+@@ -2121,8 +2136,8 @@ RZ_IPI RzCmdStatus rz_cmd_search_file_handler(RzCore *core, int argc, const char
+ 
+ // "/g"
+ RZ_IPI RzCmdStatus rz_cmd_search_graph_path_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state) {
+-	ut64 from = rz_num_get(NULL, argv[1]);
+-	ut64 to = rz_num_get(NULL, argv[2]);
++	ut64 from = rz_num_math(core->num, argv[1]);
++	ut64 to = rz_num_math(core->num, argv[2]);
+ 	const int depth = rz_config_get_i(core->config, "analysis.depth");
+ 	rz_core_analysis_paths(core, from, to, false, depth, state->mode == RZ_OUTPUT_MODE_JSON);
+ 	return RZ_CMD_STATUS_OK;
+@@ -2130,8 +2145,8 @@ RZ_IPI RzCmdStatus rz_cmd_search_graph_path_handler(RzCore *core, int argc, cons
+ 
+ // "/gg"
+ RZ_IPI RzCmdStatus rz_cmd_search_graph_path_follow_calls_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state) {
+-	ut64 from = rz_num_get(NULL, argv[1]);
+-	ut64 to = rz_num_get(NULL, argv[2]);
++	ut64 from = rz_num_math(core->num, argv[1]);
++	ut64 to = rz_num_math(core->num, argv[2]);
+ 	const int depth = rz_config_get_i(core->config, "analysis.depth");
+ 	rz_core_analysis_paths(core, from, to, true, depth, state->mode == RZ_OUTPUT_MODE_JSON);
+ 	return RZ_CMD_STATUS_OK;
+@@ -2148,13 +2163,14 @@ RZ_IPI RzCmdStatus rz_cmd_search_magic_const_handler(RzCore *core, int argc, con
+ 
+ // "/mb"
+ RZ_IPI RzCmdStatus rz_cmd_search_magic_bin_headers_handler(RzCore *core, int argc, const char **argv) {
+-	RzInterval itv = { 0 };
+-	itv.addr = rz_config_get_i(core->config, "search.from");
+-	itv.size = rz_config_get_i(core->config, "search.to") - itv.addr;
++	if (!core->file) {
++		RZ_LOG_ERROR("Cannot search without an open file.\n");
++		return RZ_CMD_STATUS_ERROR;
++	}
++	ut64 from = rz_config_get_i(core->config, "search.from");
+ 	CMD_SEARCH_BEGIN();
+-	// This does not really searches magics.
+-	// It just opens the buffer with rz_bin_open_io().
+-	cmd_search_bin(core, itv);
++	// opens the file at each offset, the offsets are those of the file.
++	cmd_search_bin(core, from == UT64_MAX ? 0 : from, rz_config_get_i(core->config, "search.to"));
+ 	CMD_SEARCH_END();
+ 	return RZ_CMD_STATUS_OK;
+ }
+@@ -2194,10 +2210,51 @@ RZ_IPI RzCmdStatus rz_cmd_search_insn_offset_backwards_fallback_handler(RzCore *
+ }
+ 
+ // "/p"
++struct pattern_output {
++	RzCons *cons;
++	RzCmdStateOutput *state;
++};
++
++static void pattern_found(const ut8 *bytes, int size, RzVector /*<ut64>*/ *places, void *user) {
++	RzCons *cons = ((struct pattern_output *)user)->cons;
++	RzCmdStateOutput *state = ((struct pattern_output *)user)->state;
++	char *hex = rz_hex_bin2strdup(bytes, size);
++	ut64 *at;
++	switch (state->mode) {
++	case RZ_OUTPUT_MODE_JSON:
++		pj_o(state->d.pj);
++		pj_ks(state->d.pj, "bytes", hex);
++		pj_ka(state->d.pj, "addresses");
++		rz_vector_foreach (places, at) {
++			pj_n(state->d.pj, *at);
++		}
++		pj_end(state->d.pj);
++		pj_end(state->d.pj);
++		break;
++	case RZ_OUTPUT_MODE_QUIET:
++		rz_vector_foreach (places, at) {
++			rz_cons_printf(cons, "0x%08" PFMT64x "\n", *at);
++		}
++		break;
++	case RZ_OUTPUT_MODE_TABLE:
++		rz_vector_foreach (places, at) {
++			rz_table_add_rowf(state->d.t, "Xsn", *at, hex, (ut64)rz_vector_len(places));
++		}
++		break;
++	default:
++		rz_cons_printf(cons, "%s %" PFMTSZu "\n", hex, rz_vector_len(places));
++		rz_vector_foreach (places, at) {
++			rz_cons_printf(cons, "  0x%08" PFMT64x "\n", *at);
++		}
++		break;
++	}
++	free(hex);
++}
++
+ RZ_IPI RzCmdStatus rz_cmd_search_pattern_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state) {
+-	ut64 ps = rz_num_get(NULL, argv[1]);
+-	if (ps <= 1) {
+-		RZ_LOG_ERROR("Pattern size must be greater than 1.\n");
++	ut64 ps = rz_num_math(core->num, argv[1]);
++	if (ps < 2 || ps > RZ_SEARCH_PATTERN_MAX) {
++		RZ_LOG_ERROR("The size of a pattern is 2 to %d bytes.\n", RZ_SEARCH_PATTERN_MAX);
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+ 	CMD_SEARCH_BEGIN();
+@@ -2205,20 +2262,21 @@ RZ_IPI RzCmdStatus rz_cmd_search_pattern_handler(RzCore *core, int argc, const c
+ 	legacy_param_setup(core, &param, RZ_OUTPUT_MODE_STANDARD);
+ 	RzListIter *iter;
+ 	RzIOMap *map;
++	bool done = true;
++	struct pattern_output output = { core->cons, state };
++	rz_cmd_state_output_array_start(state);
++	rz_cmd_state_output_set_columnsf(state, "Xsn", "addr", "bytes", "count");
++	rz_search_pattern_size(core->search, ps);
+ 	rz_list_foreach (param.boundaries, iter, map) {
+-		eprintf("-- %" PFMT64x " %" PFMT64x "\n", map->itv.addr, rz_itv_end(map->itv));
+-		rz_interrupt_break_push(core->intr, NULL, NULL);
+-		rz_search_pattern_size(core->search, ps);
+-		if (!rz_search_pattern(core->search, core->intr, map->itv.addr, rz_itv_end(map->itv))) {
+-			RZ_LOG_ERROR("Pattern search failed.\n");
+-			rz_interrupt_break_pop(core->intr);
+-			CMD_SEARCH_END();
+-			return RZ_CMD_STATUS_ERROR;
++		if (rz_interrupt_is_breaked(core->intr)) {
++			break;
+ 		}
+-		rz_interrupt_break_pop(core->intr);
++		done = rz_search_pattern(core->search, core->intr, map->itv.addr, rz_itv_end(map->itv), pattern_found, &output) && done;
+ 	}
++	rz_cmd_state_output_array_end(state);
++	rz_list_free(param.boundaries);
+ 	CMD_SEARCH_END();
+-	return RZ_CMD_STATUS_OK;
++	return done ? RZ_CMD_STATUS_OK : RZ_CMD_STATUS_ERROR;
+ }
+ 
+ // "/P"
+diff --git a/librz/core/cmd_descs/cmd_descs.c b/librz/core/cmd_descs/cmd_descs.c
+index 4c7ce2f..a4289dc 100644
+--- a/librz/core/cmd_descs/cmd_descs.c
++++ b/librz/core/cmd_descs/cmd_descs.c
+@@ -1743,7 +1743,7 @@ static const RzCmdDescArg cmd_search_assemble_l_args[] = {
+ 	{ 0 },
+ };
+ static const RzCmdDescHelp cmd_search_assemble_l_help = {
+-	.summary = "Same as aoml, list all opcodes",
++	.summary = "Same as aoma, list all opcodes",
+ 	.args = cmd_search_assemble_l_args,
+ };
+ 
+@@ -22989,7 +22989,7 @@ RZ_IPI void rzshell_cmddescs_init(RzCore *core) {
+ 
+ 	RzCmdDesc *slash__cd = rz_cmd_desc_group_new(core->rcmd, root_cd, "/", NULL, NULL, &slash__help);
+ 	rz_warn_if_fail(slash__cd);
+-	RzCmdDesc *cmd_search_str_chunk_cd = rz_cmd_desc_argv_modes_new(core->rcmd, slash__cd, "/+", RZ_OUTPUT_MODE_STANDARD | RZ_OUTPUT_MODE_JSON | RZ_OUTPUT_MODE_QUIET | RZ_OUTPUT_MODE_TABLE, rz_cmd_search_str_chunk_handler, &cmd_search_str_chunk_help);
++	RzCmdDesc *cmd_search_str_chunk_cd = rz_cmd_desc_argv_state_new(core->rcmd, slash__cd, "/+", RZ_OUTPUT_MODE_STANDARD | RZ_OUTPUT_MODE_JSON | RZ_OUTPUT_MODE_QUIET | RZ_OUTPUT_MODE_TABLE, rz_cmd_search_str_chunk_handler, &cmd_search_str_chunk_help);
+ 	rz_warn_if_fail(cmd_search_str_chunk_cd);
+ 
+ 	RzCmdDesc *slash_a_cd = rz_cmd_desc_group_state_new(core->rcmd, slash__cd, "/a", RZ_OUTPUT_MODE_STANDARD | RZ_OUTPUT_MODE_JSON | RZ_OUTPUT_MODE_QUIET | RZ_OUTPUT_MODE_TABLE, rz_cmd_search_assemble_handler, &cmd_search_assemble_help, &slash_a_help);
+diff --git a/librz/core/cmd_descs/cmd_descs.h b/librz/core/cmd_descs/cmd_descs.h
+index 1c70667..98f33f5 100644
+--- a/librz/core/cmd_descs/cmd_descs.h
++++ b/librz/core/cmd_descs/cmd_descs.h
+@@ -64,7 +64,7 @@ RZ_IPI RzCmdStatus rz_interpret_macro_handler(RzCore *core, int argc, const char
+ // "..("
+ RZ_IPI RzCmdStatus rz_interpret_macro_multiple_handler(RzCore *core, int argc, const char **argv);
+ // "/+"
+-RZ_IPI RzCmdStatus rz_cmd_search_str_chunk_handler(RzCore *core, int argc, const char **argv, RzOutputMode mode);
++RZ_IPI RzCmdStatus rz_cmd_search_str_chunk_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state);
+ // "/a"
+ RZ_IPI RzCmdStatus rz_cmd_search_assemble_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state);
+ // "/a1"
+diff --git a/librz/core/cmd_descs/cmd_search.yaml b/librz/core/cmd_descs/cmd_search.yaml
+index 621ee33..a352880 100644
+--- a/librz/core/cmd_descs/cmd_search.yaml
++++ b/librz/core/cmd_descs/cmd_search.yaml
+@@ -6,6 +6,7 @@ commands:
+   - name: "/+"
+     summary: Construct the string with chunks.
+     cname: cmd_search_str_chunk
++    type: RZ_CMD_DESC_TYPE_ARGV_STATE
+     modes:
+       - RZ_OUTPUT_MODE_STANDARD
+       - RZ_OUTPUT_MODE_JSON
+@@ -135,7 +136,7 @@ commands:
+           optional: true
+           type: RZ_CMD_ARG_TYPE_STRING
+     - name: "/al"
+-      summary: "Same as aoml, list all opcodes"
++      summary: "Same as aoma, list all opcodes"
+       cname: cmd_search_assemble_l
+       modes:
+         - RZ_OUTPUT_MODE_STANDARD
+diff --git a/librz/include/rz_search.h b/librz/include/rz_search.h
+index 18b685b..c55b54d 100644
+--- a/librz/include/rz_search.h
++++ b/librz/include/rz_search.h
+@@ -120,7 +120,10 @@ RZ_API int rz_search_begin(RzSearch *s);
+ 
+ /* pattern search */
+ RZ_API void rz_search_pattern_size(RzSearch *s, int size);
+-RZ_API bool rz_search_pattern(RzSearch *s, RZ_NULLABLE RzInterrupt *intr, ut64 from, ut64 to);
++#define RZ_SEARCH_PATTERN_MAX 1024
++// gets each repeated pattern once, with all its places.
++typedef void (*RzSearchPatternCallback)(const ut8 *bytes, int size, RzVector /*<ut64>*/ *places, void *user);
++RZ_API bool rz_search_pattern(RzSearch *s, RZ_NULLABLE RzInterrupt *intr, ut64 from, ut64 to, RzSearchPatternCallback found, void *user);
+ 
+ #endif // RZ_API
+ 
+diff --git a/librz/search/bytepat.c b/librz/search/bytepat.c
+index 1fa30a1..5638e65 100644
+--- a/librz/search/bytepat.c
++++ b/librz/search/bytepat.c
+@@ -8,7 +8,7 @@
+ 
+ #define CTXMINB    5
+ #define BSIZE      (1024 * 1024)
+-#define MAX_PATLEN 1024
++#define MAX_PATLEN RZ_SEARCH_PATTERN_MAX
+ 
+ typedef struct _fnditem {
+ 	unsigned char str[MAX_PATLEN];
+@@ -58,23 +58,22 @@ static int is_fi_present(fnditem *n, unsigned char *blk, int patlen) {
+ 	return false;
+ }
+ 
+-RZ_API bool rz_search_pattern(RzSearch *s, RZ_NULLABLE RzInterrupt *intr, ut64 from, ut64 to) {
++RZ_API bool rz_search_pattern(RzSearch *s, RZ_NULLABLE RzInterrupt *intr, ut64 from, ut64 to, RzSearchPatternCallback found, void *user) {
+ 	ut8 block[BSIZE + MAX_PATLEN], sblk[BSIZE + MAX_PATLEN + 1];
+ 	ut64 addr, bact, bytes, intaddr, rb, bproc = 0;
+-	int nr, i, moar = 0, pcnt, cnt = 0, k = 0;
++	int nr, i, moar = 0, cnt = 0;
+ 	int patlen = s->pattern_size;
+ 	fnditem *root;
+ 
+-	eprintf("Searching patterns between 0x%08" PFMT64x " and 0x%08" PFMT64x "\n", from, to);
+ 	if (patlen < 1 || patlen > MAX_PATLEN) {
+-		eprintf("Invalid pattern length (must be > 1 and < %d)\n", MAX_PATLEN);
+ 		return false;
+ 	}
+ 	bact = from;
+ 	bytes = to;
+ 	// bytes += bact;
+ 	root = init_fi();
+-	pcnt = -1;
++	RzVector places;
++	rz_vector_init(&places, sizeof(ut64), NULL, NULL);
+ 
+ 	// bact = from
+ 	// bytes = to
+@@ -115,26 +114,23 @@ RZ_API bool rz_search_pattern(RzSearch *s, RZ_NULLABLE RzInterrupt *intr, ut64 f
+ 				if (!memcmp(next, sblk, patlen) && !is_fi_present(root, sblk, patlen)) {
+ 					if (cnt == 0) {
+ 						add_fi(root, sblk, patlen);
+-						pcnt++;
+-						eprintf("\nbytes: %d: ", pcnt);
+-						for (k = 0; k < patlen; k++) {
+-							eprintf("%02x", sblk[k]);
+-						}
+-						eprintf("\nfound: %d: 0x%08" PFMT64x " ", pcnt, intaddr);
++						rz_vector_push(&places, &intaddr);
+ 					}
+ 					moar++;
+ 					cnt++;
+-					eprintf("0x%08" PFMT64x " ", bproc + i);
++					const ut64 at = bproc + i;
++					rz_vector_push(&places, (void *)&at);
+ 				}
+ 			}
+-			if (moar > 0) {
+-				eprintf("\ncount: %d: %d\n", pcnt, moar + 1);
+-			}
+ 			bproc += rb;
+ 		}
++		if (cnt > 0) {
++			found(sblk, patlen, &places, user);
++			rz_vector_clear(&places);
++		}
+ 		bact += (moar > 0) ? patlen : 1;
+ 	}
+-	eprintf("\n");
++	rz_vector_fini(&places);
+ 	fini_fi(root);
+ 	return true;
+ }

@@ -34,7 +34,7 @@ SKIPPED = {
     'ends the pinned native release': r'(abll|cu|fl=|pb)$',
     'opens or closes files': r'o([+acnoux]?$|[cdno]|b(?![.l])|p)',
     'takes another file': r'(F[cds]|afco|arp[go]|cfj?|diff|idpx|k[do]|tos?|w(af|ff|u|xf)|yfa?)$',
-    'can run without end or for minutes': r'B|(/mb|aaaa)$|ae(c|s[os]?u|zsu)',
+    'can run without end or for minutes': r'B|aaaa$|ae(c|s[os]?u|zsu)',
 }
 # the first two leave the pinned native release with broken lists and the next ones can give a function a wrong name, so
 # commands after them would differ too. then come one that leaves little of a function, an empty map over the program, and
