@@ -24,6 +24,7 @@ from fixtures import FACTS
 from formats import NEWER
 from kinds import ELSEWHERE, READERS, WRITTEN
 from package_runtime import data_section
+import plugins
 from verify_runtime import split_section
 
 HERE = Path(__file__).resolve().parent
@@ -54,6 +55,7 @@ SEARCHED = {'tiny', 'pe64.exe', 'high.elf', 'a64be.o', 'raw.bin', 'linked.macho'
 CHARTS = ['p==', 'p==F', 'p=', 'p=e', 'p=rt']
 CHARTED = {'answer.class', 'constant.wasm', 'debug-pie', 'fixture.nes'}
 JAVA = ['javac', 'javacj', 'javaf', 'javafj', 'javai', 'javaij', 'javam', 'javamj', 'javap', 'javapj', 'javar 1', 'javas']
+DEX = ['dex', 'dexe', 'dexs']
 # this one has no code to analyze.
 TEXTS = {'strings.wasm'}
 # read after each analysis at the seek, and then at every function the native release found.
@@ -350,6 +352,7 @@ def schedule(name, functions):
     steps += [Step('open', cmd, cmd) for cmd in SEARCHES if name in SEARCHED and not too_slow(name, cmd)]
     steps += [Step('open', cmd, cmd) for cmd in CHARTS if name in CHARTED]
     steps += [Step('open', cmd, cmd) for cmd in JAVA if name == 'answer.class']
+    steps += [Step('open', cmd, cmd) for cmd in DEX if name == 'answer.dex']
     if name in TEXTS:
         return steps
     for stage in STAGES:
@@ -384,6 +387,7 @@ def reports(engines, sample, recorded):
     yield from facts(engines, sample, recorded)
     if sample.name == 'random.bin':
         yield from targets(engines, sample, recorded)
+    yield from extensions(engines, sample, recorded)
     if sample.name == 'flow.wasm' and len(browser) == len(steps):
         yield from described(sample, json.loads(browser[commands.index('aflj', commands.index('aaa'))].text),
                              lambda at: json.loads(browser[steps.index(Step('aaa', 'pdfj @ functions', f'pdfj @ {at:#x}'))].text))
@@ -869,6 +873,71 @@ def targets(engines, sample, recorded):
         commands = [step.command for step in steps]
         reference = [Answer(status, text) for (status, _), (_, text) in zip(engines.adapter(sample, commands), engines.official(sample, commands))]
         yield from rows('targets', steps, reference, engines.browser(sample, commands), recorded)
+
+
+def extensions(engines, sample, recorded):
+    """the plug-ins that no other report asks: each hash, cipher and demangler once, and each parser on random bytes and on programs."""
+    lists = lambda commands: [answer.text.decode() for answer in engines.official(sample, commands)]
+    if sample.name != 'random.bin':
+        parser, info = lists(['e asm.parser', 'iIj'])
+        if (json.loads(info or '{}').get('arch') or '-') != parser.strip().split('.')[0]:
+            return
+        groups = [[plugins.Case('parser', parser.strip(), 'on the first functions', command) for command in plugins.PSEUDO]]
+        groups += [plugins.MADE_UP] if sample.name == 'arm.o' else []
+    else:
+        algorithms, readers, *catalog = lists(['Lhq', 'Lpq', 'Laj', 'Laq'])
+        catalog = dict(Laj=catalog[0], Laq=catalog[1])
+        catalog.update(zip(names := ['Lacj ' + name for name in catalog['Laq'].split()], lists(names), strict=True))
+        groups = [plugins.hashes(algorithms.split()), plugins.ciphers(), plugins.names(), plugins.parsers(readers.split(), dict(architecture_records(catalog)))]
+        yield from standards(engines, sample, recorded)
+        yield from sources(engines, sample, recorded)
+    for cases in map(list, groups):
+        steps = [Step('open', f'{case.family} {case.name} {case.about}', case.command) for case in cases]
+        commands = [step.command for step in steps]
+        # both engines print one byte of this checksum and three that nobody wrote.
+        cut = lambda answers: [answer._replace(text=answer.text[:2]) if ' mod255 ' in step.command else answer
+                               for step, answer in zip(steps, answers)]
+        reference = engines.with_status(engines.official(sample, commands), sample, commands)
+        yield from rows('plugins', steps, cut(reference), cut(engines.browser(sample, commands)), recorded)
+
+
+def sources(engines, sample, recorded):
+    """what each file plug-in reads and writes. the ones that need more than a browser has say no and leave the session as it was."""
+    def fresh():
+        # each engine changes them.
+        for name, data in plugins.files().items():
+            Path(engines.folder.name, name).write_bytes(data)
+        return {name: str(Path(engines.folder.name, name)) for name in plugins.files()}
+    for cases in plugins.sources():
+        steps = [Step('open', f'{case.family} {case.name} {case.about}', case.command) for case in cases]
+        commands = [step.command for step in steps]
+        fresh()
+        official = engines.official(sample, commands)
+        fresh()
+        reference = engines.with_status(official, sample, commands)
+        yield from rows('plugins', steps, reference, engines.browser(sample, commands, files=fresh()), recorded)
+    for url, reason in plugins.REFUSED.items():
+        name = url.split(':')[0]
+        listed, asked, said, after = (engines.browser(sample, ['olj', 'o ' + url, '@error', 'olj']) + [Answer(None, b'')] * 4)[:4]
+        row = dict(suite='plugins', stage='open', cmd=f'io {name} {url}', status='unavailable', reason=reason)
+        if asked.status == 0 or not said.text or after != listed:
+            row.update(status='different', first=[url, 'refused with a message', asked.status, said.text.decode(errors='replace')])
+        yield row
+
+
+def standards(engines, sample, recorded):
+    """hashes that python knows and the examples of the standards against each engine."""
+    cases = [(f'hash {name}', [f'ph {name} @! 1024 @ 0'], digest) for name, digest in plugins.digests(sample.read_bytes()).items()]
+    cases += [('crypto ' + about, commands, answer) for about, commands, answer in plugins.stated()]
+    commands = ['e io.cache=true', *(command for _, group, _ in cases for command in group)]
+    for engine, answers in (('native', engines.official(sample, commands)), ('package', engines.browser(sample, commands))):
+        answers = iter(answers[1:])
+        for about, group, answer in cases:
+            *_, found = [next(answers).text.decode(errors='replace').strip() for _ in group]
+            row = dict(suite='facts', stage=engine, cmd=about, status='equal')
+            if found != answer:
+                row.update(status='different', first=['stated and read', answer, found], answer=found)
+            yield settle(row, *recorded.get((engine, about), (None, None)))
 
 
 # what the opened file says, and the first instructions.
