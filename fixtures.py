@@ -8,6 +8,7 @@ from hashlib import sha256
 import json
 
 from formats import WRITTEN, generate as format_fixtures, imports
+import programs
 
 TARGETS = [
     ('mac.o', 'AArch64', 'arm64-apple-macosx12.0', 'generic'),
@@ -45,11 +46,93 @@ TARGETS = [
 ]
 # what builds each sample. the written ones need nothing, everything else is made by cc.
 MADE_BY = {**dict.fromkeys(WRITTEN, ()), **{name: ('llvm',) for name, *_ in TARGETS}, 'records-pe64.exe': ('binutils',),
-           'pe32.exe': ('llvm', 'binutils'), 'linked.macho': ('llvm', 'lld'), 'arm64.exe': ('llvm', 'lld')}
-NAMES = MADE_BY.keys() | {
+           'versions.exe': (), 'pe32.exe': ('llvm', 'binutils'), 'linked.macho': ('llvm', 'lld'), 'arm64.exe': ('llvm', 'lld')}
+NAMES = MADE_BY.keys() | programs.NAMES | {
     'debug-pie', 'elf32', 'libexample.so', 'optimized', 'pe64.exe', 'imports.exe', 'stripped', 'tables', 'tiny', 'zero.elf',
     'high.elf', 'dwarf4', 'libmaths.so', 'rebased', 'changed', 'edited', 'edited-stripped',
 }
+
+# what the sources say about each sample, written down before an engine reads it: architecture, bits, byte order, entry and names of
+# functions. None is not stated, and () is a file without names.
+CALLED = ('inc', 'total', 'choose', 'main')
+MACHINES = {'AArch64': ('arm', 64), 'ARM': ('arm', 32), 'PowerPC': ('ppc', 32), 'RISCV': ('riscv', 64), 'Mips': ('mips', 32), 'Sparc': ('sparc', 32),
+            'MSP430': ('msp430', 16), 'X86': ('x86', 64), 'SystemZ': ('sysz', 64), 'LoongArch': ('loongarch', 64), 'AVR': ('avr', 16),
+            'Hexagon': ('hexagon', 32), 'BPF': ('bpf', 64), 'M68k': ('m68k', 32), 'Xtensa': ('xtensa', 32)}
+# where the triple decides: 'el' and 'le' at its end are little, the names below are big.
+OTHER_BITS = {'riscv32': 32, 'mips64': 64, 'powerpc64': 64, 'powerpc64le': 64, 'sparcv9': 64, 'i686': 32, 'i386': 32}
+BIG = {'powerpc', 'mips', 'armebv7', 'aarch64_be', 'sparc', 's390x', 'mips64', 'powerpc64', 'sparcv9', 'm68k'}
+
+
+def machine(arch, triple):
+    name, bits = MACHINES[arch]
+    first = triple.split('-')[0]
+    return name, OTHER_BITS.get(first, bits), 'BE' if first in BIG else 'LE'
+
+
+INTEL = ('x86', 64, 'LE')
+FACTS = {
+    **{name: (*machine(arch, triple), None, CALLED if arch == 'Xtensa' else (*CALLED, 'run')) for name, arch, triple, _ in TARGETS},
+    'answer.class': ('java', 32, 'BE', None, ('answer',)),
+    'fixture.nes': ('6502', 8, 'LE', 0x8000, None),
+    'raw.bin': (None, None, None, None, ()),
+    'random.bin': (None, None, None, None, ()),
+    **dict.fromkeys(('constant.wasm', 'flow.wasm', 'strings.wasm'), ('wasm', 32, 'LE', None, None)),
+    'functions.elf': (*INTEL, 0x400200, ('main', 'choose', 'length', 'early', 'half')),
+    'parts.elf': (*INTEL, 0x400200, ('main', 'split', 'other', 'exit', 'split.cold')),
+    'dos.exe': ('x86', 16, 'LE', None, None),
+    'windows16.exe': ('x86', 16, 'LE', None, None),
+    'dos.obj': ('x86', 16, 'LE', None, None),
+    'answer.bflt': ('m68k', 32, 'BE', 0x40, None),
+    'answer.luac': ('luac', None, 'LE', None, None),
+    'answer.pyc': ('pyc', None, 'LE', None, ('<module>', '<module>.answer')),
+    'answer.dex': ('dalvik', 32, 'LE', None, ('answer',)),
+    'answer.bf': ('bf', None, None, 0, None),
+    'bios.rom': ('x86', 16, 'LE', 0xffff0, None),
+    'c166.bin': ('c166', 16, 'LE', None, None),
+    'cube.dol': ('ppc', 32, 'BE', 0x80003100, None),
+    'modem.gns1': ('arc', None, 'LE', 0x10000000, None),
+    'amiga.hunk': ('m68k', 32, 'BE', None, ('_main', '_answer')),
+    'boot.mbn': ('arm', 16, 'LE', 0x8000, None),
+    'menuet.app': ('x86', 32, 'LE', 48, None),
+    'watch.pebble': ('arm', 16, 'LE', 0x80, None),
+    'plan9.out': ('x86', 32, 'LE', None, None),
+    'station.psx': ('mips', 32, 'LE', 0x80010000, None),
+    'master.sms': ('z80', None, 'LE', None, None),
+    'drive.smd': ('m68k', 32, 'BE', 0x200, None),
+    'sound.spc': ('spc700', None, 'LE', 0, None),
+    'terse.te': ('x86', 32, 'LE', None, None),
+    'versions.exe': (*INTEL, 0x140001000, None),
+    'records-pe64.exe': (*INTEL, None, None),
+    'pe64.exe': (*INTEL, None, None),
+    'imports.exe': (*INTEL, None, None),
+    'pe32.exe': ('x86', 32, 'LE', None, None),
+    'arm64.exe': ('arm', 64, 'LE', None, None),
+    'linked.macho': ('arm', 64, 'LE', None, (*CALLED, 'run')),
+    'elf32': ('x86', 32, 'LE', None, ('inc', 'main')),
+    'tiny': (*INTEL, None, ('inc', 'main')),
+    'rebased': (*INTEL, None, ('inc', 'main')),
+    'changed': (*INTEL, None, ('inc', 'main')),
+    'debug-pie': (*INTEL, None, ('sum', 'other', 'main')),
+    'optimized': (*INTEL, None, ('sum', 'other', 'main')),
+    'edited': (*INTEL, None, ('extra', 'sum', 'other', 'main')),
+    'stripped': (*INTEL, None, ()),
+    'edited-stripped': (*INTEL, None, ()),
+    'libexample.so': (*INTEL, None, ('greeting', 'square')),
+    'libmaths.so': (*INTEL, None, ('area', 'main')),
+    'dwarf4': (*INTEL, None, ('area', 'main')),
+    'tables': (*INTEL, None, ('main',)),
+    'high.elf': (*INTEL, 0xffff800000001000, ('main',)),
+    'zero.elf': (*INTEL, 0, ('main',)),
+    'classes': (*INTEL, None, ('main',)),
+    'classes-stripped': (*INTEL, None, ()),
+    'templates': (*INTEL, None, ('main',)),
+    'globals': (*INTEL, None, ('main',)),
+    'layouts': (*INTEL, None, ('shift', 'dispatch', 'main')),
+}
+# every source is in this repository. gcc adds its start files to the programs that it links with the c library.
+LICENSE = 'LGPL-3.0-only'
+STARTED = {'tiny', 'rebased', 'changed', 'debug-pie', 'optimized', 'edited', 'stripped', 'edited-stripped', 'libexample.so', 'libmaths.so', 'dwarf4',
+           'tables', 'classes', 'classes-stripped', 'templates', 'globals', 'layouts'}
 
 # distributions build other defaults into gcc.
 PLAIN = ('-fcf-protection=none', '-fno-stack-protector', '-fno-stack-clash-protection', '-U_FORTIFY_SOURCE', '-Wl,-z,lazy')
@@ -203,6 +286,7 @@ def generate(dest):
     dest.mkdir(parents=True, exist_ok=True)
     objects(dest)
     format_fixtures(dest)
+    programs.generate(dest)
     run([rust_lld(), '-flavor', 'darwin', '-arch', 'arm64', '-platform_version', 'macos', '12.0', '12.0', '-e', '_main',
          '-undefined', 'dynamic_lookup', '-o', dest / 'linked.macho', dest / 'mac.o'], check=True)
     run([rust_lld(), '-flavor', 'link', '/entry:main', '/subsystem:console', '/nodefaultlib', '/timestamp:0',
@@ -298,10 +382,14 @@ def write_manifest(dest, path):
     for name in sorted(NAMES):
         data = (dest / name).read_bytes()
         record = dict(name=name, bytes=len(data), sha256=sha256(data).hexdigest(), madeBy=MADE_BY.get(name, ('cc', 'binutils')))
+        arch, bits, endian, entry, functions = FACTS[name]
+        record.update(source='formats.py' if name in (*WRITTEN, 'records-pe64.exe') else 'programs.py' if name in programs.NAMES else 'fixtures.py',
+                      license=LICENSE + (' and the start files of gcc and glibc' if name in STARTED else ''),
+                      facts=dict(arch=arch, bits=bits, endian=endian, entry=entry, functions=functions))
         if name in triples:
             record['target'] = triples[name]
         fixtures.append(record)
-    source_paths = [Path(__file__), Path(__file__).with_name('formats.py')]
+    source_paths = [Path(__file__).with_name(name) for name in ('fixtures.py', 'formats.py', 'programs.py')]
     bundle = dict(schema=1, generator='fixtures.py', fixtureUse='Self-authored tests', tools=tools(),
                   sources={p.name: sha256(p.read_bytes()).hexdigest() for p in source_paths}, fixtures=fixtures)
     path.write_text(json.dumps(bundle, indent=2) + '\n')
