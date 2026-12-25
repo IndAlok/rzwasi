@@ -1,0 +1,193 @@
+diff --git a/librz/search/search.c b/librz/search/search.c
+index ced933f..a4a0963 100644
+--- a/librz/search/search.c
++++ b/librz/search/search.c
+@@ -656,33 +656,48 @@ failure:
+ 	return false;
+ }
+ 
+-static RzList /*<RzInterval *>*/ *assemble_search_window_list(RzList /*<RzIOMap *>*/ *search_in, RzSearchOpt *opt) {
+-	rz_return_val_if_fail(search_in && opt && opt->element_size, NULL);
++// at most RZ_SEARCH_MAX_WINDOWS from the place that next and done show, and moves them on.
++static RzList /*<RzInterval *>*/ *next_search_windows(RzListIter /*<RzIOMap *>*/ **next, ut64 *done, const RzSearchOpt *opt) {
+ 	RzList *list = rz_list_newf(free);
+ 	if (!list) {
+ 		return NULL;
+ 	}
+-
+-	RzIOMap *map;
+-	RzListIter *iter;
+-	rz_list_foreach (search_in, iter, map) {
+-		ut64 start = map->itv.addr;
+-		ut64 end = start + map->itv.size;
+-		for (ut64 chunk_begin = start; chunk_begin < end; chunk_begin += opt->chunk_size) {
+-			ut64 window_size = opt->chunk_size + opt->element_size - 1;
+-			if (chunk_begin + window_size > end) {
+-				window_size = end - chunk_begin;
+-			}
+-
+-			RzInterval *window = RZ_NEW0(RzInterval);
+-			window->addr = chunk_begin;
+-			window->size = window_size;
+-			rz_list_append(list, window);
++	while (*next && rz_list_length(list) < RZ_SEARCH_MAX_WINDOWS) {
++		const RzIOMap *map = rz_list_val(*next);
++		const ut64 left = map->itv.size - *done;
++		if (!left) {
++			*next = rz_list_next(*next);
++			*done = 0;
++			continue;
++		}
++		RzInterval *window = RZ_NEW0(RzInterval);
++		if (!window) {
++			rz_list_free(list);
++			return NULL;
+ 		}
++		window->addr = map->itv.addr + *done;
++		window->size = RZ_MIN(opt->chunk_size + opt->element_size - 1, left);
++		rz_list_append(list, window);
++		*done += RZ_MIN(opt->chunk_size, left);
+ 	}
+ 	return list;
+ }
+ 
++// a map can claim far more than there is to read (damaged header, empty file): the windows are made in parts,
++// and the first one that can't be read ends the search.
++static bool search_windows(search_ctx_t *ctx, const RzList /*<RzIOMap *>*/ *search_in) {
++	rz_return_val_if_fail(ctx->opt->element_size, false);
++	RzListIter *next = rz_list_head(search_in);
++	ut64 done = 0;
++	bool ok = true;
++	while (ok && next && rz_atomic_bool_get(ctx->loop)) {
++		RzList *windows = next_search_windows(&next, &done, ctx->opt);
++		ok = windows && rz_th_iterate_list(windows, search_iterator_io_map_cb, ctx->opt->max_threads, ctx);
++		rz_list_free(windows);
++	}
++	return ok;
++}
++
+ static bool perform_sanity_checks(
+ 	RZ_BORROW RZ_NONNULL RzSearchOpt *opt,
+ 	RZ_BORROW RZ_NONNULL RzSearchCollection *col) {
+@@ -723,7 +738,6 @@ RZ_API RZ_OWN RzList /*<RzSearchHit *>*/ *rz_search_on_io(
+ 	RzList *results = NULL;
+ 	RzThreadQueue *hits = NULL;
+ 	RzThreadQueue *intervals = NULL;
+-	RzList /* RzInterval */ *windows = NULL;
+ 	RzThread *cancel_th = NULL;
+ 
+ 	if (!perform_sanity_checks(opt, col)) {
+@@ -748,14 +762,6 @@ RZ_API RZ_OWN RzList /*<RzSearchHit *>*/ *rz_search_on_io(
+ 		return NULL;
+ 	}
+ 
+-	windows = assemble_search_window_list(search_in, opt);
+-	if (!windows) {
+-		RZ_LOG_ERROR("search: Could not prepare search window queue.\n");
+-		rz_th_queue_free(hits);
+-		rz_th_queue_free(intervals);
+-		return NULL;
+-	}
+-
+ 	ctx.col = col;
+ 	ctx.opt = opt;
+ 	ctx.io = io;
+@@ -771,11 +777,10 @@ RZ_API RZ_OWN RzList /*<RzSearchHit *>*/ *rz_search_on_io(
+ 		rz_th_queue_free(hits);
+ 		rz_th_queue_free(intervals);
+ 		rz_atomic_bool_free(ctx.loop);
+-		rz_list_free(windows);
+ 		return NULL;
+ 	}
+ 
+-	if (!rz_th_iterate_list(windows, search_iterator_io_map_cb, opt->max_threads, &ctx)) {
++	if (!search_windows(&ctx, search_in)) {
+ 		RZ_LOG_ERROR("search: cannot iterate over list.\n");
+ 	} else {
+ 		results = rz_th_queue_pop_all(hits);
+@@ -790,7 +795,6 @@ RZ_API RZ_OWN RzList /*<RzSearchHit *>*/ *rz_search_on_io(
+ 	}
+ 
+ 	rz_th_lock_free(ctx.io_lock);
+-	rz_list_free(windows);
+ 	rz_th_queue_free(hits);
+ 	rz_th_queue_free(intervals);
+ 	rz_atomic_bool_free(ctx.loop);
+@@ -825,7 +829,6 @@ RZ_API RZ_OWN RzList /*<RzSearchHit *>*/ *rz_search_on_buffer(
+ 	RzList *results = NULL;
+ 	RzThreadQueue *hits = NULL;
+ 	RzThreadQueue *intervals = NULL;
+-	RzList /* RzInterval */ *windows = NULL;
+ 	RzThread *cancel_th = NULL;
+ 
+ 	if (!perform_sanity_checks(opt, col)) {
+@@ -845,7 +848,7 @@ RZ_API RZ_OWN RzList /*<RzSearchHit *>*/ *rz_search_on_buffer(
+ 		return NULL;
+ 	}
+ 
+-	RzList *search_in = rz_list_new();
++	RzList *search_in = rz_list_newf(free);
+ 	if (ranges) {
+ 		RzListIter *it;
+ 		RzInterval *itv;
+@@ -861,20 +864,6 @@ RZ_API RZ_OWN RzList /*<RzSearchHit *>*/ *rz_search_on_buffer(
+ 		map->itv.size = rz_buf_size(buffer);
+ 		rz_list_append(search_in, map);
+ 	}
+-	windows = assemble_search_window_list(search_in, opt);
+-	RzIOMap *map;
+-	RzListIter *iter;
+-	rz_list_foreach (search_in, iter, map) {
+-		RZ_FREE(map);
+-	}
+-	rz_list_free(search_in);
+-
+-	if (!windows) {
+-		RZ_LOG_ERROR("search: Could not prepare search window queue.\n");
+-		rz_th_queue_free(hits);
+-		rz_th_queue_free(intervals);
+-		return NULL;
+-	}
+ 
+ 	ctx.col = col;
+ 	ctx.opt = opt;
+@@ -891,11 +880,11 @@ RZ_API RZ_OWN RzList /*<RzSearchHit *>*/ *rz_search_on_buffer(
+ 		rz_th_queue_free(hits);
+ 		rz_th_queue_free(intervals);
+ 		rz_atomic_bool_free(ctx.loop);
+-		rz_list_free(windows);
++		rz_list_free(search_in);
+ 		return NULL;
+ 	}
+ 
+-	if (!rz_th_iterate_list(windows, search_iterator_io_map_cb, opt->max_threads, &ctx)) {
++	if (!search_windows(&ctx, search_in)) {
+ 		RZ_LOG_ERROR("search: cannot iterate over list.\n");
+ 	} else {
+ 		results = rz_th_queue_pop_all(hits);
+@@ -910,7 +899,7 @@ RZ_API RZ_OWN RzList /*<RzSearchHit *>*/ *rz_search_on_buffer(
+ 	}
+ 
+ 	rz_th_lock_free(ctx.io_lock);
+-	rz_list_free(windows);
++	rz_list_free(search_in);
+ 	rz_th_queue_free(hits);
+ 	rz_th_queue_free(intervals);
+ 	rz_atomic_bool_free(ctx.loop);
+diff --git a/librz/search/search_internal.h b/librz/search/search_internal.h
+index 120cb7d..81936a3 100644
+--- a/librz/search/search_internal.h
++++ b/librz/search/search_internal.h
+@@ -47,6 +47,12 @@
+  * Size: 4G
+  */
+ #define RZ_SEARCH_MAX_CHUNK_SIZE             0x100000000ull
++
++/**
++ * \brief The windows that are made at once.
++ */
++#define RZ_SEARCH_MAX_WINDOWS 0x4000
++
+ #define RZ_SEARCH_CANCEL_CHECK_INTERVAL_USEC 100 * 1000
+ 
+ /**
