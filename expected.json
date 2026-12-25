@@ -1072,5 +1072,18 @@
     }
    }
   }
+ },
+ "A session has no background tasks, so its own is not counted as running": {
+  "owner": "browser",
+  "review": "0.11.0",
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "scene": {
+      "&": "  0          running  -- MAIN TASK --\n--\ntotal running: 0\n"
+     }
+    }
+   }
+  }
  }
 }
