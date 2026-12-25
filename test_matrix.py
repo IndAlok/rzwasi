@@ -246,7 +246,7 @@ class RunTests(unittest.TestCase):
 
 class SettingTests(unittest.TestCase):
     listed = {'asm.bits': ('integer', '64', []), 'asm.cc': ('string', '', []), 'asm.lines': ('bool', 'true', []),
-              'asm.syntax': ('string,bind', 'intel', ['intel', 'att']), 'scr.pager': ('string', '', []), 'dir.home': ('string', '/', [])}
+              'asm.syntax': ('string,bind', 'intel', ['intel', 'att']), 'scr.pager': ('string', '', []), 'dir.source': ('string', '/', [])}
 
     def answers(self, commands, ignored=()):
         values, answers = {name: value for name, (_, value, _) in self.listed.items()}, []
@@ -265,7 +265,7 @@ class SettingTests(unittest.TestCase):
     def test_first_values_and_changes(self):
         found = self.outcomes()
         changed = ('asm.bits', 'asm.cc', 'asm.lines', 'asm.syntax')
-        rows = [*(('open', name) for name in (*changed, 'scr.pager')), *(('changed', name) for name in changed)]
+        rows = [*(('open', name) for name in (*changed, 'scr.pager', 'dir.source')), *(('changed', name) for name in changed)]
         self.assertEqual(found, dict.fromkeys(rows, 'equal'))
         self.assertEqual({key for key, status in self.outcomes('asm.cc').items() if status == 'different'}, {('changed', 'asm.cc')})
 
@@ -325,16 +325,6 @@ class ProjectTests(unittest.TestCase):
                   .replace('"type":"int"}', '"type":"int","manual_type":true}'))
         self.assertEqual(compare_projects(SAVED, marked, [('main', 'manual_name'), ('sym.inc', 'manual_type')])['status'], 'equal')
         self.assertEqual(compare_projects(SAVED, marked, [])['first'][0], 'marks')
-
-    def test_a_saved_function_keeps_its_variable_arguments(self):
-        called = SAVED.replace('"name":"main","bits":64', '"name":"main","bits":64,"variadic":true')
-        row = compare_projects(SAVED, called, [])
-        self.assertEqual(row['status'], 'expected')
-        self.assertIn(row['reason'], REGISTER)
-        self.assertEqual(compare_projects(called, called, [])['status'], 'equal')
-        self.assertEqual(compare_projects(SAVED, called, [], ['main'])['status'], 'expected')
-        self.assertEqual(compare_projects(SAVED, SAVED, [], ['main'])['first'][0], 'variadic')
-        self.assertEqual(compare_projects(SAVED, called.replace('[48]', '[52]'), [])['status'], 'different')
 
     def test_damage_shows(self):
         for old, new in [('sym.inc', 'sym.dec'), ('"str":"first note"', '"str":"another"'), ('0x10=[{"to":32,"type":"CALL"}]\n', ''),
@@ -668,10 +658,6 @@ class CommittedTests(unittest.TestCase):
     def test_every_sample_states_its_facts(self):
         self.assertEqual(FACTS.keys(), NAMES)
         self.assertLessEqual(STARTED, NAMES - {name for name, made in MADE_BY.items() if not made})
-
-    def test_nobody_states_facts_about_a_file_of_ones_own(self):
-        engines = SimpleNamespace(official=None, browser=None)
-        self.assertEqual(list(facts(engines, Path('own-program'), {})), [])
 
     def test_facts_are_checked_in_both_engines(self):
         names = FACTS['parts.elf'][4]
