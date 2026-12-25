@@ -350,11 +350,12 @@ class RuntimePackageTest(unittest.TestCase):
         self.assertEqual(len(listed), len(set(listed)))
         reference = (ROOT / 'patches/reference').read_text().split()
         self.assertEqual(listed[:len(reference)], reference)
+        listed += (ROOT / 'patches/jsdec').read_text().split()
         for name in listed:
             self.assertTrue((ROOT / 'patches' / name).is_file(), name)
         notes = (ROOT / 'patches/README.md').read_text()
         for path in (ROOT / 'patches').iterdir():
-            if path.is_file() and path.name not in ('README.md', 'series', 'reference'):
+            if path.is_file() and path.name not in ('README.md', 'series', 'reference', 'jsdec'):
                 self.assertIn(f'`{path.name}`', notes)
                 if path.name.endswith('.patch'):
                     self.assertIn(path.name, listed)
@@ -437,7 +438,7 @@ class RuntimePackageTest(unittest.TestCase):
             compare_builds(first, second)
             with self.assertRaisesRegex(ValueError, 'distinct'):
                 compare_builds(first, first)
-            # Individually valid builds can differ in their metadata.
+            # each build is valid, only the metadata differs.
             import os
             time = (second / 'manifest.json').stat().st_mtime_ns
             self.manifest['source'] = 'b' * 40

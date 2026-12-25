@@ -95,6 +95,32 @@ def record(kind, *fields, name=None, member=False):
     return body if member else pack('<H', len(body)) + body
 
 
+def database(mark, places, headers):
+    """a pdb with the struct point and three symbols. places are counted from the start of the image."""
+    starts = [unpack_from('<I', headers, at + 12)[0] for at in range(0, len(headers), 40)]
+    types = [
+        record(0x1203, *(record(0x150d, pack('<HIH', 3, 0x74, at), name=name, member=True) for name, at in (('x', 0), ('y', 4)))),
+        record(0x1505, pack('<HHIIIH', 2, 0, 0x1000, 0, 0, 8), name='point'),
+    ]
+    tpi = b''.join(types)
+    tpi = pack('<IIIIIHHIIiIiIiI', 20040203, 56, 0x1000, 0x1000 + len(types), len(tpi), 0xffff, 0xffff, 4, 0x3ffff, 0, 0, 0, 0, 0, 0) + tpi
+
+    def place(label):
+        section = max(i for i, start in enumerate(starts) if start <= places[label])
+        return pack('<IH', places[label] - starts[section], section + 1)
+
+    publics = b''.join([
+        record(0x110d, pack('<I', 0x1001), place('origin'), name='origin'),
+        record(0x110e, pack('<I', 2), place('area'), name='area'),
+        record(0x110e, pack('<I', 2), place('main'), name='main'),
+        record(0x110e, pack('<I', 0), place('origin'), name='origin'),
+    ])
+    info = pack('<III', 20000404, 1, 1) + mark + pack('<5I', 0, 0, 1, 0, 0)
+    dbi = pack('<iIIHHHHHHiiiiiIiiHHI', -1, 19990903, 1, 0xffff, 0, 0xffff, 0, 4, 0, 0, 0, 0, 0, 0, 0, 22, 0, 0, 0x8664, 0)
+    dbi += pack('<11H', *[0xffff] * 5, 5, *[0xffff] * 5)
+    return streams([b'', info, tpi, dbi, publics, headers])
+
+
 def windows_files(output, build):
     build('cc', *FLAGS, '-mabi=ms', '-ffreestanding', '-fpie', '-c', 'point.c', '-o', 'point.o')
     # objcopy loses the address of origin, so the linker takes the elf object. it only writes the build id beside a windows one.
@@ -107,7 +133,6 @@ def windows_files(output, build):
     rows = pe + 24 + unpack_from('<H', data, pe + 20)[0]
     count = unpack_from('<H', data, pe + 6)[0]
     headers = bytes(data[rows:rows + 40 * count])
-    starts = [unpack_from('<I', headers, 40 * i + 12)[0] for i in range(count)]
     # the linker leaves out the name of the pdb.
     at = data.index(b'RSDS')
     pdb = b'C:\\build\\point.pdb\0'
@@ -115,27 +140,8 @@ def windows_files(output, build):
     pack_into('<I', data, data.index(pack('<I', at)) - 8, 24 + len(pdb))
     (output / 'point.exe').write_bytes(data)
 
-    types = [
-        record(0x1203, *(record(0x150d, pack('<HIH', 3, 0x74, at), name=name, member=True) for name, at in (('x', 0), ('y', 4)))),
-        record(0x1505, pack('<HHIIIH', 2, 0, 0x1000, 0, 0, 8), name='point'),
-    ]
-    tpi = b''.join(types)
-    tpi = pack('<IIIIIHHIIiIiIiI', 20040203, 56, 0x1000, 0x1000 + len(types), len(tpi), 0xffff, 0xffff, 4, 0x3ffff, 0, 0, 0, 0, 0, 0) + tpi
-
-    def place(label):
-        section = max(i for i, start in enumerate(starts) if start <= places[label] - 0x140000000)
-        return pack('<IH', places[label] - 0x140000000 - starts[section], section + 1)
-
-    publics = b''.join([
-        record(0x110d, pack('<I', 0x1001), place('origin'), name='origin'),
-        record(0x110e, pack('<I', 2), place('area'), name='area'),
-        record(0x110e, pack('<I', 2), place('main'), name='main'),
-        record(0x110e, pack('<I', 0), place('origin'), name='origin'),
-    ])
-    info = pack('<III', 20000404, 1, 1) + data[at + 4:at + 20] + pack('<5I', 0, 0, 1, 0, 0)
-    dbi = pack('<iIIHHHHHHiiiiiIiiHHI', -1, 19990903, 1, 0xffff, 0, 0xffff, 0, 4, 0, 0, 0, 0, 0, 0, 0, 22, 0, 0, 0x8664, 0)
-    dbi += pack('<11H', *[0xffff] * 5, 5, *[0xffff] * 5)
-    (output / 'point.pdb').write_bytes(streams([b'', info, tpi, dbi, publics, headers]))
+    inside = {name: at - 0x140000000 for name, at in places.items()}
+    (output / 'point.pdb').write_bytes(database(data[at + 4:at + 20], inside, headers))
 
 
 def generate(output):

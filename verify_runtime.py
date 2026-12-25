@@ -247,7 +247,7 @@ def verify(read, native_data=None, check_sources=False, pinned=True):
 
 
 def add_file(output, source, name):
-    # Stable DOS timestamp and mode make repeated releases byte-comparable.
+    # one time and one mode for every file, so that two archives of a build are equal.
     from shutil import copyfileobj
     info = ZipInfo(name, (1980, 1, 1, 0, 0, 0))
     info.create_system = 3
@@ -286,7 +286,7 @@ def verify_archive(path):
 
 
 def archive(dist, target):
-    # Always create a new archive so files removed in a later release disappear.
+    # a new archive, so that no file of an older release stays in it.
     from tempfile import NamedTemporaryFile
     with NamedTemporaryFile(dir=target.parent, delete=False) as temp:
         staging = Path(temp.name)

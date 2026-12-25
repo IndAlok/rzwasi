@@ -88,6 +88,16 @@ done
 | `temporary-target.patch` | `@a:` leaves `asm.bits` at the word size of the other processor. a raw x86-64 file is read with 32 bits after `pad b5 @a:lh5801` | open |
 | `analysis-stops.patch` | an analysis stopped with ctrl-c leaves half functions that no later analysis completes, and functions whose calls are never followed. the next one goes on with them now. a stopped emulation leaves emulated values in the registers, and the next analysis finds variables that are none | open |
 | `search-windows.patch` | a search lists all its windows of 4 kib before it reads the first one. a damaged header that claims a section of a terabyte takes all memory and ends the session | open |
+| `string-offsets.patch` | strings of an elf whose first segment starts behind the beginning of the file have the wrong offset and address, because the start of that segment is added to an offset that counts from the file already. references to them are missing | open |
+
+### the decompiler
+
+the files in `jsdec` go on the pinned commit of jsdec, for the build with `--jsdec` only. `open` means the same for its repository.
+
+| patch | without it | upstream |
+|---|---|---|
+| `jsdec-x86.patch` | jumps, `set` and `cmov` with the names of zydis (`jz`, `jnbe`, `cmovnl`) stay assembly and their conditions are lost. `lea` drops the constant of `[rdi + rdi*2 + 1]`. string instructions print empty assignments or end the decompiler, registers of the x87 stack print as `?`. `neg`, `not`, `xchg`, `bt` and `set` treat memory as a register. a copied register shows a value that another path or its own load has changed | open |
+| `jsdec-ppc.patch` | conditional branches written `bt eq` or `bf 4*cr7+lt` stay assembly and their conditions are lost | open |
 
 ## other inputs
 
