@@ -19,7 +19,6 @@ function nativeJsdec(driver, version, sample) {
   frame(); // aa
   const report = JSON.parse(frame());
   assert.equal(cursor, output.length);
-  // The host fixture is mounted at /tiny in the browser.
   const header = report.lines.find(line => line.str.startsWith('/* ' + path + ' @ '));
   assert.ok(header, 'Missing fixture name in jsdec output');
   header.str = header.str.replace(path, '/tiny');

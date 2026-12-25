@@ -61,10 +61,10 @@ git clone https://github.com/IndAlok/rzwasi
 cd rzwasi
 
 ./setup.sh install
-source ~/.emsdk/emsdk_env.sh
-
-./build.sh
+(source ~/.emsdk/emsdk_env.sh && ./build.sh)
 ```
+
+the brackets keep the older node of emscripten out of your shell.
 
 The compiled artifacts are written to `dist/`. Ship `rizin.js` and `rizin.wasm` together with `manifest.json`. The manifest records the Rizin source commit, selected variant, installed data files, sizes and SHA-256 digests. Each `.wasm` file carries the installed databases it needs in a section named `rizin-data`, and its glue mounts them in MEMFS before the program starts. A page with its own `Module.instantiateWasm` hands the compiled module to the callback as second argument, because the glue reads the section from it. The standalone helper programs use their own glue.
 
@@ -330,6 +330,7 @@ every answer is compared byte for byte with the one of the official program. `--
 | `own` | commands that differ on purpose |
 
 `commands.py` runs the examples of the command help. a command that prints nothing is judged by the project and the bytes it leaves.
+commands whose effect only shows in a prepared session have one in `scenes.py`: a call, and the question that gets another answer after it.
 
 | status | meaning |
 | --- | --- |

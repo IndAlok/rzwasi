@@ -246,7 +246,7 @@ class RunTests(unittest.TestCase):
 
 class SettingTests(unittest.TestCase):
     listed = {'asm.bits': ('integer', '64', []), 'asm.cc': ('string', '', []), 'asm.lines': ('bool', 'true', []),
-              'asm.syntax': ('string,bind', 'intel', ['intel', 'att']), 'scr.pager': ('string', '', []), 'dir.home': ('string', '/', [])}
+              'asm.syntax': ('string,bind', 'intel', ['intel', 'att']), 'scr.pager': ('string', '', []), 'dir.source': ('string', '/', [])}
 
     def answers(self, commands, ignored=()):
         values, answers = {name: value for name, (_, value, _) in self.listed.items()}, []
@@ -265,7 +265,7 @@ class SettingTests(unittest.TestCase):
     def test_first_values_and_changes(self):
         found = self.outcomes()
         changed = ('asm.bits', 'asm.cc', 'asm.lines', 'asm.syntax')
-        rows = [*(('open', name) for name in (*changed, 'scr.pager')), *(('changed', name) for name in changed)]
+        rows = [*(('open', name) for name in (*changed, 'scr.pager', 'dir.source')), *(('changed', name) for name in changed)]
         self.assertEqual(found, dict.fromkeys(rows, 'equal'))
         self.assertEqual({key for key, status in self.outcomes('asm.cc').items() if status == 'different'}, {('changed', 'asm.cc')})
 
@@ -632,6 +632,7 @@ class BaselineTests(unittest.TestCase):
             Path(dist, 'rizin.wasm').write_bytes(module + data_section({'types/a.sdb': b'a'}) + code)
             copy = without_data(dist, dict(version='0.10.0', assets={'rizin.js': dict(sha256='1'), 'rz-ax.js': {}}), dist / 'bare')
             self.assertEqual((Path(copy, 'rizin.js').read_bytes(), Path(copy, 'rizin.wasm').read_bytes()), (b'var glue;', module + code + empty))
+            self.assertEqual(Path(copy, 'rizin.js').resolve().parent, copy.resolve())
             self.assertEqual(json.loads(Path(copy, 'manifest.json').read_text())['assets'],
                              {'rizin.js': dict(sha256='1'), 'rizin.wasm': dict(bytes=len(module + code + empty), sha256=digest(module + code + empty))})
 

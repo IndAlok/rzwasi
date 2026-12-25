@@ -69,12 +69,8 @@ FUNCTION = ['afi', 'afij', 'afb', 'afbj', 'afvl', 'afvlj', 'afx', 'afxj', 'agf',
 REGISTER = json.loads((HERE / 'expected.json').read_text())
 # settings that differ on purpose: the value in the browser and the reason.
 SETTINGS = {name: (value, reason) for reason, entry in REGISTER.items() for name, value in entry.get('settings', {}).items()}
-# host settings are left out: processes, command hooks, environment and paths.
-READ_GROUPS = ('analysis', 'asm', 'bin', 'elf', 'graph', 'hex', 'str', 'zoom', 'diff', 'time', 'io', 'scr',
-               'search', 'stack', 'emu', 'esil', 'rzil')
-READ_KEYS = ('cfg.bigendian', 'cfg.seek.histsize', 'cfg.seek.silent', 'cfg.wseek', 'cfg.fortunes',
-             'file.info', 'file.loadalign', 'file.offset', 'file.openmany', 'file.type',
-             'prj.compress', 'log.colors', 'log.events', 'log.level', 'log.show.sources')
+# these are only read. a change would reach the host, run commands between the questions or keep the answers of the session.
+READ_ONLY = re.compile(r'(cmd|dir|http)[.]|(cfg[.](debug|editor|fortunes|plugins|user)|dbg[.]backend|file[.](last)?path|log[.]file|prj[.]file)$')
 
 # the settings of the optional decompiler, which the official program does not have.
 JSDEC = ''.join(f'jsdec.{setting}\n' for setting in ('asm=false', 'blocks=false', 'casts=false', 'debug=false', 'highlight=false',
@@ -121,7 +117,8 @@ def without_data(dist, manifest, folder):
     folder.mkdir()
     module = split_section((dist / 'rizin.wasm').read_bytes())[1] + data_section({})
     Path(folder, 'rizin.wasm').write_bytes(module)
-    Path(folder, 'rizin.js').symlink_to(dist / 'rizin.js')
+    # a copy, because node follows a link and takes the module beside the original.
+    Path(folder, 'rizin.js').write_bytes((dist / 'rizin.js').read_bytes())
     assets = {'rizin.js': manifest['assets']['rizin.js'], 'rizin.wasm': dict(bytes=len(module), sha256=digest(module))}
     Path(folder, 'manifest.json').write_text(json.dumps(dict(manifest, assets=assets)))
     return folder
@@ -775,11 +772,10 @@ UNCHANGED = ('scr.null', 'scr.pager', 'scr.tee', 'scr.breakword')
 
 
 def settings(engines, sample, recorded):
-    """every setting that is not about the host: its first value, and what it says after a change."""
+    """every setting: its first value, and what it says after a change that stays in the session."""
     if sample.name not in ('tiny', 'a64be.o'):
         return
     listed = sorted(json.loads(engines.official(sample, ['elJ'])[0].text), key=lambda case: case['name'])
-    listed = [case for case in listed if case['name'].split('.')[0] in READ_GROUPS or case['name'] in READ_KEYS]
     steps = []
     for case, answer in zip(listed, engines.official(sample, ['e ' + case['name'] for case in listed])):
         read, old, kind = 'e ' + case['name'], answer.text.decode().strip(), case['flags'].split(',')[0]
@@ -789,7 +785,7 @@ def settings(engines, sample, recorded):
             new = 'false' if old == 'true' else 'true'
         elif kind == 'integer':
             new = int(old, 0) + 1
-        if new is not None and case['name'] not in UNCHANGED:
+        if new is not None and case['name'] not in UNCHANGED and not READ_ONLY.match(case['name']):
             steps += [Step('changed', read, cmd) for cmd in (f'{read}={new}', read, f'{read}={old}')]
     commands = [step.command for step in steps]
     official = engines.official(sample, commands)

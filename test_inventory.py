@@ -71,6 +71,11 @@ class InventoryTests(unittest.TestCase):
         for key in ('command/!', 'command/L', 'plugin.debugger/native'):
             self.assertEqual(classify(key, {}, {}, []), ('unsupported', HOST))
 
+    def test_a_command_that_nothing_shows_has_its_reason(self):
+        nothing = [check('unavailable', 'flush')]
+        self.assertEqual(classify('command/flush', {}, {}, nothing), ('unverified', 'Only empties the output buffer'))
+        self.assertEqual(classify('command/fe', {}, {}, nothing)[1], 'No example prints or changes anything in either engine')
+
     def test_rows_by_item(self):
         rows = [cell('matrix', 'open', 'pd 8'), cell('session', 'aa', 'pd 8'), cell('session', 'open', 'pd 8'),
                 cell('adapter', 'open', 'pd 8', 'different'), cell('session', 'aaa', 'pd 8', 'empty'),
