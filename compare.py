@@ -79,7 +79,7 @@ SETTINGS = {
     'http.root': ('/usr/local/share/rizin/www', BROWSER_PATH),
     'pdb.symstore': ('/home/web_user/.local/share/rizin/pdb', BROWSER_PATH),
     'scr.fgets': ('true', 'Rizin 0.9.1 selects fgets for Emscripten at compile time. Native uses dietline.'),
-    'search.str.max_region_size': ('0x06400000', 'One thread reads the whole file, so the limit for a thread is 100 MiB'),
+    'search.str.max_region_size': ('0x20000000', 'One thread reads the whole file, so the limit for a thread is 512 MiB'),
 }
 # host settings are left out: processes, command hooks, environment and paths.
 READ_GROUPS = ('analysis', 'asm', 'bin', 'elf', 'graph', 'hex', 'str', 'zoom', 'diff', 'time', 'io', 'scr',
