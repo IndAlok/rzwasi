@@ -742,6 +742,13 @@ const checks = {
     rz.text('aa');
     assert.deepEqual(JSON.parse(rz.text('pdj 4 @ sym.inc')).map((row) => row.opcode[0]), ['[', '[', '/', '\\']);
   },
+  'operand-tables'(rz) {
+    rz.raw('/moves', Uint8Array.from([0x54, 0x33, 0x12, 0xea]), 'snes', 16, '0');
+    assert.equal(rz.text('pi 2'), 'mvn 0x33,0x12\nnop\n');
+    // a jump, a move and a branch whose condition or register has no name.
+    rz.raw('/names', Uint8Array.from([0xef, 0x17, 0xe0, 0x13, 0x00, 0x00]), 'cr16', 16, '0');
+    assert.equal(rz.text('pi 1'), 'j(null) (r8,r7)\n');
+  },
   'target-types'(rz) {
     rz.open('/tiny', readFileSync(sample));
     rz.text('af @ main');

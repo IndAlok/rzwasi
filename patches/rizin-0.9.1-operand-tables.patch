@@ -1,0 +1,33 @@
+diff --git a/librz/arch/isa/cr16/cr16_disas.c b/librz/arch/isa/cr16/cr16_disas.c
+--- a/librz/arch/isa/cr16/cr16_disas.c
++++ b/librz/arch/isa/cr16/cr16_disas.c
+@@ -51,7 +51,7 @@
+ 	[CR16_STORM] = "storm",
+ };
+ 
+-static const char *cr16_conds[] = {
++static const char *cr16_conds[16] = {
+ 	[CR16_COND_EQ] = "eq",
+ 	[CR16_COND_NE] = "ne",
+ 	[CR16_COND_GE] = "ge",
+@@ -75,7 +75,7 @@
+ 	[0x3] = "stor",
+ };
+ 
+-static const char *dedicated_regs[] = {
++static const char *dedicated_regs[16] = {
+ 	[0x1] = "psr",
+ 	[0x3] = "intbaseh",
+ 	[0x4] = "intbasel",
+diff --git a/librz/arch/isa/snes/snes_op_table.h b/librz/arch/isa/snes/snes_op_table.h
+--- a/librz/arch/isa/snes/snes_op_table.h
++++ b/librz/arch/isa/snes/snes_op_table.h
+@@ -115,7 +115,7 @@
+ 	{ "eor (0x%02x),y", SNES_OP_16BIT },
+ 	{ "eor (0x%02x)", SNES_OP_16BIT },
+ 	{ "eor (0x%02x,s),y", SNES_OP_16BIT },
+-	{ "mvn 0x%02x,0x%02x", SNES_OP_16BIT },
++	{ "mvn 0x%02x,0x%02x", SNES_OP_24BIT },
+ 	{ "eor 0x%02x,x", SNES_OP_16BIT },
+ 	{ "lsr 0x%02x,x", SNES_OP_16BIT },
+ 	{ "eor [0x%02x],y", SNES_OP_16BIT },
