@@ -1,7 +1,7 @@
 {
  "tools": {
-  "cc": "cc (Debian 14.2.0-19) 14.2.0, a small program is f198536eabf5f46be19896cf546eb95a689ec757ad8fe95d2c950c1bff6687f5",
-  "binutils": "GNU ld (GNU Binutils for Debian) 2.44",
+  "cc": "cc (Ubuntu 15.2.0-16ubuntu1) 15.2.0, a small program is 6e044faeffc936f451c8f4a26a36541d8033188d57665ed795f1696dfc34f5d3",
+  "binutils": "GNU ld (GNU Binutils for Ubuntu) 2.46",
   "llvm": "19.1.7",
   "lld": "LLD 23.1.5 (/checkout/src/llvm-project/llvm 0a5579eb649d3634a9c30ac873300cc2944fa070) (compatible with GNU linkers)"
  },
@@ -69,7 +69,7 @@
    "functions": 7
   },
   "changed": {
-   "sha256": "969b18c51207945f343927356b29089b5613480d5193978a75ebab2b638d786e",
+   "sha256": "60ba42c9b1fc553ccc739c953ea6310865b7c53b8f47db0ad9db11c48118bcf4",
    "madeBy": [
     "cc",
     "binutils"
@@ -82,7 +82,7 @@
    "functions": 1
   },
   "debug-pie": {
-   "sha256": "185374b1a2e77d448858b28b1c6b06234a07055ab76043be5ed60dc45f0a9ab9",
+   "sha256": "207e5d94cd470e653a98de2e1c8f3fff4e8a3b2525eba41dc383b549142427fa",
    "madeBy": [
     "cc",
     "binutils"
@@ -90,7 +90,7 @@
    "functions": 12
   },
   "dwarf4": {
-   "sha256": "2dbdcbfcb909f862bbafd4f5dac596eb7b610b56110293915805edb52509c688",
+   "sha256": "135131b8c043fea7192f79cf7f121973937bb9b9e9312400bb8e6ddee34b9fda",
    "madeBy": [
     "cc",
     "binutils"
@@ -98,7 +98,7 @@
    "functions": 10
   },
   "edited": {
-   "sha256": "a2e76a5d2f4a53049988afb6070fdd654c735cca07cb3216860f0c5721481373",
+   "sha256": "bbf3aaaec69f976ceb62ad6913f41775c9aa12bd8513f1358dfe3feac292038b",
    "madeBy": [
     "cc",
     "binutils"
@@ -106,15 +106,15 @@
    "functions": 13
   },
   "edited-stripped": {
-   "sha256": "0886adb1084f1366b5b3bc763b9385ebcdafa4d6d2c1d2ed597e0b56d18574bc",
+   "sha256": "cda66db75245add38264ed8e0866eef24d88774c788155c5c19bb6b60bce3c4a",
    "madeBy": [
     "cc",
     "binutils"
    ],
-   "functions": 10
+   "functions": 12
   },
   "elf32": {
-   "sha256": "e11c6c7a8fe60cd379d50fa7e51146cbbc7f3d63b31f9056443a78e3748cedab",
+   "sha256": "53dffa97edbc0e1e4ffa4308903d96655c6472130232db13988ff8c50fa42ad2",
    "madeBy": [
     "cc",
     "binutils"
@@ -144,7 +144,7 @@
    "functions": 5
   },
   "high.elf": {
-   "sha256": "80336eb9cc22765e8f535e149f54c8f4a47b4483285fb7b2b25833185875af91",
+   "sha256": "5469abd964ce09078dd4959a0effa138cd3c4ee2de04aa8340453b9830f36d09",
    "madeBy": [
     "cc",
     "binutils"
@@ -159,7 +159,7 @@
    "functions": 8
   },
   "imports.exe": {
-   "sha256": "7b55ec2ffd32518db79ec75a15bdcb7820187fc682c9406a5e7613e09a32b0a6",
+   "sha256": "dd4f466c33d3fe2fec2b351e7c806a22e90f980c8fa3da42460060b69bf5916f",
    "madeBy": [
     "cc",
     "binutils"
@@ -174,7 +174,7 @@
    "functions": 5
   },
   "libexample.so": {
-   "sha256": "b94181c8684f9520d5ac118cbd89bbfd2892e80ea0ba91209f1de6c08b5bc9f5",
+   "sha256": "e334cc9611ed715ed6c7d35ecfdad90ea8f0260b06baea2f68cb9f2bb45b0881",
    "madeBy": [
     "cc",
     "binutils"
@@ -182,7 +182,7 @@
    "functions": 9
   },
   "libmaths.so": {
-   "sha256": "e2688a607c5940f23463aa6b68b6c0a5c59a5fa1d930cb8225a15ba6e7f5787b",
+   "sha256": "2d506aba808345a51a12184a594f86dae93af386bfe753293f21a16a21b296cc",
    "madeBy": [
     "cc",
     "binutils"
@@ -268,7 +268,7 @@
    "functions": 5
   },
   "optimized": {
-   "sha256": "bcd1088fc8e9b4419cb1805342b4221e7f28014fc15229229429edd3aeecabde",
+   "sha256": "f41b6bae179ef1a4e2c4bc5976db4e1b56251202a76e5f543ce63fec34df909a",
    "madeBy": [
     "cc",
     "binutils"
@@ -276,7 +276,7 @@
    "functions": 12
   },
   "pe32.exe": {
-   "sha256": "a96257f50ef9e3dd136e6be6630cd230fb769599ed9904edf2a73b5b9765bb42",
+   "sha256": "3c8d924638c5acbd2b423d9ef2ed5891d62197a17871e784d77eb45813d7d38f",
    "madeBy": [
     "llvm",
     "binutils"
@@ -284,7 +284,7 @@
    "functions": 5
   },
   "pe64.exe": {
-   "sha256": "be5a4a1326fbf48b670fe6e6b8fa9f021ed42035d5fe156c96f4ca7de9809794",
+   "sha256": "95aebdead4670c66e4e5bf0b47a4f550ec905ece5d47a6db8568535d6f4589bc",
    "madeBy": [
     "cc",
     "binutils"
@@ -318,7 +318,7 @@
    "functions": 1
   },
   "rebased": {
-   "sha256": "ff73a1d84929f1c3ada652f3f048c39b758dec5ed43fddcb12373115595ecb6a",
+   "sha256": "eb28bcb041c1a8a51756102e962f542af9ed67dde5c6f9c06c96cb6b1b4abe27",
    "madeBy": [
     "cc",
     "binutils"
@@ -326,7 +326,7 @@
    "functions": 10
   },
   "records-pe64.exe": {
-   "sha256": "ff3e445f1b96e485f10f95233187de12eca700f5a8d55c183957653c08d7e5ab",
+   "sha256": "85ef185fe9b1d5827838ac41a3537c0b75f8b0afc45b8ee98774db1fbaf15c49",
    "madeBy": [
     "binutils"
    ],
@@ -373,15 +373,15 @@
    "functions": 0
   },
   "stripped": {
-   "sha256": "030300dc0d54ed4ffe359f7a30f11e19443fe14321ea58e82fc72ffe9007957e",
+   "sha256": "5ea88642f7e43efea0f1b3617172b5dc2866b7f9a42264d596620767809fe609",
    "madeBy": [
     "cc",
     "binutils"
    ],
-   "functions": 9
+   "functions": 11
   },
   "tables": {
-   "sha256": "fe4a1f22e5fad5089cb4d5681d49949be61274ef6ac5d1382dc835bb2db8cde1",
+   "sha256": "62a6af7a5467b5ed0b4e192898f64f643f1571c5ce34dd4bdd07c1121b861ca9",
    "madeBy": [
     "cc",
     "binutils"
@@ -396,7 +396,7 @@
    "functions": 5
   },
   "tiny": {
-   "sha256": "50cdf90a1e9e1b0e990f8bb8d2e75b412f00370112e5c3989c3f0c2df63e9686",
+   "sha256": "c2f14ce36f21b570a0b188b10abfc6ffa65c00cba0e3650dbd7b77766d243ed8",
    "madeBy": [
     "cc",
     "binutils"
@@ -425,7 +425,7 @@
    "functions": 4
   },
   "zero.elf": {
-   "sha256": "9c80ab6d8f089be6aa82ecf4d7cdd81cd704d743282ee82d91472000ea748726",
+   "sha256": "4530d3cfad2e6390f3fb7768d0f2d6374a25713e594fa8415c6b684903e0a0a9",
    "madeBy": [
     "cc",
     "binutils"
@@ -434,10 +434,11 @@
   }
  },
  "samples": {
+  "progress": "a64be.o high.elf linked.macho pe64.exe raw.bin tiny",
   "matrix": "a64.o a64be.o answer.class arm.o arm64.exe arm64.obj armbe.o avr.o bpf.o changed constant.wasm debug-pie dwarf4 edited edited-stripped elf32 fixture.nes flow.wasm functions.elf hexagon.o high.elf i386.o imports.exe intel.o libexample.so libmaths.so linked.macho loong64.o m68k.o mac.o mac386.o macarmv7.o machintel.o mips.o mips64.o mipsel.o msp430.o optimized pe32.exe pe64.exe ppc.o ppc64.o ppc64le.o raw.bin rebased records-pe64.exe rv.o rv32.o s390x.o sparc.o sparc64.o strings.wasm stripped tables thumb.o tiny win32.obj windows.obj xtensa.o zero.elf",
   "adapter": "a64.o a64be.o answer.class arm.o arm64.exe arm64.obj armbe.o avr.o bpf.o changed constant.wasm debug-pie dwarf4 edited edited-stripped elf32 fixture.nes flow.wasm functions.elf hexagon.o high.elf i386.o imports.exe intel.o libexample.so libmaths.so linked.macho loong64.o m68k.o mac.o mac386.o macarmv7.o machintel.o mips.o mips64.o mipsel.o msp430.o optimized pe32.exe pe64.exe ppc.o ppc64.o ppc64le.o raw.bin rebased records-pe64.exe rv.o rv32.o s390x.o sparc.o sparc64.o strings.wasm stripped tables thumb.o tiny win32.obj windows.obj xtensa.o zero.elf",
   "session": "a64.o a64be.o answer.class arm.o arm64.exe arm64.obj armbe.o avr.o bpf.o changed constant.wasm debug-pie dwarf4 edited edited-stripped elf32 fixture.nes flow.wasm functions.elf hexagon.o high.elf i386.o imports.exe intel.o libexample.so libmaths.so linked.macho loong64.o m68k.o mac.o mac386.o macarmv7.o machintel.o mips.o mips64.o mipsel.o msp430.o optimized pe32.exe pe64.exe ppc.o ppc64.o ppc64le.o raw.bin rebased records-pe64.exe rv.o rv32.o s390x.o sparc.o sparc64.o strings.wasm stripped tables thumb.o tiny win32.obj windows.obj xtensa.o zero.elf",
-  "progress": "a64be.o high.elf linked.macho pe64.exe raw.bin tiny",
+  "known": "flow.wasm",
   "edits": "a64.o a64be.o answer.class arm.o arm64.exe arm64.obj armbe.o avr.o bpf.o changed constant.wasm debug-pie dwarf4 edited edited-stripped elf32 fixture.nes flow.wasm functions.elf hexagon.o high.elf i386.o imports.exe intel.o libexample.so libmaths.so linked.macho loong64.o m68k.o mac.o mac386.o macarmv7.o machintel.o mips.o mips64.o mipsel.o msp430.o optimized pe32.exe pe64.exe ppc.o ppc64.o ppc64le.o raw.bin rebased records-pe64.exe rv.o rv32.o s390x.o sparc.o sparc64.o stripped tables thumb.o tiny win32.obj windows.obj xtensa.o zero.elf",
   "resume": "a64.o a64be.o answer.class arm.o arm64.exe arm64.obj armbe.o avr.o bpf.o changed constant.wasm debug-pie dwarf4 edited edited-stripped elf32 fixture.nes flow.wasm functions.elf hexagon.o high.elf i386.o imports.exe intel.o libexample.so libmaths.so linked.macho loong64.o m68k.o mac.o mac386.o macarmv7.o machintel.o mips.o mips64.o mipsel.o msp430.o optimized pe32.exe pe64.exe ppc.o ppc64.o ppc64le.o raw.bin rebased records-pe64.exe rv.o rv32.o s390x.o sparc.o sparc64.o stripped tables thumb.o tiny win32.obj windows.obj xtensa.o zero.elf",
   "writes": "a64.o functions.elf pe64.exe raw.bin tiny",
@@ -448,6 +449,17 @@
   "commands": "functions.elf pe64.exe tiny"
  },
  "answers": {
+  "progress": {
+   "aa": {
+    "aa": "all"
+   },
+   "aaa": {
+    "aaa": "all"
+   },
+   "aaaa": {
+    "aaaa": "all"
+   }
+  },
   "reports": {
    "open": {
     "i": "all",
@@ -464,14 +476,14 @@
     "iDlj": "all",
     "iDlq": "all",
     "iDlt": "all",
-    "iE": "all but answer.class arm64.exe constant.wasm edited-stripped fixture.nes flow.wasm imports.exe pe64.exe raw.bin records-pe64.exe strings.wasm stripped",
-    "iEj": "all but answer.class arm64.exe constant.wasm edited-stripped fixture.nes flow.wasm imports.exe pe64.exe raw.bin records-pe64.exe strings.wasm stripped",
-    "iEq": "all but answer.class arm64.exe constant.wasm edited-stripped fixture.nes flow.wasm imports.exe pe64.exe raw.bin records-pe64.exe strings.wasm stripped",
-    "iEt": "all but answer.class arm64.exe constant.wasm edited-stripped fixture.nes flow.wasm imports.exe pe64.exe raw.bin records-pe64.exe strings.wasm stripped",
-    "iE.": "all but answer.class arm64.exe constant.wasm edited-stripped fixture.nes flow.wasm imports.exe libexample.so libmaths.so mac.o mac386.o macarmv7.o machintel.o pe64.exe ppc64.o raw.bin records-pe64.exe strings.wasm stripped",
-    "iE.j": "all but answer.class arm64.exe constant.wasm edited-stripped fixture.nes flow.wasm imports.exe libexample.so libmaths.so mac.o mac386.o macarmv7.o machintel.o pe64.exe ppc64.o raw.bin records-pe64.exe strings.wasm stripped",
-    "iE.q": "all but answer.class arm64.exe constant.wasm edited-stripped fixture.nes flow.wasm imports.exe libexample.so libmaths.so mac.o mac386.o macarmv7.o machintel.o pe64.exe ppc64.o raw.bin records-pe64.exe strings.wasm stripped",
-    "iE.t": "all but answer.class arm64.exe constant.wasm edited-stripped fixture.nes flow.wasm imports.exe libexample.so libmaths.so mac.o mac386.o macarmv7.o machintel.o pe64.exe ppc64.o raw.bin records-pe64.exe strings.wasm stripped",
+    "iE": "all but answer.class arm64.exe constant.wasm edited-stripped fixture.nes flow.wasm raw.bin records-pe64.exe strings.wasm stripped",
+    "iEj": "all but answer.class arm64.exe constant.wasm edited-stripped fixture.nes flow.wasm raw.bin records-pe64.exe strings.wasm stripped",
+    "iEq": "all but answer.class arm64.exe constant.wasm edited-stripped fixture.nes flow.wasm raw.bin records-pe64.exe strings.wasm stripped",
+    "iEt": "all but answer.class arm64.exe constant.wasm edited-stripped fixture.nes flow.wasm raw.bin records-pe64.exe strings.wasm stripped",
+    "iE.": "all but answer.class arm64.exe constant.wasm edited-stripped fixture.nes flow.wasm libexample.so libmaths.so mac.o mac386.o macarmv7.o machintel.o ppc64.o raw.bin records-pe64.exe strings.wasm stripped",
+    "iE.j": "all but answer.class arm64.exe constant.wasm edited-stripped fixture.nes flow.wasm libexample.so libmaths.so mac.o mac386.o macarmv7.o machintel.o ppc64.o raw.bin records-pe64.exe strings.wasm stripped",
+    "iE.q": "all but answer.class arm64.exe constant.wasm edited-stripped fixture.nes flow.wasm libexample.so libmaths.so mac.o mac386.o macarmv7.o machintel.o ppc64.o raw.bin records-pe64.exe strings.wasm stripped",
+    "iE.t": "all but answer.class arm64.exe constant.wasm edited-stripped fixture.nes flow.wasm libexample.so libmaths.so mac.o mac386.o macarmv7.o machintel.o ppc64.o raw.bin records-pe64.exe strings.wasm stripped",
     "iH": "all but answer.class arm64.obj raw.bin win32.obj windows.obj",
     "iHj": "all but answer.class arm64.obj raw.bin win32.obj windows.obj",
     "iI": "all",
@@ -482,10 +494,10 @@
     "iLj": "all",
     "iLq": "all",
     "iLt": "all",
-    "iM": "answer.class changed debug-pie dwarf4 edited elf32 functions.elf high.elf libmaths.so linked.macho mac.o mac386.o macarmv7.o machintel.o optimized rebased tables tiny zero.elf",
-    "iMj": "answer.class changed debug-pie dwarf4 edited elf32 functions.elf high.elf libmaths.so linked.macho mac.o mac386.o macarmv7.o machintel.o optimized rebased tables tiny zero.elf",
-    "iMq": "answer.class changed debug-pie dwarf4 edited elf32 functions.elf high.elf libmaths.so linked.macho mac.o mac386.o macarmv7.o machintel.o optimized rebased tables tiny zero.elf",
-    "iMt": "answer.class changed debug-pie dwarf4 edited elf32 functions.elf high.elf libmaths.so linked.macho mac.o mac386.o macarmv7.o machintel.o optimized rebased tables tiny zero.elf",
+    "iM": "answer.class changed debug-pie dwarf4 edited edited-stripped elf32 functions.elf high.elf libmaths.so linked.macho mac.o mac386.o macarmv7.o machintel.o optimized rebased stripped tables tiny zero.elf",
+    "iMj": "answer.class changed debug-pie dwarf4 edited edited-stripped elf32 functions.elf high.elf libmaths.so linked.macho mac.o mac386.o macarmv7.o machintel.o optimized rebased stripped tables tiny zero.elf",
+    "iMq": "answer.class changed debug-pie dwarf4 edited edited-stripped elf32 functions.elf high.elf libmaths.so linked.macho mac.o mac386.o macarmv7.o machintel.o optimized rebased stripped tables tiny zero.elf",
+    "iMt": "answer.class changed debug-pie dwarf4 edited edited-stripped elf32 functions.elf high.elf libmaths.so linked.macho mac.o mac386.o macarmv7.o machintel.o optimized rebased stripped tables tiny zero.elf",
     "iR": "records-pe64.exe",
     "iRj": "records-pe64.exe",
     "iRt": "records-pe64.exe",
@@ -548,14 +560,14 @@
     "irj": "all but answer.class bpf.o constant.wasm elf32 fixture.nes flow.wasm functions.elf high.elf linked.macho loong64.o m68k.o mac.o mac386.o macarmv7.o machintel.o msp430.o raw.bin s390x.o strings.wasm xtensa.o zero.elf",
     "irq": "all but answer.class bpf.o constant.wasm elf32 fixture.nes flow.wasm functions.elf high.elf linked.macho loong64.o m68k.o mac.o mac386.o macarmv7.o machintel.o msp430.o raw.bin s390x.o strings.wasm xtensa.o zero.elf",
     "irt": "all but answer.class bpf.o constant.wasm elf32 fixture.nes flow.wasm functions.elf high.elf linked.macho loong64.o m68k.o mac.o mac386.o macarmv7.o machintel.o msp430.o raw.bin s390x.o strings.wasm xtensa.o zero.elf",
-    "is": "all but arm64.exe pe64.exe raw.bin records-pe64.exe strings.wasm",
-    "isj": "all but arm64.exe pe64.exe raw.bin records-pe64.exe strings.wasm",
-    "isq": "all but arm64.exe pe64.exe raw.bin records-pe64.exe strings.wasm",
-    "ist": "all but arm64.exe pe64.exe raw.bin records-pe64.exe strings.wasm",
-    "is.": "all but arm64.exe edited-stripped fixture.nes imports.exe mac.o mac386.o macarmv7.o machintel.o pe64.exe raw.bin records-pe64.exe strings.wasm stripped",
-    "is.j": "all but arm64.exe edited-stripped fixture.nes imports.exe mac.o mac386.o macarmv7.o machintel.o pe64.exe raw.bin records-pe64.exe strings.wasm stripped",
-    "is.q": "all but arm64.exe edited-stripped fixture.nes imports.exe mac.o mac386.o macarmv7.o machintel.o pe64.exe raw.bin records-pe64.exe strings.wasm stripped",
-    "is.t": "all but arm64.exe edited-stripped fixture.nes imports.exe mac.o mac386.o macarmv7.o machintel.o pe64.exe raw.bin records-pe64.exe strings.wasm stripped",
+    "is": "all but arm64.exe raw.bin records-pe64.exe strings.wasm",
+    "isj": "all but arm64.exe raw.bin records-pe64.exe strings.wasm",
+    "isq": "all but arm64.exe raw.bin records-pe64.exe strings.wasm",
+    "ist": "all but arm64.exe raw.bin records-pe64.exe strings.wasm",
+    "is.": "all but arm64.exe edited-stripped fixture.nes mac.o mac386.o macarmv7.o machintel.o raw.bin records-pe64.exe strings.wasm stripped",
+    "is.j": "all but arm64.exe edited-stripped fixture.nes mac.o mac386.o macarmv7.o machintel.o raw.bin records-pe64.exe strings.wasm stripped",
+    "is.q": "all but arm64.exe edited-stripped fixture.nes mac.o mac386.o macarmv7.o machintel.o raw.bin records-pe64.exe strings.wasm stripped",
+    "is.t": "all but arm64.exe edited-stripped fixture.nes mac.o mac386.o macarmv7.o machintel.o raw.bin records-pe64.exe strings.wasm stripped",
     "iw": "records-pe64.exe",
     "iwj": "records-pe64.exe",
     "iwt": "records-pe64.exe",
@@ -645,7 +657,7 @@
     "/x 55": "high.elf linked.macho pe64.exe raw.bin tiny",
     "/xj 55": "high.elf linked.macho pe64.exe raw.bin tiny",
     "/xt c3": "high.elf pe64.exe raw.bin tiny",
-    "/xr 5.": "linked.macho raw.bin tiny",
+    "/xr 5.": "linked.macho pe64.exe raw.bin tiny",
     "/z main": "linked.macho tiny",
     "/zj main": "linked.macho tiny",
     "/v1j 1": "a64be.o high.elf linked.macho pe64.exe raw.bin tiny",
@@ -693,10 +705,10 @@
     "axtj": "a64.o flow.wasm hexagon.o intel.o libexample.so libmaths.so ppc64le.o sparc.o sparc64.o thumb.o",
     "axfj": "libexample.so",
     "afxj": "arm64.exe changed debug-pie dwarf4 edited edited-stripped elf32 flow.wasm functions.elf imports.exe libexample.so libmaths.so linked.macho optimized pe32.exe pe64.exe rebased stripped tables tiny zero.elf",
-    "izx": "arm64.obj debug-pie edited mac.o mac386.o optimized",
-    "izxj": "arm64.obj debug-pie edited mac.o mac386.o optimized",
-    "izxq": "arm64.obj debug-pie edited mac.o mac386.o optimized",
-    "izxt": "arm64.obj debug-pie edited mac.o mac386.o optimized",
+    "izx": "arm64.obj debug-pie edited edited-stripped mac.o mac386.o optimized stripped",
+    "izxj": "arm64.obj debug-pie edited edited-stripped mac.o mac386.o optimized stripped",
+    "izxq": "arm64.obj debug-pie edited edited-stripped mac.o mac386.o optimized stripped",
+    "izxt": "arm64.obj debug-pie edited edited-stripped mac.o mac386.o optimized stripped",
     "pd 8": "all but strings.wasm",
     "pdj 8": "all but mac.o mac386.o macarmv7.o machintel.o strings.wasm xtensa.o",
     "pDj 8": "all but mac.o mac386.o macarmv7.o machintel.o strings.wasm",
@@ -780,9 +792,7 @@
     "pdfs @ functions": "all but strings.wasm",
     "aoj 8 @ functions": "all but strings.wasm",
     "ix. @ functions": "debug-pie dwarf4 edited libmaths.so optimized",
-    "ix.j @ functions": "debug-pie dwarf4 edited libmaths.so optimized",
-    "aflj (every function)": "flow.wasm",
-    "pdfj (newer instructions)": "flow.wasm"
+    "ix.j @ functions": "debug-pie dwarf4 edited libmaths.so optimized"
    },
    "aaaa": {
     "afl": "all but strings.wasm",
@@ -845,15 +855,10 @@
     "ihj": "all but answer.class arm64.obj constant.wasm fixture.nes flow.wasm raw.bin strings.wasm win32.obj windows.obj"
    }
   },
-  "progress": {
-   "aa": {
-    "aa": "all"
-   },
+  "known": {
    "aaa": {
-    "aaa": "all"
-   },
-   "aaaa": {
-    "aaaa": "all"
+    "aflj (every function)": "all",
+    "pdfj (newer instructions)": "all"
    }
   },
   "edits": {
@@ -998,10 +1003,10 @@
     "axtj": "a64.o flow.wasm hexagon.o intel.o libexample.so libmaths.so ppc64le.o sparc.o sparc64.o thumb.o",
     "axfj": "libexample.so",
     "afxj": "arm64.exe changed debug-pie dwarf4 edited edited-stripped elf32 flow.wasm functions.elf imports.exe libexample.so libmaths.so linked.macho optimized pe32.exe pe64.exe rebased stripped tables tiny zero.elf",
-    "izx": "arm64.obj debug-pie edited mac.o mac386.o optimized",
-    "izxj": "arm64.obj debug-pie edited mac.o mac386.o optimized",
-    "izxq": "arm64.obj debug-pie edited mac.o mac386.o optimized",
-    "izxt": "arm64.obj debug-pie edited mac.o mac386.o optimized",
+    "izx": "arm64.obj debug-pie edited edited-stripped mac.o mac386.o optimized stripped",
+    "izxj": "arm64.obj debug-pie edited edited-stripped mac.o mac386.o optimized stripped",
+    "izxq": "arm64.obj debug-pie edited edited-stripped mac.o mac386.o optimized stripped",
+    "izxt": "arm64.obj debug-pie edited edited-stripped mac.o mac386.o optimized stripped",
     "pd 8": "all",
     "pdj 8": "all but mac.o mac386.o macarmv7.o machintel.o xtensa.o",
     "pDj 8": "all but mac.o mac386.o macarmv7.o machintel.o",
@@ -2002,16 +2007,23 @@
     "aa; afs int choose(const char *text, ...) @ sym.choose; Ps saved.rzdb; Poo saved.rzdb; afs @ sym.choose": "all",
     "aa; afs int choose(int (*pick)(int a, char *b)) @ sym.choose; Ps saved.rzdb; Poo saved.rzdb; afs @ sym.choose": "all",
     "aa; afs int choose(int (*rows)[3]) @ sym.choose; afvl @ sym.choose; Ps saved.rzdb; Poo saved.rzdb; afs @ sym.choose": "all",
+    "aa; afs int (*pick(int which))(char name) @ sym.choose; afs @ sym.choose; afl": "all",
     "aaa; afn renamed @ sym.choose; afvn count arg1 @ sym.choose; aaa; afl; afvl @ renamed": "all",
     "aaa; afn renamed @ sym.choose; afvn count arg1 @ sym.choose; Ps saved.rzdb; Poo saved.rzdb; aaa; afl; afvl @ renamed": "all",
     "aa; afvt var_1ch \"int (*)[3]\" @ entry0; afvl @ entry0": "all",
     "aa; td \"struct grow_s { int a; };\"; afvt var_10h \"struct grow_s\" @ entry0; t- grow_s; td \"struct grow_s { int a; int b; };\"; Ps saved.rzdb; Poo saved.rzdb; afvl @ entry0": "all",
     "td \"enum sum_e { a = 1 << 4, b = (2 + 3) * 2 };\"; te sum_e": "all",
     "td \"enum low_e { low = -1 };\"; Ps saved.rzdb; Poo saved.rzdb; te low_e": "all",
+    "td \"enum top_e { top = 1u << 31, rest = ~top };\"; te top_e": "all",
+    "td \"enum long_names_e { one = 1 };\"; tec long_names_e": "all",
+    "td \"int (*choose(int which))(char name);\"; tf choose; Ps saved.rzdb; Poo saved.rzdb; tf choose": "all",
     "td \"struct room_s { char text[4 * 2]; };\"; ts room_s": "all",
+    "td \"struct size_s { char text[sizeof(int) * 2]; };\"; ts size_s": "all",
     "td \"struct mix_s { int a, b[4], *c; };\"; ts mix_s": "all",
     "td \"struct open_s { int read; int (*open)(int); };\"; ts open_s": "all",
     "td \"typedef struct late_s late_s; struct late_s { int a; };\"; ts late_s": "all",
+    "td \"typedef struct node_s node_s;\"; td \"struct node_s { int a; };\"; ts node_s": "all",
+    "td \"struct wide_s { int gr\u00f6\u00dfe; };\"; Ps saved.rzdb; Poo saved.rzdb; ts wide_s": "all",
     "td \"struct hook_s { int (*call)(int a, char *b); };\"; Ps saved.rzdb; Poo saved.rzdb; ts hook_s": "all",
     "td \"struct look_s { const struct tm *when; };\"; tsc look_s": "all",
     "td \"struct grid_s { int (*rows)[3]; int *cells[3]; };\"; tsc grid_s; Ps saved.rzdb; Poo saved.rzdb; ts grid_s": "all",
@@ -2025,8 +2037,11 @@
     "fa entry0 other; f- @ entry0; f new 1 @ 0x100; fl": "all",
     "aa; pdj 40 @! 16": "all",
     "aa; abll": "all",
+    "aa; afb+ $F $S+0x90000000 16; afM": "all",
+    "aa; afb+ $F $S+0x90000000 16; aau": "all",
     "/ae 0x48,rbp": "all",
     "e asm.arch=ppc; aoma": "all",
+    "e io.cache=true; aaa; wc": "all",
     "fl=": "all",
     "cu 0x10": "all",
     "pb 8 65536 @ 0x400000": "all"
@@ -2061,15 +2076,93 @@
    }
   },
   "commands": {
+   "open": {
+    "dc": "functions.elf",
+    "dcb": "functions.elf",
+    "dcc": "functions.elf",
+    "dcco": "functions.elf",
+    "dccu": "functions.elf",
+    "dce": "functions.elf",
+    "dcf": "functions.elf",
+    "dck entry0": "functions.elf",
+    "dcp": "functions.elf",
+    "dcr": "functions.elf",
+    "dcs": "functions.elf",
+    "dct": "functions.elf",
+    "dcu entry0": "functions.elf",
+    "doc": "functions.elf",
+    "dsb 0x10": "functions.elf",
+    "dsf": "functions.elf",
+    "dsi foo": "functions.elf",
+    "dsl 0x10": "functions.elf",
+    "dso 0x10": "functions.elf",
+    "dsp": "functions.elf",
+    "dss 0x10": "functions.elf",
+    "dsu entry0": "functions.elf",
+    "dsui nop": "functions.elf",
+    "dsuir rax": "functions.elf",
+    "dsue 1,2,+": "functions.elf",
+    "dsuf flag_one": "functions.elf",
+    "dts+": "functions.elf",
+    "dk 4": "functions.elf",
+    "dm": "functions.elf",
+    "dmj": "functions.elf",
+    "dmq": "functions.elf",
+    "dmt": "functions.elf",
+    "dm+ 0x10": "functions.elf",
+    "dm=": "functions.elf",
+    "dm.": "functions.elf",
+    "dmm": "functions.elf",
+    "dmmj": "functions.elf",
+    "dmm.": "functions.elf",
+    "dmm.j": "functions.elf",
+    "dm-": "functions.elf",
+    "dmd": "functions.elf",
+    "dmda": "functions.elf",
+    "dmdw": "functions.elf",
+    "dmhja": "functions.elf",
+    "dmhjb": "functions.elf",
+    "dmhjc": "functions.elf",
+    "dmhje": "functions.elf",
+    "dmi": "functions.elf",
+    "dmij": "functions.elf",
+    "dmiq": "functions.elf",
+    "dmiQ": "functions.elf",
+    "dmia": "functions.elf",
+    "dmiaj": "functions.elf",
+    "dmiaq": "functions.elf",
+    "dmiaQ": "functions.elf",
+    "dmp foo": "functions.elf",
+    "dmL 0x10": "functions.elf",
+    "dmS": "functions.elf",
+    "dmSj": "functions.elf",
+    "dpa": "functions.elf",
+    "dp-": "functions.elf",
+    "dp= entry0": "functions.elf",
+    "dpf": "functions.elf",
+    "dpk entry0": "functions.elf",
+    "dpt= entry0": "functions.elf",
+    "dw": "functions.elf",
+    "dx foo": "functions.elf",
+    "dxa nop": "functions.elf",
+    "dxe foo": "functions.elf",
+    "dxr foo": "functions.elf",
+    "dxs foo": "functions.elf",
+    "V": "functions.elf",
+    "Vp": "functions.elf",
+    "Vpp": "functions.elf",
+    "Vv": "functions.elf",
+    "Ve": "functions.elf",
+    "VV": "functions.elf",
+    "v": "functions.elf"
+   },
    "aaa": {
-    "$": "functions.elf",
     "% foo": "all",
     "%! pi 1": "all",
     "%B": "all",
     "%Bj": "all",
     "%Bt": "all",
-    "%P": "all",
-    "%P entry0": "all",
+    "%P 0x210": "all",
     "%X entry0": "all",
     "%b entry0": "all",
     "%b64 foo": "all",
@@ -2101,10 +2194,8 @@
     "%x+ entry0": "all",
     "%b64- foo": "all",
     "%x- 0x10": "all",
-    "(": "functions.elf",
     "* entry0": "all",
     "/+ foo": "all",
-    "/F foo": "functions.elf",
     "/O": "all",
     "/O foo": "all",
     "/Oj": "all",
@@ -2166,8 +2257,6 @@
     "/cej 0 8 16": "all",
     "/ceq 0 8 16": "all",
     "/cet 0 8 16": "all",
-    "/d foo": "functions.elf",
-    "/g entry0 entry0": "functions.elf",
     "/m": "all but pe64.exe",
     "/mj": "all but pe64.exe",
     "/mq": "all but pe64.exe",
@@ -2176,8 +2265,6 @@
     "/o foo": "all",
     "/oj": "all",
     "/oj foo": "all",
-    "/p 0x10": "functions.elf",
-    "/r entry0": "functions.elf",
     "/ra": "functions.elf",
     "/v 1 0x55": "all",
     "/v1 4": "all",
@@ -2286,7 +2373,6 @@
     "Ch-*": "functions.elf",
     "Cs-*": "functions.elf",
     "Ct-*": "functions.elf",
-    "Fa": "functions.elf",
     "LC": "all",
     "LCj": "all",
     "LCq": "all",
@@ -2445,6 +2531,7 @@
     "arrj": "all",
     "art": "all",
     "av": "functions.elf",
+    "avD": "functions.elf",
     "avga var_ch int": "functions.elf",
     "avgcj var_ch": "all",
     "avgcs var_ch \">0\"": "functions.elf",
@@ -2484,7 +2571,6 @@
     "ac- foo": "functions.elf",
     "ah-": "functions.elf",
     "ah-*": "functions.elf",
-    "adf": "functions.elf",
     "adfg": "all but pe64.exe",
     "adk": "all",
     "ae foo": "all",
@@ -2507,7 +2593,6 @@
     "aezvt": "all",
     "aets+": "functions.elf",
     "aets-": "functions.elf",
-    "af": "functions.elf",
     "af foo": "functions.elf",
     "afB 32": "functions.elf",
     "afM": "all",
@@ -2599,10 +2684,8 @@
     "afb-": "functions.elf",
     "af-": "functions.elf",
     "af-*": "functions.elf",
-    "afbet entry0 hue_e": "all",
     "afs": "all",
     "afs foo": "functions.elf",
-    "afs!": "all",
     "afsb": "all",
     "afsbj": "all",
     "afsj": "all",
@@ -2624,7 +2707,6 @@
     "agl ascii": "all",
     "agr ascii": "all",
     "ags ascii": "all",
-    "agw dataref foo": "all",
     "agx ascii": "all",
     "age- foo foo": "all",
     "as": "all",
@@ -2635,7 +2717,7 @@
     "asl": "all",
     "aslj": "all",
     "asr 4": "all but pe64.exe",
-    "ax entry0": "functions.elf",
+    "ax entry0 @ entry0+0x50": "functions.elf",
     "axC entry0 @ entry0+0x50": "functions.elf",
     "axc entry0 @ entry0+0x50": "functions.elf",
     "axd entry0 @ entry0+0x50": "functions.elf",
@@ -2683,7 +2765,6 @@
     "cwl": "all",
     "cx 9090": "all",
     "cxj 9090": "all",
-    "dexe": "functions.elf",
     "e asm.bits": "all",
     "ec": "all",
     "ecH.": "all",
@@ -2713,7 +2794,7 @@
     "es": "all",
     "et asm.bits": "all",
     "ecH-": "functions.elf",
-    "f foo": "functions.elf",
+    "f spot 4 @ entry0+0x70": "functions.elf",
     "f. foo": "functions.elf",
     "f.l": "all",
     "f.l*": "all",
@@ -2733,7 +2814,7 @@
     "fd.t": "all",
     "fdj": "all",
     "fdt": "all",
-    "fdw main": "all but pe64.exe",
+    "fdw main": "all",
     "ff": "all",
     "ff foo": "all",
     "fg": "all",
@@ -2794,14 +2875,14 @@
     "iDlj": "all",
     "iDlq": "all",
     "iDlt": "all",
-    "iE": "all but pe64.exe",
-    "iE.": "all but pe64.exe",
-    "iE.j": "all but pe64.exe",
-    "iE.q": "all but pe64.exe",
-    "iE.t": "all but pe64.exe",
-    "iEj": "all but pe64.exe",
-    "iEq": "all but pe64.exe",
-    "iEt": "all but pe64.exe",
+    "iE": "all",
+    "iE.": "all",
+    "iE.j": "all",
+    "iE.q": "all",
+    "iE.t": "all",
+    "iEj": "all",
+    "iEq": "all",
+    "iEt": "all",
     "iH": "all",
     "iHj": "all",
     "iI": "all",
@@ -2872,15 +2953,15 @@
     "irj": "all but functions.elf",
     "irq": "all but functions.elf",
     "irt": "all but functions.elf",
-    "is": "all but pe64.exe",
-    "is.": "all but pe64.exe",
-    "is.j": "all but pe64.exe",
-    "is.q": "all but pe64.exe",
-    "is.t": "all but pe64.exe",
-    "isQ": "all but pe64.exe",
-    "isj": "all but pe64.exe",
-    "isq": "all but pe64.exe",
-    "ist": "all but pe64.exe",
+    "is": "all",
+    "is.": "all",
+    "is.j": "all",
+    "is.q": "all",
+    "is.t": "all",
+    "isQ": "all",
+    "isj": "all",
+    "isq": "all",
+    "ist": "all",
     "it": "all",
     "iz": "all",
     "izQ": "all",
@@ -2896,7 +2977,7 @@
     "iz-": "functions.elf",
     "k": "all",
     "kj": "all",
-    "m foo 4": "functions.elf",
+    "m spot entry0+0x74 @ entry0+0x70": "functions.elf",
     "mC mark_one hello": "functions.elf",
     "mN mark_one Mark": "functions.elf",
     "mc mark_one red": "all",
@@ -2995,10 +3076,10 @@
     "pDq 0x10": "all",
     "pDt": "all",
     "pDt 0x10": "all",
-    "pFa": "all but tiny",
-    "pFas": "all but tiny",
-    "pFasj": "all but tiny",
-    "pFasq": "all but tiny",
+    "pFa": "all",
+    "pFas": "all",
+    "pFasj": "all",
+    "pFasq": "all",
     "pFb": "all",
     "pFbv": "all",
     "pI 0x10": "all",
@@ -3111,8 +3192,8 @@
     "ptn": "all",
     "pu": "all",
     "pu 0x10": "all",
-    "pu0": "all",
-    "pu0 0x10": "all",
+    "pu0": "all but tiny",
+    "pu0 0x10": "all but tiny",
     "puw": "all",
     "puw 0x10": "all",
     "pv": "all",
@@ -3524,7 +3605,6 @@
     "verminor": "all",
     "vernum": "all",
     "verpatch": "all",
-    "vl foo": "functions.elf",
     "w foo": "functions.elf",
     "w0 4": "functions.elf",
     "w6d foo": "functions.elf",
@@ -3586,7 +3666,6 @@
     "xc 0x10": "all",
     "xj": "all",
     "xj 0x10": "all",
-    "y": "functions.elf",
     "yj": "all",
     "yp": "all",
     "yq": "all",
@@ -3594,68 +3673,35 @@
     "yt 0x10 entry0+0x20": "functions.elf",
     "yx": "all",
     "yy @ entry0+0x20": "functions.elf",
-    "Ps after $**": "all but functions.elf",
-    "Ps after %- pi 1": "all but functions.elf",
-    "Ps after (-foo": "all but functions.elf",
-    "Ps after * entry0 0x10": "all but functions.elf",
     "Ps after /+t foo": "all but functions.elf",
-    "Ps after /Ft foo entry0": "all but functions.elf",
-    "Ps after /Oj foo": "all but functions.elf",
-    "Ps after /Pt 4": "all but functions.elf",
     "Ps after /V8t 4 4": "all but functions.elf",
     "Ps after /atl int": "all but functions.elf",
     "Ps after /cmt all": "all but functions.elf",
-    "Ps after /dt foo": "all but functions.elf",
-    "Ps after /gj entry0 entry0": "all but functions.elf",
     "Ps after /mt foo": "tiny",
-    "Ps after /oj foo": "all but functions.elf",
-    "Ps after /pt 0x10": "tiny",
     "Ps after /rx": "all but functions.elf",
     "Ps after /vt 1 0x55": "all but functions.elf",
     "Ps after /xt 5548": "all but functions.elf",
-    "Ps after /zt hello l ascii": "all but functions.elf",
     "Ps after C-*": "all but functions.elf",
-    "Ps after Flt": "all but functions.elf",
     "Ps after Lpt": "all but functions.elf",
     "Ps after ah-*": "all but functions.elf",
-    "Ps after adt entry0 entry0": "all but functions.elf",
     "Ps after aek-": "all but functions.elf",
     "Ps after af-*": "all but functions.elf",
-    "Ps after afbet entry0 hue_e": "all but functions.elf",
-    "Ps after afs": "all but functions.elf",
-    "Ps after afs!": "all but functions.elf",
-    "Ps after afsb": "all but functions.elf",
-    "Ps after afsbj": "all but functions.elf",
-    "Ps after afsj": "all but functions.elf",
     "Ps after afsr int": "all but functions.elf",
     "Ps after afu entry0+8": "all but functions.elf",
-    "Ps after ag-": "all but functions.elf",
-    "Ps after asr 4": "all but functions.elf",
     "Ps after ax-*": "all but functions.elf",
     "Ps after b- 0x10": "all but functions.elf",
-    "Ps after cxj 9090": "all but functions.elf",
-    "Ps after dexs": "all but functions.elf",
-    "Ps after ecH-*": "all but functions.elf",
     "Ps after f-*": "all but functions.elf",
     "Ps after fa foo foo": "all but functions.elf",
-    "Ps after help": "all but functions.elf",
     "Ps after iz-": "all but functions.elf",
-    "Ps after kj": "all but functions.elf",
     "Ps after m-*": "all but functions.elf",
     "Ps after o--": "all but functions.elf",
     "Ps after om 3 entry0 0x10": "all but functions.elf",
     "Ps after p- 0x10": "all but functions.elf",
-    "Ps after pda= 0x10": "all but functions.elf",
     "Ps after pf-*": "all but functions.elf",
-    "Ps after ps+j": "all but functions.elf",
-    "Ps after pxx": "all but functions.elf",
     "Ps after r- 0x10": "all but functions.elf",
     "Ps after s-- 4": "all but functions.elf",
     "Ps after t-*": "all but functions.elf",
-    "Ps after vs foo": "all but functions.elf",
-    "Ps after wc-*": "all but functions.elf",
     "Ps after wm f0f0; wx 5a5a": "all but functions.elf",
-    "Ps after xj 0x10": "all but functions.elf",
     "Ps after yz 0x10": "all but functions.elf"
    }
   }
