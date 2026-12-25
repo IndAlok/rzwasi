@@ -1021,3 +1021,20 @@ index 7386bba..f368864 100644
  	}
  
  	/*
+diff --git a/librz/arch/p_gnu/parse/parse_z80_gnu.c b/librz/arch/p_gnu/parse/parse_z80_gnu.c
+index 7c368ac..21393df 100644
+--- a/librz/arch/p_gnu/parse/parse_z80_gnu.c
++++ b/librz/arch/p_gnu/parse/parse_z80_gnu.c
+@@ -132,10 +132,8 @@ RzList /*<char *>*/ *z80_tokenize(const char *assembly, size_t length) {
+ 	}
+ 
+ 	if (!strcmp((char *)rz_list_first_val(tokens), "call") && rz_list_length(tokens) == 3) {
+-		void *arg1 = rz_list_get_n(tokens, 1);
+-		void *arg2 = rz_list_get_n(tokens, 2);
+-		rz_list_set_n(tokens, 1, arg2);
+-		rz_list_set_n(tokens, 2, arg1);
++		RzListIter *condition = rz_list_iterator(tokens)->next;
++		rz_list_iter_swap_data(condition, condition->next);
+ 	}
+ 
+ 	if (comma_replace) {

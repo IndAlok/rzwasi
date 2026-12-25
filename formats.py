@@ -1,4 +1,5 @@
 """small samples written byte by byte, so they are the same on every machine, and one pe file with exception and resource tables."""
+from hashlib import sha256
 from struct import pack, pack_into, unpack_from
 from subprocess import run
 from tempfile import TemporaryDirectory
@@ -233,6 +234,7 @@ WRITTEN = {
     'answer.class': java_class,
     'fixture.nes': nes_file,
     'raw.bin': lambda: bytes(range(256)),
+    'random.bin': lambda: b''.join(sha256(bytes([number])).digest() for number in range(32)),
     'constant.wasm': lambda: bytes.fromhex('0061736d010000000105016000017f03020100070801046d61696e00000a0601040041030b'),
     'flow.wasm': flow_module,
     'strings.wasm': strings_module,

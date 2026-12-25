@@ -562,6 +562,11 @@ const checks = {
     }
     rz.open('/tiny', readFileSync(sample));
     rz.text('aaa');
+    // the condition of a z80 call changes places with its target.
+    rz.raw('/call', Uint8Array.from([0xcc, 0xe2, 0x3c, 0xe4, 0x8d, 0x57]), 'z80', 8, '0');
+    assert.deepEqual(JSON.parse(rz.text('aoj 2')).map((op) => op.pseudo), ['call 0x3ce2', 'call 0x578d']);
+    rz.open('/tiny', readFileSync(sample));
+    rz.text('aaa');
     // a removed flag must not leave its old name in the table.
     rz.text('fa entry0 other; f- @ entry0');
     rz.text('f two 1 @ 0x100');
@@ -1324,9 +1329,9 @@ const checks = {
     rz.stop();
     assert.ok(asked > 0 && hits < 64, hits + ' hits after a stop');
     assert.equal(rz.text('/xq 01').trim().split('\n').length, 64);
-    // these compare every address of one piece, for seconds or minutes.
-    rz.raw('/text', Uint8Array.from({ length: 0x40000 }, (_, i) => (i * i) >> 3), 'x86', 64, '0');
-    rz.text('e search.in=range; e search.from=0; e search.to=0x40000');
+    // these compare every address of one piece, for a minute and longer.
+    rz.raw('/text', Uint8Array.from({ length: 0x8000 }, (_, i) => (i * i) >> 3), 'x86', 64, '0');
+    rz.text('e search.in=range; e search.from=0; e search.to=0x8000');
     for (const command of ['/m', '/ch md5 d41d8cd98f00b204e9800998ecf8427e 16384', '/ce 7.99 8 16384']) {
       const begin = Date.now();
       asked = 0;

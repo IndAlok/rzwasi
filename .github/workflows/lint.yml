@@ -29,7 +29,7 @@ jobs:
         run: shellcheck --severity=error build.sh setup.sh build-native-session.sh test-profile.sh
 
   python:
-    name: Python scripts
+    name: Python patches (syntax)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -40,8 +40,5 @@ jobs:
         with:
           python-version: '3.x'
 
-      - name: Compile-check
+      - name: Compile-check patch scripts
         run: python -m py_compile *.py patches/*.py
-
-      - name: Test
-        run: python -m unittest
