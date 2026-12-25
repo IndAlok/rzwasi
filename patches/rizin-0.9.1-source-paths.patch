@@ -1,0 +1,15 @@
+diff --git a/librz/core/cbin.c b/librz/core/cbin.c
+index 234498d..0584d2e 100644
+--- a/librz/core/cbin.c
++++ b/librz/core/cbin.c
+@@ -1996,8 +1996,8 @@ static bool bin_dwarf(RzCore *core, RzBinFile *binfile, RzCmdStateOutput *state)
+ RZ_API void rz_core_bin_print_source_line_sample(RzCore *core, const RzBinSourceLineSample *s, RzCmdStateOutput *state) {
+ 	rz_return_if_fail(core && s && state);
+ 	if (state->mode == RZ_OUTPUT_MODE_JSON) {
+-		bool chopPath = !rz_config_get_i(core->config, "dir.dwarf.abspath");
+-		char *file = s->file ? rz_str_escape_utf8_for_json(s->file, -1) : NULL;
++		bool chopPath = !rz_config_get_i(core->config, "asm.debuginfo.abspath");
++		char *file = rz_str_dup(s->file);
+ 		if (chopPath && file) {
+ 			const char *slash = rz_str_lchr(file, '/');
+ 			if (slash) {

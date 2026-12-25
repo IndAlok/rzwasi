@@ -1,0 +1,178 @@
+diff --git a/librz/core/canalysis.c b/librz/core/canalysis.c
+index c0660cd..f0a8978 100644
+--- a/librz/core/canalysis.c
++++ b/librz/core/canalysis.c
+@@ -455,7 +455,7 @@ static void bb_info_print(RzCore *core, RzAnalysisFunction *fcn, RzAnalysisBlock
+ 		break;
+ 	}
+ 	case RZ_OUTPUT_MODE_TABLE:
+-		rz_table_add_rowf(t, "xdxx", bb->addr, bb->size, bb->jump, bb->fail);
++		rz_table_add_rowf(t, "xdxx", bb->addr, (int)bb->size, bb->jump, bb->fail);
+ 		break;
+ 	case RZ_OUTPUT_MODE_QUIET:
+ 		rz_cons_printf("0x%08" PFMT64x "\n", bb->addr);
+diff --git a/librz/core/cbin.c b/librz/core/cbin.c
+index 9f68c00..c11449c 100644
+--- a/librz/core/cbin.c
++++ b/librz/core/cbin.c
+@@ -2823,7 +2823,7 @@ RZ_API bool rz_core_bin_basefind_print(RzCore *core, ut32 pointer_size, RzCmdSta
+ 			rz_cons_printf("%u 0x%" PFMT64x "\n", pair->score, pair->candidate);
+ 			break;
+ 		case RZ_OUTPUT_MODE_TABLE:
+-			rz_table_add_rowf(state->d.t, "nX", pair->score, pair->candidate);
++			rz_table_add_rowf(state->d.t, "nX", (ut64)pair->score, pair->candidate);
+ 			break;
+ 		default:
+ 			rz_warn_if_reached();
+@@ -3351,7 +3351,7 @@ RZ_API bool rz_core_file_info_print(RZ_NONNULL RzCore *core, RZ_NONNULL RzBinFil
+ 		if (desc) {
+ 			table_add_row_bool(state->d.t, "iorw", io_cache || desc->perm & RZ_PERM_W);
+ 		}
+-		rz_table_add_rowf(state->d.t, "sx", "block", core->blocksize);
++		rz_table_add_rowf(state->d.t, "sx", "block", (ut64)core->blocksize);
+ 		if (binfile && binfile->curxtr) {
+ 			rz_table_add_rowf(state->d.t, "ss", "packet", binfile->curxtr->name);
+ 		}
+@@ -5454,7 +5454,7 @@ static void bin_memory_print_rec(RzCmdStateOutput *state, RzBinMem *mirror, cons
+ 			pj_end(state->d.pj);
+ 			break;
+ 		case RZ_OUTPUT_MODE_TABLE:
+-			rz_table_add_rowf(state->d.t, "sxXss", mem->name, mem->size,
++			rz_table_add_rowf(state->d.t, "sxXss", mem->name, (ut64)mem->size,
+ 				mem->addr, rz_str_rwx_i(mem->perms & perms),
+ 				mirror ? mirror->name : "");
+ 			break;
+diff --git a/librz/core/cdebug.c b/librz/core/cdebug.c
+index 8036ed7..731bd02 100644
+--- a/librz/core/cdebug.c
++++ b/librz/core/cdebug.c
+@@ -1275,7 +1275,7 @@ RZ_IPI bool rz_core_debug_desc_print(RzDebug *dbg, RzCmdStateOutput *state) {
+ 			pj_end(state->d.pj);
+ 			break;
+ 		case RZ_OUTPUT_MODE_TABLE:
+-			rz_table_add_rowf(state->d.t, "ddsss", p->fd, p->off,
++			rz_table_add_rowf(state->d.t, "ddsss", p->fd, (int)p->off,
+ 				rz_str_rwx_i(p->perm), desctype, p->path);
+ 			break;
+ 		case RZ_OUTPUT_MODE_STANDARD:
+diff --git a/librz/core/cil.c b/librz/core/cil.c
+index d518ca7..39ec27b 100644
+--- a/librz/core/cil.c
++++ b/librz/core/cil.c
+@@ -143,7 +143,7 @@ RZ_IPI void rz_core_analysis_il_vm_status(RzCore *core, const char *var_name, Rz
+ 			if (var_name) {
+ 				break;
+ 			}
+-			if (rz_strbuf_length(p_sb(p.ptr)) > 95) {
++			if (mode != RZ_OUTPUT_MODE_TABLE && rz_strbuf_length(p_sb(p.ptr)) > 95) {
+ 				rz_cons_printf("%s\n", rz_strbuf_get(p_sb(p.ptr)));
+ 				rz_strbuf_fini(p_sb(p.ptr));
+ 			}
+diff --git a/librz/core/cmd/cmd_mark.c b/librz/core/cmd/cmd_mark.c
+index 63ef1ad..0d20cb0 100644
+--- a/librz/core/cmd/cmd_mark.c
++++ b/librz/core/cmd/cmd_mark.c
+@@ -260,7 +260,7 @@ RZ_IPI RzCmdStatus rz_mark_distance_handler(RzCore *core, int argc, const char *
+ RZ_IPI RzCmdStatus rz_core_mark_describe(RzCore *core, ut64 addr, RzMarkItem *b, RzCmdStateOutput *state) {
+ 	ut64 size = (b->to >= b->from) ? (b->to - b->from) : 0;
+ 	PJ *pj = state->d.pj;
+-	rz_cmd_state_output_set_columnsf(state, "ssXXds", "name", "realname",
++	rz_cmd_state_output_set_columnsf(state, "ssXXns", "name", "realname",
+ 		"from", "to", "size", "comment");
+ 	switch (state->mode) {
+ 	case RZ_OUTPUT_MODE_JSON:
+@@ -282,13 +282,13 @@ RZ_IPI RzCmdStatus rz_core_mark_describe(RzCore *core, ut64 addr, RzMarkItem *b,
+ 		ut64 size = (b->to >= b->from) ? (b->to - b->from) : 0;
+ 		const char *name = b->realname ? b->realname : b->name;
+ 		if (addr >= b->from && addr <= b->to) {
+-			rz_table_add_rowf(state->d.t, "ssXXds", b->name, name, b->from, b->to, size, b->comment);
++			rz_table_add_rowf(state->d.t, "ssXXns", b->name, name, b->from, b->to, size, b->comment);
+ 		} else if (addr < b->from) {
+ 			const char *descr_name = rz_str_newf("%s - %d", name, (int)(b->from - addr));
+-			rz_table_add_rowf(state->d.t, "ssXXds", b->name, descr_name, b->from, b->to, size, b->comment);
++			rz_table_add_rowf(state->d.t, "ssXXns", b->name, descr_name, b->from, b->to, size, b->comment);
+ 		} else {
+ 			const char *descr_name = rz_str_newf("%s + %d", name, (int)(addr - b->to));
+-			rz_table_add_rowf(state->d.t, "ssXXds", b->name, descr_name, b->from, b->to, size, b->comment);
++			rz_table_add_rowf(state->d.t, "ssXXns", b->name, descr_name, b->from, b->to, size, b->comment);
+ 		}
+ 		break;
+ 	}
+diff --git a/librz/core/cmd/cmd_open.c b/librz/core/cmd/cmd_open.c
+index fa4d6f5..662d1fd 100644
+--- a/librz/core/cmd/cmd_open.c
++++ b/librz/core/cmd/cmd_open.c
+@@ -610,7 +610,7 @@ RZ_IPI RzCmdStatus rz_open_maps_list_cur_handler(RzCore *core, int argc, const c
+ 		RZ_LOG_ERROR("Cannot find any map at the current address %" PFMT64x "\n", core->offset);
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+-	rz_cmd_state_output_set_columnsf(state, "ddxxxxxss", "id", "fd", "pa", "pa_end", "va", "va_end", "perm", "name");
++	rz_cmd_state_output_set_columnsf(state, "ddxxxxxss", "id", "fd", "pa", "pa_end", "size", "va", "va_end", "perm", "name");
+ 	if (state->mode == RZ_OUTPUT_MODE_TABLE) {
+ 		state->d.t->showFancy = true;
+ 	}
+diff --git a/librz/core/cmd/cmd_print.c b/librz/core/cmd/cmd_print.c
+index 729f8d2..86bba87 100644
+--- a/librz/core/cmd/cmd_print.c
++++ b/librz/core/cmd/cmd_print.c
+@@ -5537,12 +5537,12 @@ static bool print_rising_and_falling_entropy_table(RzCore *core, RzCmdStateOutpu
+ 			// rising edge print
+ 			resetFlag = 0;
+ 			lastEdge = 1;
+-			rz_table_add_rowf(t, "xnsf", off, i, "rising entropy edge", data);
++			rz_table_add_rowf(t, "xnsf", off, (ut64)i, "rising entropy edge", data);
+ 		} else if (resetFlag == 1 && data <= fallingthreshold) {
+ 			// falling edge print
+ 			resetFlag = 0;
+ 			lastEdge = 0;
+-			rz_table_add_rowf(t, "xnsf", off, i, "falling entropy edge", data);
++			rz_table_add_rowf(t, "xnsf", off, (ut64)i, "falling entropy edge", data);
+ 		}
+ 	}
+ 	return true;
+diff --git a/librz/core/cmd/cmd_search.c b/librz/core/cmd/cmd_search.c
+index 55225bc..30949c6 100644
+--- a/librz/core/cmd/cmd_search.c
++++ b/librz/core/cmd/cmd_search.c
+@@ -1323,13 +1323,11 @@ static void __core_cmd_search_asm_byteswap(RzCore *core, int nth) {
+ 		RzAsmOp asmop = { 0 };
+ 		if (rz_asm_disassemble(core->rasm, &asmop, buf, sizeof(buf)) > 0) {
+ 			const char *asmstr = rz_strbuf_get(&asmop.buf_asm);
+-			rz_asm_op_fini(&asmop);
+ 			if (!strstr(asmstr, "invalid") && !strstr(asmstr, "unaligned")) {
+ 				rz_cons_printf("%02x  %s\n", i, asmstr);
+ 			}
+-		} else {
+-			rz_asm_op_fini(&asmop);
+ 		}
++		rz_asm_op_fini(&asmop);
+ 	}
+ }
+ 
+@@ -1670,7 +1668,7 @@ static void cmd_search_output_to_state(RzCmdStateOutput *state, RzSearchHit *hit
+ 		pj_end(state->d.pj);
+ 		break;
+ 	case RZ_OUTPUT_MODE_TABLE:
+-		rz_table_add_rowf(state->d.t, "xXss", hit->address, hit->size, flag_name, rz_str_get(detail));
++		rz_table_add_rowf(state->d.t, "xXss", hit->address, (ut64)hit->size, flag_name, rz_str_get(detail));
+ 		break;
+ 	default:
+ 		rz_warn_if_reached();
+diff --git a/librz/util/strbuf.c b/librz/util/strbuf.c
+index 6aa4b83..a45ccc9 100644
+--- a/librz/util/strbuf.c
++++ b/librz/util/strbuf.c
+@@ -219,11 +219,10 @@ RZ_API bool rz_strbuf_append_n(RzStrBuf *sb, const char *s, size_t l) {
+ 		return true;
+ 	}
+ 
+-	if ((sb->len + l + 1) <= sizeof(sb->buf)) {
++	// a slice can leave a short text in `ptr`.
++	if (!sb->ptr && (sb->len + l + 1) <= sizeof(sb->buf)) {
+ 		memcpy(sb->buf + sb->len, s, l);
+ 		sb->buf[sb->len + l] = 0;
+-		RZ_FREE(sb->ptr);
+-		sb->ptrlen = 0;
+ 	} else {
+ 		size_t newlen = sb->len + l + 128;
+ 		char *p = sb->ptr;

@@ -41,15 +41,13 @@ jobs:
           REQUESTED_RIZIN_VERSION: ${{ inputs.version }}
           SUFFIX: ${{ inputs.variant == 'jsdec' && '-jsdec' || '' }}
         run: |
-          pinned=$(tr -d '\r\n' < VERSION)
-          version=${REQUESTED_RIZIN_VERSION:-$pinned}
+          version=${REQUESTED_RIZIN_VERSION:-$(tr -d '\r\n' < VERSION)}
           version=${version#v}
           if [[ ! "$version" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]; then
             echo "Invalid Rizin version" >&2
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "pinned=$pinned" >> "$GITHUB_OUTPUT"
           echo "RIZIN_VERSION=$version" >> "$GITHUB_ENV"
           echo "PACKAGE=rizin-$version$SUFFIX-wasm" >> "$GITHUB_ENV"
 
@@ -81,10 +79,13 @@ jobs:
           python3 verify_runtime.py dist "$RUNNER_TEMP/repacked.zip"
           cmp "$PACKAGE.zip" "$RUNNER_TEMP/repacked.zip"
 
-      - name: Compare with the same sources without patches
-        if: env.RIZIN_VERSION == steps.version.outputs.pinned
+      - name: Compare with the native release
+        if: env.RIZIN_VERSION == '0.9.1'
         run: |
-          ./build.sh --native -o reference
+          curl --fail --location --retry 3 -o native.tar.xz https://github.com/rizinorg/rizin/releases/download/v0.9.1/rizin-v0.9.1-static-x86_64.tar.xz
+          echo '9102249a9f0b6319c5334a2e5cf8d9cc3f2035e1d3def027c41f6a90f647e8cf  native.tar.xz' | sha256sum -c -
+          mkdir reference
+          tar -xf native.tar.xz -C reference
           python3 verify_runtime.py dist --check-sources
           if [[ -d .jsdec-src ]]; then export JSDEC_DIR=$PWD/.jsdec-src; fi
           CC=musl-gcc ./build-native-session.sh reference
