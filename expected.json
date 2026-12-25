@@ -627,5 +627,29 @@
     }
    }
   }
+ },
+ "An instruction is decoded without the code behind it": {
+  "reports": {
+   "random.bin": {
+    "open": {
+     "arm 16 big arm": "17f94841c71e3a7e5223d03e72f17282574507500149cc4662b76241c9090801",
+     "arm 16 big arm1176": "17f94841c71e3a7e5223d03e72f17282574507500149cc4662b76241c9090801",
+     "arm 16 big cortexA72": "17f94841c71e3a7e5223d03e72f17282574507500149cc4662b76241c9090801",
+     "arm 16 big cortexA8": "17f94841c71e3a7e5223d03e72f17282574507500149cc4662b76241c9090801",
+     "arm 16 big cortexm": "17f94841c71e3a7e5223d03e72f17282574507500149cc4662b76241c9090801",
+     "arm 16 big v8": "db919a9150ffe2abb09d5e3df8864a058d72c76c0be9ca8f36b5685d61086f63",
+     "c166 16 little c166-generic": "01bcdce52cf952976012bddce781dc9c3b083bf1c4be1b622b6fba6d714e20d3",
+     "c166 16 little c166v1": "01bcdce52cf952976012bddce781dc9c3b083bf1c4be1b622b6fba6d714e20d3",
+     "c166 16 little c166v2": "01bcdce52cf952976012bddce781dc9c3b083bf1c4be1b622b6fba6d714e20d3",
+     "c166 16 big c166-generic": "01bcdce52cf952976012bddce781dc9c3b083bf1c4be1b622b6fba6d714e20d3",
+     "c166 16 big c166v1": "01bcdce52cf952976012bddce781dc9c3b083bf1c4be1b622b6fba6d714e20d3",
+     "c166 16 big c166v2": "01bcdce52cf952976012bddce781dc9c3b083bf1c4be1b622b6fba6d714e20d3",
+     "java 32 little": "523714937b82ea8e45233c2b1d65eff5bae507f6dfd7a97110634dcbce26961c",
+     "java 32 big": "523714937b82ea8e45233c2b1d65eff5bae507f6dfd7a97110634dcbce26961c",
+     "wasm 32 little": "76d9f102719f71783ffb79655182301efd950a922ec7d964329e3cae6deb6df1",
+     "wasm 32 big": "76d9f102719f71783ffb79655182301efd950a922ec7d964329e3cae6deb6df1"
+    }
+   }
+  }
  }
 }
