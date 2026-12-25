@@ -9,8 +9,9 @@ import re
 import sys
 
 from commands import SKIPPED, with_plain_names
-from compare import Engines, digest
-from matrix import load
+from compare import REGISTER, Engines, architecture_records, digest
+from kinds import READERS
+from matrix import load, number
 from verify_runtime import TOOLS, verify
 
 PLUGINS = {'Llj': 'language', 'LCj': 'crypto', 'Lcj': 'core', 'Ldj': 'debugger', 'Lhj': 'hash',
@@ -18,24 +19,6 @@ PLUGINS = {'Llj': 'language', 'LCj': 'crypto', 'Lcj': 'core', 'Ldj': 'debugger',
 LISTS = ['?*j', 'elJ', 'Laj', 'Laq', *PLUGINS]
 STATUSES = ('verified', 'partial', 'unverified', 'unsupported', 'regression')
 HOST = 'Host programs and native plug-ins cannot run in this build'
-
-
-def architecture_records(reports):
-    # rizin 0.9.1 writes the members of an object inside array brackets.
-    # accept this one envelope only when the independent quiet list agrees.
-    raw = reports['Laj'].strip()
-    if raw.startswith('["') and raw.endswith(']'):
-        raw = '{' + raw[1:-1] + '}'
-    rows = json.loads(raw)
-    names = reports['Laq'].split()
-    if not isinstance(rows, dict) or sorted(rows) != sorted(names) or not rows:
-        raise ValueError('Architecture catalog differs from Laq')
-    for name, rec in rows.items():
-        cpus = json.loads(reports['Lacj ' + name])
-        if not isinstance(cpus, list) or not all(isinstance(cpu, str) for cpu in cpus):
-            raise ValueError('Invalid CPU catalog for ' + name)
-        yield name, dict(bits=[int(n) for n in rec['bits'].split()], features=rec['features'],
-                         cpus=sorted(cpus), license=rec.get('license'))
 
 
 def declarations(reports):
@@ -73,12 +56,16 @@ def ask(query):
     return declarations({**reports, **texts(['Lacj ' + name for name in reports['Laq'].split()])})
 
 
-def subject(suite, cmd, row):
+def subject(suite, cmd, row, sample=None):
     """the inventory key that a compared report speaks for."""
     if suite == 'settings':
         return 'setting/' + cmd[2:]
     if suite == 'completion':
         return 'abi/rzweb_autocomplete'
+    if suite == 'targets':
+        return 'architecture/' + cmd.split()[0]
+    if suite in ('program', 'opened'):
+        return 'plugin.binary/' + READERS[sample]
     return 'command/' + row.get('command', cmd.split()[0])
 
 
@@ -93,7 +80,7 @@ def comparisons(lines, fixtures, build):
         if suite in ('adapter', 'known'):
             continue
         for name, row in cells.items():
-            check = merged.setdefault((subject(suite, cmd, row), cmd, name, row['status'], row.get('reason')), ({}, {}))
+            check = merged.setdefault((subject(suite, cmd, row, name), cmd, name, row['status'], row.get('reason')), ({}, {}))
             check[0][suite] = check[1][stage] = None
     proofs = defaultdict(list)
     for (key, cmd, name, status, reason), (suites, stages) in merged.items():
@@ -154,6 +141,11 @@ def classify(key, wasm, native, checks):
     if by['equal'] and kind == 'setting':
         changed = any('changed' in check['stage'] for check in by['equal'])
         return 'verified', 'The first value' + (' and a changed one match' if changed else ' matches') + ' native'
+    if by['equal'] and kind == 'architecture':
+        forms = listed(check['command'].split(' ', 1)[1] for check in by['equal'])
+        return 'verified', f"Random bytes are decoded as in native in {len(by['equal'])} combinations of bits, byte order and processor: {forms}"
+    if by['equal'] and kind == 'plugin.binary':
+        return 'verified', f"Opens {listed(check['fixture'] for check in by['equal'])} and says the same as native: {listed(check['command'] for check in by['equal'])}"
     if by['equal']:
         forms = listed(re.sub(' @ .*', '', check['command']) for check in by['equal'])
         return 'verified', f"Matches native in {len({check['fixture'] for check in by['equal']})} of the samples: {forms}"
@@ -163,9 +155,21 @@ def classify(key, wasm, native, checks):
         return 'unverified', 'No example prints or changes anything in either engine'
     if kind == 'setting':
         return 'unverified', 'Settings about the host, processes, commands to run and the decompiler are not compared'
+    if kind == 'architecture' and 'd' not in wasm['features']:
+        return 'unverified', 'It only assembles, and no assembler is compared'
     if kind == 'command' and (skipped := next((why for why, pattern in SKIPPED.items() if re.match(pattern, name)), None)):
         return 'unverified', 'Not compared: ' + skipped
     return 'unverified', 'Matching declarations alone do not test behavior'
+
+
+# the other programs of the native release, and why they are not in the package.
+NOT_PACKAGED = {
+    'rz-ar': 'Not packaged. The page and the MCP server open the members of archives themselves.',
+    'rz-gg': 'Not packaged. It writes small programs for injection, which is outside of this port.',
+    'rz-run': 'Not packaged. It starts programs of the computer, which a browser cannot do.',
+    'rz-sign': 'Not packaged. The commands Fc, Fd and Fs of a session create, show and apply signatures.',
+    'rz-test': 'Not packaged. It runs the tests of the rizin sources.',
+}
 
 
 def records(wasm, native, proofs, manifest, build, functions):
@@ -209,7 +213,18 @@ def records(wasm, native, proofs, manifest, build, functions):
                 row.update(status='verified', lastPassingBuild=build, checks=passed,
                            reason=listed(check['assertion'] for check in passed if 'assertion' in check))
             rows[prefix + name] = row
+    for name, reason in NOT_PACKAGED.items():
+        rows['tool/' + name] = dict(family='tools', interface='cli', status='unsupported', reason=reason)
     return rows
+
+
+def assign(rows):
+    """who looks after each item, and the Rizin version at which one that is not verified has to be looked at again."""
+    for row in rows.values():
+        entries = [REGISTER[reason] for reason in dict.fromkeys(check['reason'] for check in row.get('checks', []) if check.get('reason') in REGISTER)]
+        row['owner'] = ', '.join(dict.fromkeys(entry['owner'] for entry in entries)) or ('browser' if row['status'] == 'unsupported' else 'rzwasi')
+        if row['status'] != 'verified':
+            row['review'] = min((entry['review'] for entry in entries), key=number, default='0.10.0')
 
 
 def differences(previous, rows):
@@ -264,11 +279,18 @@ def collect(directory, native, folder, reports, previous=None):
     wasm = ask(lambda commands: engines.browser(sample, commands))
     engines.close()
     proofs = assertions(reports, fixtures, build, functions, manifest['variant'])
-    lines = [line for name in ('matrix', 'commands') for line in (reports / f'{name}.jsonl').read_text().splitlines()]
-    for key, checks in comparisons(lines, fixtures, build).items():
+    read = lambda *names: [line for name in names for line in (reports / f'{name}.jsonl').read_text().splitlines()]
+    found = [comparisons(read('matrix', 'commands'), fixtures, build)]
+    # the file for each reader is a sample of its own, and not every run opens them.
+    if (reports / 'kinds.jsonl').exists():
+        opened = read('kinds')
+        fixtures = {**{row['name']: row['sha256'] for row in map(json.loads, opened) if 'build' in row}, **fixtures}
+        found.append(comparisons(opened, fixtures, build))
+    for key, checks in (item for proof in found for item in proof.items()):
         proofs[key] += checks
     rows = records(wasm, native_items, proofs, manifest, build, functions)
     changes = compare_previous(json.loads(previous.read_bytes()), manifest['variant'], rows) if previous else {}
+    assign(rows)
     return dict(schema=1, version=manifest['version'], source=manifest['source'], variant=manifest['variant'],
                 build=build, owner='rzwasi', prerequisites='Pinned native release, generated fixtures and session driver',
                 fixtures=fixtures, coverage=coverage(rows), changes=changes, items=rows)
@@ -295,6 +317,8 @@ if __name__ == '__main__':
     args.output.write_text(json.dumps(result, sort_keys=True, separators=(',', ':')) + '\n')
     for key, change in result['changes'].items():
         print(f'{key}: {change}')
+    if due := [key for key, row in result['items'].items() if number(row.get('review', '99')) <= number(result['version'])]:
+        print('due for review:', listed(due))
     for kind, counts in totals(result['items']).items():
         print(f'{kind}:', ', '.join(f'{counts[status]} {status}' for status in STATUSES if counts[status]))
     sys.exit(int(any(row['status'] == 'regression' for row in result['items'].values())))
