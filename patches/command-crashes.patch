@@ -1,0 +1,976 @@
+diff --git a/librz/arch/dwarf_process.c b/librz/arch/dwarf_process.c
+index 5959380..44e31c5 100644
+--- a/librz/arch/dwarf_process.c
++++ b/librz/arch/dwarf_process.c
+@@ -1549,13 +1549,17 @@ static bool function_children_parse(
+ 				ctx->analysis->typedb, v.prefer_name, rz_type_clone_shallow(v.type));
+ 			rz_type_callable_arg_add(callable, arg);
+ 		}
+-		RzAnalysisDwarfVariable *ptr = rz_vector_push(&fn->variables, &v);
+-		ht_up_insert(ctx->analysis->debug_info->variable_by_offset, v.offset, ptr);
++		rz_vector_push(&fn->variables, &v);
+ 		continue;
+ 	loop_end:
+ 		variable_fini(&v);
+ 	}
+ 	rz_pvector_free(children);
++	// a growing vector moves, so its entries have a place only now
++	RzAnalysisDwarfVariable *var;
++	rz_vector_foreach (&fn->variables, var) {
++		ht_up_insert(ctx->analysis->debug_info->variable_by_offset, var->offset, var);
++	}
+ 	return true;
+ }
+ 
+diff --git a/librz/arch/isa/lh5801/lh5801.c b/librz/arch/isa/lh5801/lh5801.c
+index ff61e34..88c7690 100644
+--- a/librz/arch/isa/lh5801/lh5801.c
++++ b/librz/arch/isa/lh5801/lh5801.c
+@@ -726,6 +726,8 @@ int lh5801_decode(struct lh5801_insn *insn, const ut8 *buf, int len) {
+ 	}
+ 	if (type == -1)
+ 		return -1;
++	if (len < 1 + LH5801_IFMT_IMMS(desc.format))
++		return 0;
+ 
+ 	/* fill the insn structure. */
+ 	insn->iclass = desc.iclass;
+diff --git a/librz/arch/isa/pyc/opcode.h b/librz/arch/isa/pyc/opcode.h
+index eaf14ae..4c5346e 100644
+--- a/librz/arch/isa/pyc/opcode.h
++++ b/librz/arch/isa/pyc/opcode.h
+@@ -125,6 +125,7 @@ const char *format_CALL_FUNCTION_EX_36(ut32 oparg);
+ const char *format_MAKE_FUNCTION_arg_36(ut32 oparg);
+ const char *format_value_flags_36(ut32 oparg);
+ const char *format_extended_arg_36(ut32 oparg);
++const char *format_COMPARE_OP_312(ut32 oparg);
+ const char *format_COMPARE_OP_313(ut32 oparg);
+ 
+ struct op_parameter {
+diff --git a/librz/arch/isa/pyc/opcode_312.c b/librz/arch/isa/pyc/opcode_312.c
+index 0edae8e..4796765 100644
+--- a/librz/arch/isa/pyc/opcode_312.c
++++ b/librz/arch/isa/pyc/opcode_312.c
+@@ -45,6 +45,8 @@ pyc_opcodes *opcode_312(void) {
+ 	def_op(.op_obj = ret->opcodes, .op_name = "LOAD_SUPER_ATTR", .op_code = 141, .pop = 3, .push = 0);
+ 	def_op(.op_obj = ret->opcodes, .op_name = "RETURN_CONST", .op_code = 121, .pop = 0, .push = 0);
+ 
++	add_arg_fmt(ret, "COMPARE_OP", format_COMPARE_OP_312);
++
+ 	ret->version_sig = (opcode_func)opcode_312;
+ 
+ 	return ret;
+diff --git a/librz/arch/isa/pyc/opcode_arg_fmt.c b/librz/arch/isa/pyc/opcode_arg_fmt.c
+index 3bb1c2e..d53664d 100644
+--- a/librz/arch/isa/pyc/opcode_arg_fmt.c
++++ b/librz/arch/isa/pyc/opcode_arg_fmt.c
+@@ -70,6 +70,12 @@ const char *format_extended_arg_36(ut32 oparg) {
+ 	return rz_str_newf("%u", oparg * (1 << 8));
+ }
+ 
++const char *format_COMPARE_OP_312(ut32 oparg) {
++	const char *const compare_ops[] = { "<", "<=", "==", "!=", ">", ">=" };
++	ut32 index = oparg >> 4;
++	return index < RZ_ARRAY_SIZE(compare_ops) ? rz_str_dup(compare_ops[index]) : NULL;
++}
++
+ const char *format_COMPARE_OP_313(ut32 oparg) {
+ 	const char *const compare_ops[] = { "<", "<=", "==", "!=", ">", ">=" };
+ 	ut32 index = oparg >> 5;
+diff --git a/librz/arch/isa/pyc/pyc_dis.c b/librz/arch/isa/pyc/pyc_dis.c
+index d535400..54123b1 100644
+--- a/librz/arch/isa/pyc/pyc_dis.c
++++ b/librz/arch/isa/pyc/pyc_dis.c
+@@ -8,6 +8,10 @@ static const char *cmp_op[] = { "<", "<=", "==", "!=", ">", ">=", "in", "not in"
+ 
+ static const char *parse_arg(pyc_opcode_object *op, ut32 oparg, RzList /*<pyc_object *>*/ *names, RzList /*<pyc_object *>*/ *consts, RzList /*<pyc_object *>*/ *varnames, RzList /*<pyc_object *>*/ *freevars, RzList /*<pyc_object *>*/ *cellvars, RzList /*<pyc_arg_fmt *>*/ *opcode_arg_fmt);
+ 
++static RzList /*<pyc_object *>*/ *tuple_items(const pyc_object *object) {
++	return object && (object->type == TYPE_TUPLE || object->type == TYPE_SMALL_TUPLE) ? object->data : NULL;
++}
++
+ int rz_pyc_disasm(RzAsmOp *opstruct, const ut8 *code, RzList /*<pyc_code_object *>*/ *cobjs, ut64 pc, pyc_opcodes *ops) {
+ 	pyc_code_object *cobj = NULL, *t = NULL;
+ 	ut32 i = 0, oparg;
+@@ -26,11 +30,11 @@ int rz_pyc_disasm(RzAsmOp *opstruct, const ut8 *code, RzList /*<pyc_code_object
+ 	if (cobj) {
+ 
+ 		/* TODO: adding line number and offset and exception table*/
+-		RzList *varnames = cobj->varnames->data;
+-		RzList *consts = cobj->consts->data;
+-		RzList *names = cobj->names->data;
+-		RzList *freevars = cobj->freevars->data;
+-		RzList *cellvars = cobj->cellvars->data;
++		RzList *varnames = tuple_items(cobj->varnames);
++		RzList *consts = tuple_items(cobj->consts);
++		RzList *names = tuple_items(cobj->names);
++		RzList *freevars = tuple_items(cobj->freevars);
++		RzList *cellvars = tuple_items(cobj->cellvars);
+ 
+ 		ut8 op = code[i];
+ 		i++;
+@@ -61,12 +65,59 @@ int rz_pyc_disasm(RzAsmOp *opstruct, const ut8 *code, RzList /*<pyc_code_object
+ 	return 0;
+ }
+ 
+-static char *generic_array_obj_to_string(RzList /*<pyc_object *>*/ *l);
++/**
++ * \brief Append the text of a constant, not much more than 1 MiB as references can repeat a tuple endlessly
++ */
++static void append_object(RzStrBuf *text, const pyc_object *object, int depth) {
++	if (!object || depth > 1000 || rz_strbuf_length(text) >= 1024 * 1024) {
++		return;
++	}
++	switch (object->type) {
++	case TYPE_CODE_v0:
++	case TYPE_CODE_v1: {
++		const pyc_code_object *code = object->data;
++		rz_strbuf_append(text, "CodeObject(");
++		append_object(text, code->name, depth + 1);
++		rz_strbuf_append(text, ") from ");
++		append_object(text, code->filename, depth + 1);
++		break;
++	}
++	case TYPE_TUPLE:
++	case TYPE_SMALL_TUPLE:
++	case TYPE_LIST:
++	case TYPE_SET:
++	case TYPE_FROZENSET:
++	case TYPE_DICT:
++	case TYPE_SLICE: {
++		RzList *items = object->data;
++		RzListIter *it;
++		const pyc_object *item;
++		rz_strbuf_append(text, "(");
++		rz_list_foreach (items, it, item) {
++			append_object(text, item, depth + 1);
++			rz_strbuf_append(text, rz_list_has_next(it) ? "," : "");
++		}
++		rz_strbuf_append(text, ")");
++		break;
++	}
++	default:
++		rz_strbuf_append(text, rz_str_get(object->data));
++	}
++}
++
++static char *object_text(const pyc_object *object) {
++	if (!object->data) {
++		return NULL;
++	}
++	RzStrBuf text;
++	rz_strbuf_init(&text);
++	append_object(&text, object, 0);
++	return rz_strbuf_drain_nofree(&text);
++}
+ 
+ static const char *parse_arg(pyc_opcode_object *op, ut32 oparg, RzList /*<pyc_object *>*/ *names, RzList /*<pyc_object *>*/ *consts, RzList /*<pyc_object *>*/ *varnames, RzList /*<pyc_object *>*/ *freevars, RzList /*<pyc_object *>*/ *cellvars, RzList /*<pyc_arg_fmt *>*/ *opcode_arg_fmt) {
+ 	pyc_object *t = NULL;
+ 	const char *arg = NULL;
+-	pyc_code_object *tmp_cobj;
+ 	pyc_arg_fmt *fmt;
+ 	RzListIter *i = NULL;
+ 
+@@ -82,25 +133,13 @@ static const char *parse_arg(pyc_opcode_object *op, ut32 oparg, RzList /*<pyc_ob
+ 			return NULL;
+ 		}
+ 		switch (t->type) {
+-		case TYPE_CODE_v0:
+-		case TYPE_CODE_v1:
+-			tmp_cobj = t->data;
+-			arg = rz_str_newf("CodeObject(%s) from %s", (char *)tmp_cobj->name->data, (char *)tmp_cobj->filename->data);
+-			break;
+-		case TYPE_TUPLE:
+-		case TYPE_SET:
+-		case TYPE_FROZENSET:
+-		case TYPE_LIST:
+-		case TYPE_SMALL_TUPLE:
+-			arg = generic_array_obj_to_string(t->data);
+-			break;
+ 		case TYPE_STRING:
+ 		case TYPE_INTERNED:
+ 		case TYPE_STRINGREF:
+ 			arg = rz_str_newf("'%s'", (char *)t->data);
+ 			break;
+ 		default:
+-			arg = rz_str_dup(t->data);
++			arg = object_text(t);
+ 		}
+ 	}
+ 	if (op->type & HASNAME) {
+@@ -108,7 +147,7 @@ static const char *parse_arg(pyc_opcode_object *op, ut32 oparg, RzList /*<pyc_ob
+ 		if (t == NULL) {
+ 			return NULL;
+ 		}
+-		arg = rz_str_dup(t->data);
++		arg = object_text(t);
+ 	}
+ 	if ((op->type & HASJREL) || (op->type & HASJABS)) {
+ 		arg = rz_str_newf("%u", oparg);
+@@ -117,10 +156,10 @@ static const char *parse_arg(pyc_opcode_object *op, ut32 oparg, RzList /*<pyc_ob
+ 		t = (pyc_object *)rz_list_get_n(varnames, oparg);
+ 		if (!t)
+ 			return NULL;
+-		arg = rz_str_dup(t->data);
++		arg = object_text(t);
+ 	}
+ 	if (op->type & HASCOMPARE) {
+-		arg = rz_str_dup(cmp_op[oparg]);
++		arg = rz_str_dup(cmp_op[RZ_MIN(oparg, RZ_ARRAY_SIZE(cmp_op) - 1)]);
+ 	}
+ 	if (op->type & HASFREE) {
+ 		if (!cellvars || !freevars) {
+@@ -140,7 +179,7 @@ static const char *parse_arg(pyc_opcode_object *op, ut32 oparg, RzList /*<pyc_ob
+ 			return NULL;
+ 		}
+ 
+-		arg = rz_str_dup(t->data);
++		arg = object_text(t);
+ 	}
+ 	if (op->type & HASNARGS) {
+ 		arg = rz_str_newf("%u", oparg);
+@@ -151,24 +190,3 @@ static const char *parse_arg(pyc_opcode_object *op, ut32 oparg, RzList /*<pyc_ob
+ 
+ 	return arg;
+ }
+-
+-static char *generic_array_obj_to_string(RzList /*<pyc_object *>*/ *l) {
+-	RzListIter *iter = NULL;
+-	pyc_object *e = NULL;
+-
+-	RzStrBuf *rbuf = rz_strbuf_new(NULL);
+-
+-	rz_list_foreach (l, iter, e) {
+-		rz_strbuf_append(rbuf, e->data);
+-		rz_strbuf_append(rbuf, ",");
+-	}
+-
+-	char *buf = rz_strbuf_get(rbuf);
+-
+-	/* remove last , */
+-	buf[strlen(buf) - 1] = '\0';
+-	char *r = rz_str_newf("(%s)", buf);
+-
+-	rz_strbuf_free(rbuf);
+-	return r;
+-}
+diff --git a/librz/arch/p/asm/cs_helper.h b/librz/arch/p/asm/cs_helper.h
+index bf41eda..4d49e42 100644
+--- a/librz/arch/p/asm/cs_helper.h
++++ b/librz/arch/p/asm/cs_helper.h
+@@ -54,7 +54,10 @@ typedef struct {
+ 		} \
+ 		CapstoneContext *ctx = (CapstoneContext *)a->plugin_data; \
+ 		int i; \
+-		a->cur->disassemble(a, NULL, NULL, -1); \
++		RzAsmOp first; \
++		rz_asm_op_init(&first); \
++		a->cur->disassemble(a, &first, (const ut8 *)"", 0); \
++		rz_asm_op_fini(&first); \
+ 		if (id != -1) { \
+ 			const char *vname = cs_insn_name(ctx->handle, id); \
+ 			if (json) { \
+diff --git a/librz/arch/serialize_analysis.c b/librz/arch/serialize_analysis.c
+index edbb877..18bbb5b 100644
+--- a/librz/arch/serialize_analysis.c
++++ b/librz/arch/serialize_analysis.c
+@@ -710,9 +710,13 @@ RZ_API RZ_OWN RzAnalysisVar *rz_serialize_analysis_var_load(
+ 		ret->type = vartype;
+ 		ret->fcn = fcn;
+ 		rz_mem_copy(&ret->storage, sizeof(RzAnalysisVarStorage), &storage, sizeof(RzAnalysisVarStorage));
+-		ret->origin.kind = origin_kind;
+-		if (origin_kind == RZ_ANALYSIS_VAR_ORIGIN_DWARF) {
+-			ret->origin.dw_var = ht_up_find(ctx->analysis->debug_info->variable_by_offset, dw_var, NULL);
++		// the debug info may be missing or another one by now
++		RzAnalysisDebugInfo *debug_info = ctx->analysis->debug_info;
++		if (origin_kind == RZ_ANALYSIS_VAR_ORIGIN_DWARF && debug_info) {
++			ret->origin.dw_var = ht_up_find(debug_info->variable_by_offset, dw_var, NULL);
++		}
++		if (origin_kind != RZ_ANALYSIS_VAR_ORIGIN_DWARF || ret->origin.dw_var) {
++			ret->origin.kind = origin_kind;
+ 		}
+ 		ret = rz_analysis_function_add_var(fcn, ret);
+ 	}
+diff --git a/librz/arch/var.c b/librz/arch/var.c
+index 8b145ad..c42cd91 100644
+--- a/librz/arch/var.c
++++ b/librz/arch/var.c
+@@ -192,11 +192,7 @@ RZ_API void rz_analysis_var_storage_dump_pj(
+ 			composite_dump_pj(pj, var, storage->composite);
+ 			break;
+ 		case RZ_ANALYSIS_VAR_STORAGE_EVAL_PENDING:
+-			if (var->origin.kind == RZ_ANALYSIS_VAR_ORIGIN_DWARF) {
+-				pj_n(pj, var->origin.dw_var->offset);
+-			} else {
+-				rz_warn_if_reached();
+-			}
++			pj_n(pj, var->origin.kind == RZ_ANALYSIS_VAR_ORIGIN_DWARF ? var->origin.dw_var->offset : storage->dw_var_off);
+ 			break;
+ 		default:
+ 			rz_warn_if_reached();
+diff --git a/librz/bin/format/pyc/marshal.c b/librz/bin/format/pyc/marshal.c
+index 9df7abe..9840699 100644
+--- a/librz/bin/format/pyc/marshal.c
++++ b/librz/bin/format/pyc/marshal.c
+@@ -68,9 +68,17 @@ static double get_float64(RzBuffer *buffer, bool *error) {
+ 	return ret;
+ }
+ 
++static ut64 bytes_left(RzBuffer *buffer) {
++	const ut64 size = rz_buf_size(buffer), at = rz_buf_tell(buffer);
++	return at < size ? size - at : 0;
++}
++
+ static ut8 *get_bytes(RzBuffer *buffer, ut32 size) {
+ 	rz_return_val_if_fail(size < ST32_MAX && buffer, NULL);
+ 
++	if (size > bytes_left(buffer)) {
++		return NULL;
++	}
+ 	ut8 *ret = RZ_NEWS0(ut8, size + 1);
+ 	if (!ret) {
+ 		return NULL;
+@@ -177,10 +185,14 @@ static pyc_object *get_long_object(RzBuffer *buffer) {
+ 	char *hexstr;
+ 	char digist2hex[] = "0123456789abcdef";
+ 
+-	st32 ndigits = get_st32(buffer, &error);
++	st64 ndigits = get_st32(buffer, &error);
+ 	if (error) {
+ 		return NULL;
+ 	}
++	if (RZ_ABS(ndigits) > bytes_left(buffer) / 2) {
++		RZ_LOG_ERROR("bad marshal data (digit count out of range)\n");
++		return NULL;
++	}
+ 	ret = RZ_NEW0(pyc_object);
+ 	if (!ret) {
+ 		return NULL;
+@@ -931,7 +943,8 @@ static void extract_variables_from_localplus(
+ 	pyc_object **freevars,
+ 	pyc_object **cellvars,
+ 	bool *error) {
+-	if (!localplusnames || !localpluskinds) {
++	if (!localplusnames || (localplusnames->type != TYPE_TUPLE && localplusnames->type != TYPE_SMALL_TUPLE) ||
++		!localpluskinds || localpluskinds->type != TYPE_STRING) {
+ 		*error = true;
+ 		return;
+ 	}
+@@ -965,6 +978,9 @@ static void extract_variables_from_localplus(
+ 
+ 	rz_list_foreach (names_list, iter, name) {
+ 		ut8 kind = kinds_list[offset];
++		if (!kind) {
++			break; // the end of the kinds
++		}
+ 
+ 		if (kind & RZ_PYC_CO_FAST_LOCAL) {
+ 			rz_list_append((*varnames)->data, name);
+diff --git a/librz/bin/format/xnu/rz_cf_dict.c b/librz/bin/format/xnu/rz_cf_dict.c
+index df44759..3045365 100644
+--- a/librz/bin/format/xnu/rz_cf_dict.c
++++ b/librz/bin/format/xnu/rz_cf_dict.c
+@@ -12,6 +12,8 @@
+ #include "rz_cf_dict.h"
+ 
+ #define XMLBUFSIZE 4096
++// references copy what they point at, a few lines could ask for more than fits into memory
++#define MAX_COPIES (1024 * 1024)
+ 
+ typedef enum {
+ 	RZ_CF_STATE_ROOT,
+@@ -75,12 +77,13 @@ static RzCFValueBool *rz_cf_value_bool_new(bool value);
+ static void rz_cf_value_bool_free(RzCFValueBool *bool_value);
+ static void rz_cf_value_bool_print(RzCFValueBool *bool_value);
+ 
+-static RzCFValue *rz_cf_value_clone(RzCFValue *value);
++static RzCFValue *rz_cf_value_clone(RzCFValue *value, ut32 *copies);
+ static void rz_cf_value_free(RzCFValue *value);
+ 
+ RZ_API RzCFValueDict *rz_cf_value_dict_parse(RzBuffer *file_buf, ut64 offset, ut64 size, int options) {
+ 	RzList *idlist = NULL;
+ 	RzCFValueDict *result = NULL;
++	ut32 copies = 0;
+ 	yxml_t x;
+ 	int i;
+ 	char *content = NULL;
+@@ -230,7 +233,7 @@ RZ_API RzCFValueDict *rz_cf_value_dict_parse(RzBuffer *file_buf, ut64 offset, ut
+ 						rz_cf_value_dict_free(state->dict);
+ 						state->dict = NULL;
+ 					} else if (state->phase == RZ_CF_STATE_IN_ARRAY) {
+-						if (rz_list_length(state->dict->pairs) != 0) {
++						if (rz_list_length(state->array->values) != 0) {
+ 							RZ_LOG_ERROR("Array with IDREF already has elements\n");
+ 							goto beach;
+ 						}
+@@ -240,8 +243,9 @@ RZ_API RzCFValueDict *rz_cf_value_dict_parse(RzBuffer *file_buf, ut64 offset, ut
+ 						RZ_LOG_ERROR("Element with IDREF already has content\n");
+ 						goto beach;
+ 					}
+-					value = rz_cf_value_clone(value);
++					value = rz_cf_value_clone(value, &copies);
+ 					if (!value) {
++						RZ_LOG_ERROR("Cannot copy the value for IDREF %" PFMT32u "\n", state->id);
+ 						goto beach;
+ 					}
+ 				} else {
+@@ -293,8 +297,13 @@ RZ_API RzCFValueDict *rz_cf_value_dict_parse(RzBuffer *file_buf, ut64 offset, ut
+ 				}
+ 
+ 				if (next_state->phase == RZ_CF_STATE_IN_DICT) {
+-					if (value) {
++					if (value && !next_state->key) {
++						RZ_LOG_ERROR("Missing key for a value\n");
++						rz_cf_value_free(value);
++						goto beach;
++					} else if (value) {
+ 						RzCFKeyValue *key_value = rz_cf_key_value_new(next_state->key, value);
++						next_state->key = NULL;
+ 						rz_cf_value_dict_add(next_state->dict, key_value);
+ 					} else if (state->phase != RZ_CF_STATE_IN_IGNORE) {
+ 						RZ_LOG_ERROR("Missing value for key %s\n", next_state->key);
+@@ -692,8 +701,8 @@ static void rz_cf_value_bool_print(RzCFValueBool *bool_value) {
+ 	}
+ }
+ 
+-static RzCFValue *rz_cf_value_clone(RzCFValue *value) {
+-	if (!value) {
++static RzCFValue *rz_cf_value_clone(RzCFValue *value, ut32 *copies) {
++	if (!value || ++*copies > MAX_COPIES) {
+ 		return NULL;
+ 	}
+ 
+@@ -708,17 +717,14 @@ static RzCFValue *rz_cf_value_clone(RzCFValue *value) {
+ 			RzCFKeyValue *item;
+ 			rz_list_foreach (((RzCFValueDict *)value)->pairs, iter, item) {
+ 				char *key = rz_str_dup(item->key);
+-				if (key) {
+-					RzCFValue *clone = rz_cf_value_clone(item->value);
+-					if (clone) {
+-						RzCFKeyValue *pair = rz_cf_key_value_new(key, clone);
+-						if (pair) {
+-							rz_cf_value_dict_add(dict, pair);
+-						}
+-						rz_cf_value_free(clone);
+-					}
+-					RZ_FREE(key);
++				RzCFValue *clone = rz_cf_value_clone(item->value, copies);
++				RzCFKeyValue *pair = key && clone ? rz_cf_key_value_new(key, clone) : NULL;
++				if (pair) {
++					rz_cf_value_dict_add(dict, pair);
++					continue;
+ 				}
++				free(key);
++				rz_cf_value_free(clone);
+ 				rz_cf_value_dict_free(dict);
+ 				copy = NULL;
+ 				break;
+@@ -733,7 +739,7 @@ static RzCFValue *rz_cf_value_clone(RzCFValue *value) {
+ 			RzListIter *iter;
+ 			RzCFValue *item;
+ 			rz_list_foreach (((RzCFValueArray *)value)->values, iter, item) {
+-				RzCFValue *clone = rz_cf_value_clone(item);
++				RzCFValue *clone = rz_cf_value_clone(item, copies);
+ 				if (clone) {
+ 					rz_cf_value_array_add(array, clone);
+ 					continue;
+diff --git a/librz/bin/p/bin_pyc.c b/librz/bin/p/bin_pyc.c
+index daa15a4..4975706 100644
+--- a/librz/bin/p/bin_pyc.c
++++ b/librz/bin/p/bin_pyc.c
+@@ -47,7 +47,7 @@ static bool init_pyc_cache(RzBinPycObj *pyc, RzBuffer *buf) {
+ 		return false;
+ 	}
+ 	pyc->symbols_cache = symbols;
+-	RzPVector *strings = rz_pvector_new((RzPVectorFree)free);
++	RzPVector *strings = rz_pvector_new((RzPVectorFree)rz_bin_string_free);
+ 	if (!strings) {
+ 		rz_list_free(shared);
+ 		return false;
+@@ -159,12 +159,31 @@ static RzPVector /*<RzBinSymbol *>*/ *symbols(RzBinFile *arch) {
+ 
+ static RzPVector /*<RzBinString *>*/ *strings(RzBinFile *bf) {
+ 	RzBinPycObj *pyc = bf->o->bin_obj;
+-	return pyc->strings_cache;
++	if (!pyc->strings_cache) {
++		return NULL;
++	}
++	// the caller frees its list, and asks again when a search setting changes
++	RzPVector *copies = rz_pvector_new((RzPVectorFree)rz_bin_string_free);
++	if (!copies) {
++		return NULL;
++	}
++	void **it;
++	rz_pvector_foreach (pyc->strings_cache, it) {
++		RzBinString *copy = RZ_NEWCOPY(RzBinString, *it);
++		if (!copy) {
++			rz_pvector_free(copies);
++			return NULL;
++		}
++		copy->string = rz_str_dup(copy->string);
++		rz_pvector_push(copies, copy);
++	}
++	return copies;
+ }
+ 
+ static void destroy(RzBinFile *bf) {
+ 	RzBinPycObj *pyc = bf->o->bin_obj;
+ 	rz_list_free(pyc->shared);
++	rz_pvector_free(pyc->strings_cache);
+ 	RZ_FREE(bf->o->bin_obj);
+ }
+ 
+diff --git a/librz/bin/p/bin_xnu_kernelcache.c b/librz/bin/p/bin_xnu_kernelcache.c
+index 4a497f9..911c14c 100644
+--- a/librz/bin/p/bin_xnu_kernelcache.c
++++ b/librz/bin/p/bin_xnu_kernelcache.c
+@@ -292,7 +292,7 @@ static RzList /*<RKext *>*/ *filter_kexts(RzXNUKernelCacheObj *obj) {
+ 		}
+ 	}
+ 
+-	if (!kext_array) {
++	if (!kext_array || kext_array->type != RZ_CF_ARRAY) {
+ 		return NULL;
+ 	}
+ 
+@@ -305,6 +305,9 @@ static RzList /*<RKext *>*/ *filter_kexts(RzXNUKernelCacheObj *obj) {
+ 	RKext *prev_kext = NULL;
+ 	RzCFValueDict *kext_item;
+ 	rz_list_foreach (kext_array->values, iter, kext_item) {
++		if (kext_item->type != RZ_CF_DICT) {
++			continue;
++		}
+ 		RKext *kext = RZ_NEW0(RKext);
+ 		if (!kext) {
+ 			RZ_FREE(kexts);
+diff --git a/librz/cons/bar.c b/librz/cons/bar.c
+index da7fa49..700e747 100644
+--- a/librz/cons/bar.c
++++ b/librz/cons/bar.c
+@@ -56,7 +56,7 @@ RZ_API RZ_OWN RzStrBuf *rz_rangebar(RZ_NONNULL RzBarOptions *opts, ut64 startA,
+ 	if (!buf) {
+ 		return NULL;
+ 	}
+-	int cols = (width == -1) ? 78 : width;
++	int cols = width < 1 ? 78 : width;
+ 	const char *h_line = opts->unicode ? RUNE_LONG_LINE_HORIZ : "-";
+ 	const char *block = opts->unicode ? UTF_BLOCK : "#";
+ 	int mul = (max - min) / cols;
+diff --git a/librz/core/canalysis.c b/librz/core/canalysis.c
+index 3cc5f92..2642a7b 100644
+--- a/librz/core/canalysis.c
++++ b/librz/core/canalysis.c
+@@ -3071,8 +3071,6 @@ RZ_API void rz_core_analysis_fcn_merge(RzCore *core, ut64 addr, ut64 addr2) {
+ 	}
+ 	// TODO: import data/code/refs
+ 	rz_analysis_function_delete(f2);
+-	// update size
+-	rz_analysis_function_relocate(f2, RZ_MIN(addr, addr2));
+ }
+ 
+ static bool isValidAddress(RzCore *core, ut64 addr) {
+diff --git a/librz/core/casm.c b/librz/core/casm.c
+index b3e3a2a..c41de32 100644
+--- a/librz/core/casm.c
++++ b/librz/core/casm.c
+@@ -360,7 +360,9 @@ RZ_API RzList /*<RzCoreAsmHit *>*/ *rz_core_asm_strsearch(RzCore *core, const ch
+ 		free(inp);
+ 		return NULL;
+ 	}
+-	if (!(buf = (ut8 *)calloc(core->blocksize, 1))) {
++	// the esil search reads 15 bytes for every instruction, the last ones go past the block
++	const size_t size = core->blocksize + 15;
++	if (!(buf = (ut8 *)calloc(size, 1))) {
+ 		free(inp);
+ 		return NULL;
+ 	}
+@@ -394,7 +396,7 @@ RZ_API RzList /*<RzCoreAsmHit *>*/ *rz_core_asm_strsearch(RzCore *core, const ch
+ 		if (!rz_io_is_valid_offset(core->io, at, 0)) {
+ 			break;
+ 		}
+-		(void)rz_io_read_at_mapped(core->io, at, buf, core->blocksize);
++		(void)rz_io_read_at_mapped(core->io, at, buf, size);
+ 		idx = 0, matchcount = 0;
+ 		while ((idx + 1) <= core->blocksize) {
+ 			ut64 addr = at + idx;
+diff --git a/librz/core/cbin.c b/librz/core/cbin.c
+index ce518d3..23924e8 100644
+--- a/librz/core/cbin.c
++++ b/librz/core/cbin.c
+@@ -727,6 +727,32 @@ static inline RzBinDWARF *load_dwarf(RzCore *core, RzBinFile *binfile) {
+ 	return dw;
+ }
+ 
++/**
++ * variables point into the debug info they came from, so lead them to their entry in the new one
++ */
++static void move_dwarf_vars(RzAnalysis *analysis, RzAnalysisDebugInfo *debug_info) {
++	RzListIter *iter;
++	RzAnalysisFunction *fcn;
++	rz_list_foreach (rz_analysis_function_list(analysis), iter, fcn) {
++		void **it;
++		rz_pvector_foreach (&fcn->vars, it) {
++			RzAnalysisVar *var = *it;
++			if (var->origin.kind != RZ_ANALYSIS_VAR_ORIGIN_DWARF) {
++				continue;
++			}
++			RzAnalysisDwarfVariable *old = var->origin.dw_var;
++			RzAnalysisDwarfVariable *dw_var = ht_up_find(debug_info->variable_by_offset, old->offset, NULL);
++			// another program can have another variable there
++			if (dw_var && dw_var->location && rz_str_cmp(dw_var->name, old->name, -1) == 0) {
++				var->origin.dw_var = dw_var;
++			} else {
++				var->origin.kind = RZ_ANALYSIS_VAR_ORIGIN_NONE;
++				var->origin.dw_var = NULL;
++			}
++		}
++	}
++}
++
+ RZ_API bool rz_core_bin_apply_dwarf(RzCore *core, RzBinFile *binfile) {
+ 	rz_return_val_if_fail(core && binfile, false);
+ 	if (!rz_config_get_i(core->config, "bin.dbginfo") || !binfile->o) {
+@@ -739,7 +765,7 @@ RZ_API bool rz_core_bin_apply_dwarf(RzCore *core, RzBinFile *binfile) {
+ 	}
+ 
+ 	RzTypeDB *typedb = rz_analysis_get_type_db(core->analysis);
+-	RzAnalysisDebugInfo *debug_info = rz_analysis_get_debug_info(core->analysis);
++	RzAnalysisDebugInfo *previous = rz_analysis_get_debug_info(core->analysis);
+ 	rz_type_db_purge(typedb);
+ 	char *types_dir = rz_path_system(core->sys_path, RZ_SDB_TYPES);
+ 	if (!types_dir) {
+@@ -748,13 +774,14 @@ RZ_API bool rz_core_bin_apply_dwarf(RzCore *core, RzBinFile *binfile) {
+ 	rz_type_db_reload(typedb, types_dir);
+ 	free(types_dir);
+ 
+-	rz_analysis_debug_info_free(debug_info);
+-	debug_info = rz_analysis_debug_info_new();
++	RzAnalysisDebugInfo *debug_info = rz_analysis_debug_info_new();
+ 	debug_info->dw = dw;
+ 	rz_analysis_set_debug_info(core->analysis, debug_info);
+ 	if (dw->info) {
+ 		rz_analysis_dwarf_process_info(core->analysis, dw);
+ 	}
++	move_dwarf_vars(core->analysis, debug_info);
++	rz_analysis_debug_info_free(previous);
+ 
+ 	if ((rz_bin_dwarf_line(dw))) {
+ 		// move all produced rows line info out (TODO: bin loading should do that)
+@@ -4703,7 +4730,7 @@ RZ_API bool rz_core_bin_fields_print(RZ_NONNULL RzCore *core, RZ_NONNULL RzBinFi
+ 				pj_ks(state->d.pj, "format", field->format);
+ 			}
+ 			int mode = RZ_PRINT_JSON;
+-			char *realfmt = field->format_named ? rz_str_prepend(field->format, ".") : rz_str_dup(field->format);
++			char *realfmt = rz_str_newf("%s%s", field->format_named ? "." : "", rz_str_get(field->format));
+ 			char *format = rz_core_print_format(core, realfmt, mode, field->vaddr);
+ 			free(realfmt);
+ 			if (RZ_STR_ISNOTEMPTY(format)) {
+diff --git a/librz/core/cmd/cmd_analysis.c b/librz/core/cmd/cmd_analysis.c
+index e521dc6..08b2719 100644
+--- a/librz/core/cmd/cmd_analysis.c
++++ b/librz/core/cmd/cmd_analysis.c
+@@ -1783,6 +1783,10 @@ RZ_IPI RzCmdStatus rz_analysis_function_blocks_del_handler(RzCore *core, int arg
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+ 	RzAnalysisFunction *fcn = rz_list_first_val(b->fcns);
++	if (!fcn) {
++		RZ_LOG_ERROR("core: No function contains this basic block\n");
++		return RZ_CMD_STATUS_ERROR;
++	}
+ 	rz_analysis_function_remove_block(fcn, b);
+ 	return RZ_CMD_STATUS_OK;
+ }
+@@ -1822,12 +1826,14 @@ RZ_IPI RzCmdStatus rz_analysis_function_blocks_switch_type_handler(RzCore *core,
+ 	RzAnalysisBlock *b = rz_list_first_val(blocks);
+ 	if (!b->switch_op) {
+ 		RZ_LOG_ERROR("Block does not have a switch case\n");
++		rz_list_free(blocks);
+ 		return RZ_CMD_STATUS_INVALID;
+ 	}
+ 	RzTypeDB *typedb = rz_analysis_get_type_db(core->analysis);
+ 	RzBaseType *e = rz_type_db_get_enum(typedb, argv[2]);
+ 	if (!e) {
+ 		RZ_LOG_ERROR("Enum '%s' does not exist\n", argv[2]);
++		rz_list_free(blocks);
+ 		return RZ_CMD_STATUS_INVALID;
+ 	}
+ 	rz_type_free(b->switch_op->enum_type);
+@@ -4352,7 +4358,10 @@ RZ_IPI RzCmdStatus rz_analysis_functions_map_handler(RzCore *core, int argc, con
+ 			// otherwise mark each byte in the BB in the bitmap
+ 			int counter = 1;
+ 			for (counter = 0; counter < b->size; counter++) {
+-				bitmap[b->addr + counter - base_addr] = '=';
++				const ut64 offset = b->addr + counter - base_addr;
++				if (offset < code_size) { // a block can lie in another section
++					bitmap[offset] = '=';
++				}
+ 			}
+ 			bitmap[fcn->addr - base_addr] = 'F';
+ 		}
+@@ -5973,6 +5982,10 @@ RZ_IPI RzCmdStatus rz_analysis_basic_block_info_handler(RzCore *core, int argc,
+ }
+ 
+ RZ_IPI RzCmdStatus rz_analysis_basic_block_list_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state) {
++	if (state->mode == RZ_OUTPUT_MODE_LONG) {
++		RZ_LOG_ERROR("core: No long output for this command, use ablt\n");
++		return RZ_CMD_STATUS_ERROR;
++	}
+ 	PJ *pj = state->mode == RZ_OUTPUT_MODE_JSON ? state->d.pj : NULL;
+ 	RzTable *table = state->mode == RZ_OUTPUT_MODE_TABLE ? state->d.t : NULL;
+ 
+@@ -6337,10 +6350,21 @@ RZ_IPI RzCmdStatus rz_analyze_xrefs_section_bytes_handler(RzCore *core, int argc
+ 	return bool2status(rz_core_analysis_refs(core, n_bytes));
+ }
+ 
+-static bool analyze_function_at_flag(RzFlagItem *fi, RzCore *core) {
++static bool add_flag_offset(RzFlagItem *fi, RzVector /*<ut64>*/ *offsets) {
++	return rz_vector_push(offsets, &fi->offset);
++}
++
++// the analysis removes flags, so it cannot run while they are iterated.
++static void analyze_functions_at_flags(RzCore *core, const char *glob) {
+ 	bool analyze_recursively = rz_config_get_b(core->config, "analysis.calls");
+-	rz_core_analysis_function_add(core, NULL, fi->offset, analyze_recursively);
+-	return true;
++	RzVector offsets;
++	rz_vector_init(&offsets, sizeof(ut64), NULL, NULL);
++	rz_flag_foreach_glob(core->flags, glob, (RzFlagItemCb)add_flag_offset, &offsets);
++	ut64 *offset;
++	rz_vector_foreach (&offsets, offset) {
++		rz_core_analysis_function_add(core, NULL, *offset, analyze_recursively);
++	}
++	rz_vector_fini(&offsets);
+ }
+ 
+ RZ_IPI RzCmdStatus rz_analyze_symbols_entries_handler(RzCore *core, int argc, const char **argv) {
+@@ -6360,13 +6384,13 @@ RZ_IPI RzCmdStatus rz_analyze_symbols_entries_handler(RzCore *core, int argc, co
+ 		rz_core_analysis_function_add(core, NULL, symbol->vaddr, analyze_recursively);
+ 	}
+ 
+-	rz_flag_foreach_glob(core->flags, "entry", (RzFlagItemCb)analyze_function_at_flag, core);
++	analyze_functions_at_flags(core, "entry");
+ 	return RZ_CMD_STATUS_OK;
+ }
+ 
+ RZ_IPI RzCmdStatus rz_analyze_symbols_entries_flags_handler(RzCore *core, int argc, const char **argv) {
+-	rz_flag_foreach_glob(core->flags, "sym.", (RzFlagItemCb)analyze_function_at_flag, core);
+-	rz_flag_foreach_glob(core->flags, "entry", (RzFlagItemCb)analyze_function_at_flag, core);
++	analyze_functions_at_flags(core, "sym.");
++	analyze_functions_at_flags(core, "entry");
+ 	return RZ_CMD_STATUS_OK;
+ }
+ 
+@@ -6441,7 +6465,10 @@ RZ_IPI RzCmdStatus rz_print_areas_no_functions_handler(RzCore *core, int argc, c
+ 				continue;
+ 			// otherwise mark each byte in the BB in the bitmap
+ 			for (counter = 0; counter < b->size; counter++) {
+-				bitmap[b->addr + counter - base_addr] = '=';
++				const ut64 offset = b->addr + counter - base_addr;
++				if (offset < code_size) { // a block can lie in another section
++					bitmap[offset] = '=';
++				}
+ 			}
+ 			// finally, add a special marker to show the beginning of a
+ 			// function
+diff --git a/librz/core/cmd/cmd_cmp.c b/librz/core/cmd/cmd_cmp.c
+index 8d8ffd5..46d5e68 100644
+--- a/librz/core/cmd/cmd_cmp.c
++++ b/librz/core/cmd/cmd_cmp.c
+@@ -251,6 +251,9 @@ return_goto:
+ // cu
+ RZ_IPI RzCmdStatus rz_cmd_cmp_unified_handler(RzCore *core, int argc, const char **argv) {
+ 	RzCompareData *cmp = rz_core_cmp_mem_mem(core, core->offset, rz_num_math(core->num, argv[1]), core->blocksize);
++	if (!cmp) {
++		return RZ_CMD_STATUS_ERROR;
++	}
+ 	bool ret = rizin_compare_unified(core, cmp);
+ 	rz_core_cmp_free(cmp);
+ 	return ret ? RZ_CMD_STATUS_OK : RZ_CMD_STATUS_ERROR;
+diff --git a/librz/core/cmd/cmd_open.c b/librz/core/cmd/cmd_open.c
+index 760d280..586c80f 100644
+--- a/librz/core/cmd/cmd_open.c
++++ b/librz/core/cmd/cmd_open.c
+@@ -1029,7 +1029,11 @@ RZ_IPI RzCmdStatus rz_reopen_core_handler(RzCore *core, int argc, const char **a
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+ 
+-	return open_core_file(core, core->io->desc->uri);
++	// the new core frees the old file
++	char *uri = rz_str_dup(core->io->desc->uri);
++	RzCmdStatus status = open_core_file(core, uri);
++	free(uri);
++	return status;
+ }
+ 
+ RZ_IPI RzCmdStatus rz_reopen_debug_handler(RzCore *core, int argc, const char **argv) {
+diff --git a/librz/core/cmd/cmd_print.c b/librz/core/cmd/cmd_print.c
+index aecac6b..75e546f 100644
+--- a/librz/core/cmd/cmd_print.c
++++ b/librz/core/cmd/cmd_print.c
+@@ -5172,6 +5172,11 @@ static ut8 *analysis_histogram_data(RzCore *core, CoreBlockRange *brange, CoreAn
+ 	return data;
+ }
+ 
++// a file can have fewer bytes than the bars that were asked for.
++static ut8 share_of_block(int count, const CoreBlockRange *brange) {
++	return brange->blocksize ? 256 * count / brange->blocksize : 0;
++}
++
+ // Build an RzHistogramOptions filled from config-driven defaults.
+ static RzHistogramOptions default_histogram_opts(RzConfig *config, RzConsPrintablePalette *pal, ut64 offset) {
+ 	return (RzHistogramOptions){
+@@ -6066,7 +6071,7 @@ static RzCmdStatus print_histogram_0x00(RzCore *core, int argc, const char **arg
+ 				k++;
+ 			}
+ 		}
+-		data[i] = 256 * k / brange->blocksize;
++		data[i] = share_of_block(k, brange);
+ 	}
+ 	free(tmp);
+ 	if (isinteractive) {
+@@ -6132,7 +6137,7 @@ static RzCmdStatus print_histogram_0xff(RzCore *core, int argc, const char **arg
+ 				k++;
+ 			}
+ 		}
+-		data[i] = 256 * k / brange->blocksize;
++		data[i] = share_of_block(k, brange);
+ 	}
+ 	free(tmp);
+ 	if (isinteractive) {
+@@ -6198,7 +6203,7 @@ static RzCmdStatus print_histogram_printable(RzCore *core, int argc, const char
+ 				k++;
+ 			}
+ 		}
+-		data[i] = 256 * k / brange->blocksize;
++		data[i] = share_of_block(k, brange);
+ 	}
+ 	free(tmp);
+ 	if (isinteractive) {
+@@ -6273,7 +6278,7 @@ static RzCmdStatus print_histogram_z(RzCore *core, int argc, const char **argv,
+ 				len = 0;
+ 			}
+ 		}
+-		data[i] = 256 * k / brange->blocksize;
++		data[i] = share_of_block(k, brange);
+ 	}
+ 	free(tmp);
+ 	if (isinteractive) {
+diff --git a/librz/flag/flag.c b/librz/flag/flag.c
+index ca9c02a..f8183d1 100644
+--- a/librz/flag/flag.c
++++ b/librz/flag/flag.c
+@@ -107,13 +107,27 @@ static RZ_BORROW RzFlagsAtOffset *rz_flag_get_nearest_list(RZ_BORROW RZ_NONNULL
+ 	return (dir == 0 && flags && flags->off != off) ? NULL : flags;
+ }
+ 
++static bool remove_from_offset(RzFlag *f, RzFlagsAtOffset *flags, RzFlagItem *item) {
++	if (!flags || !rz_list_delete_val(flags->flags, item)) {
++		return false;
++	}
++	if (rz_list_empty(flags->flags)) {
++		rz_skiplist_delete(f->by_off, flags);
++	}
++	return true;
++}
++
+ static void remove_offsetmap(RzFlag *f, RzFlagItem *item) {
+ 	rz_return_if_fail(f && item);
+ 	RzFlagsAtOffset *flags = rz_flag_get_nearest_list(f, item->offset, 0);
+-	if (flags) {
+-		rz_list_delete_val(flags->flags, item);
+-		if (rz_list_empty(flags->flags)) {
+-			rz_skiplist_delete(f->by_off, flags);
++	if (remove_from_offset(f, flags, item)) {
++		return;
++	}
++	// an evaluated alias changes the offset of a flag, but not its place in the list.
++	RzSkipListNode *it;
++	rz_skiplist_foreach (f->by_off, it, flags) {
++		if (remove_from_offset(f, flags, item)) {
++			return;
+ 		}
+ 	}
+ }
+diff --git a/librz/type/format.c b/librz/type/format.c
+index a4574ed..f6daf72 100644
+--- a/librz/type/format.c
++++ b/librz/type/format.c
+@@ -105,15 +105,12 @@ static void base_type_to_format_no_unfold(const RzTypeDB *typedb, RZ_NONNULL RzB
+ 	}
+ 	case RZ_BASE_TYPE_KIND_TYPEDEF: {
+ 		// It might go recursively to find all types behind the alias
+-		// So we check first it refers to itself
+-		if (rz_type_is_identifier(type->type)) {
+-			const char *tidentifier = rz_type_identifier(type->type);
+-			if (RZ_STR_EQ(tidentifier, type->name)) {
+-				// Show it as a pointer instead
+-				rz_strbuf_append(format, "p");
+-				rz_strbuf_appendf(fields, "%s ", identifier);
+-				break;
+-			}
++		// so we check first if it leads back to itself
++		if (!rz_type_db_base_type_unwrap_typedef(typedb, type)) {
++			// show it as a pointer instead
++			rz_strbuf_append(format, "p");
++			rz_strbuf_appendf(fields, "%s ", identifier);
++			break;
+ 		}
+ 		char *fmt = rz_type_as_format(typedb, type->type);
+ 		if (fmt) {
+diff --git a/librz/type/type.c b/librz/type/type.c
+index 05c2a2f..fbc7c09 100644
+--- a/librz/type/type.c
++++ b/librz/type/type.c
+@@ -761,8 +761,14 @@ static ut64 enum_bitsize(const RzTypeDB *typedb, RZ_NONNULL RzBaseType *btype) {
+ 	rz_return_val_if_fail(typedb && btype && btype->kind == RZ_BASE_TYPE_KIND_ENUM, 0);
+ 	// A C23 enum can fix its underlying type ("enum E : long long { ... }");
+ 	// otherwise it defaults to the implementation's int width.
+-	if (btype->type) {
+-		return rz_type_db_get_bitsize(typedb, btype->type);
++	RzBaseType *under = btype->type ? rz_type_get_base_type(typedb, btype->type) : NULL;
++	if (under && under->kind == RZ_BASE_TYPE_KIND_TYPEDEF) {
++		RzType *unwrapped = rz_type_db_base_type_unwrap_typedef(typedb, under);
++		under = unwrapped ? rz_type_get_base_type(typedb, unwrapped) : NULL;
++	}
++	// anything else could lead back to this enum
++	if (under && under->kind == RZ_BASE_TYPE_KIND_ATOMIC) {
++		return under->size;
+ 	}
+ 	bool below = false, above = false;
+ 	const RzTypeEnumCase *cas;
+diff --git a/subprojects/rzar/ar.c b/subprojects/rzar/ar.c
+index 7386bba..f368864 100644
+--- a/subprojects/rzar/ar.c
++++ b/subprojects/rzar/ar.c
+@@ -192,8 +192,10 @@ static int ar_parse_entry(RzArFp *arf, filetable *tbl, ut64 arsize) {
+ 	char e_name[AR_ENTRY_NAME_LEN + 1] = { 0 };
+ 	ut64 e_size = 0;
+ 	ut32 e_mode = 0;
++	ut64 e_offset;
+ 
+-	ut64 e_offset = rz_buf_tell(b);
++next_entry:
++	e_offset = rz_buf_tell(b);
+ 	if (e_offset % 2 == 1) {
+ 		// headers start at even offset
+ 		ut8 tmp[1];
+@@ -216,8 +218,7 @@ static int ar_parse_entry(RzArFp *arf, filetable *tbl, ut64 arsize) {
+ 			RZ_LOG_ERROR("ar: Malformed ar: too short\n");
+ 			return -1;
+ 		}
+-		// return next entry
+-		return ar_parse_entry(arf, tbl, arsize);
++		goto next_entry;
+ 	} else if (!strcmp(e_name, "//")) {
+ 		// table of file names
+ 		if (tbl->data || tbl->size != 0) {
+@@ -232,8 +233,7 @@ static int ar_parse_entry(RzArFp *arf, filetable *tbl, ut64 arsize) {
+ 		tbl->size = e_size;
+ 		tbl->offset = e_offset;
+ 
+-		// return next entry
+-		return ar_parse_entry(arf, tbl, arsize);
++		goto next_entry;
+ 	}
+ 
+ 	/*
