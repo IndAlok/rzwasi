@@ -14,7 +14,7 @@ from commands import BYTES, GIVEN, LATE, MARKS, SETUP, SKIP, SKIPPED, calls, com
 from compare import JSDEC, REGISTER, SETTINGS, STAGES, Answer, Engines, Step, compare_projects, complete, debug, digest, expected, facts, frames, hollow, judge
 from compare import as_released, opened, renamed, rows, run, schedule, settings, settle, through_project, untyped, widened, without_data, written
 from fixtures import FACTS, MADE_BY, NAMES, STARTED
-from package_runtime import PACK_START
+from package_runtime import data_section
 from matrix import accept, answered, cause, changes, count, gaps, load, owners, resolve, side_by_side, stale, strays, summary, write_differences, write_tables
 
 HERE = Path(__file__).resolve().parent
@@ -48,6 +48,11 @@ class JudgeTests(unittest.TestCase):
         # the command line program does not tell its status.
         self.assertEqual(verdict('nop', 'nop', (None, 0))[0], 'equal')
         self.assertEqual(judge(Answer(0, b'nop'), None)[0], 'different')
+
+    def test_only_the_last_digit_of_a_number_may_differ(self):
+        self.assertEqual(verdict('[{"value":0.12200376874054462}]', '[{"value":0.12200376874054461}]'), ('equal', None))
+        self.assertEqual(verdict('[0.12200376874054462]', '[0.12200376874064462]')[0], 'different')
+        self.assertEqual(verdict('[0.12200376874054462]', '[ 0.12200376874054462]')[0], 'different')
 
     def test_answers_without_data_are_not_equal(self):
         table = 'addr size name \n----------------\n'
@@ -371,12 +376,15 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual([step[1:] for step in steps], [('pdfj @ functions', 'pdfj @ 0x2'), ('pdfj @ imports', 'pdfj @ 0x1')])
 
     def test_a_renamed_function_keeps_its_debug_information(self):
+        placed = renamed('sum', 'int sum(int n, char **v)', [Step('renamed', 'pdf', 'pdf')], [
+            Answer(0, b'/ renamed(int n @ rdi, char **v @ stack - 0x10);\n')], 'sum=func\n')[0]
+        self.assertEqual(placed[0].text, b'/ int renamed(int n @ rdi, char **v @ stack - 0x10);\n')
         steps = [Step('renamed', 'afl', 'afl'), Step('linked', 'pdf', 'pdf')]
-        native = [Answer(0, b'0x10 renamed'), Answer(0, b'/ renamed(int count);\n')]
+        native = [Answer(0, b'0x10 renamed'), Answer(0, b'/ renamed(int count @ rdi);\n')]
         shown, known = renamed('sum', 'int sum(int n)', steps, native, 'sum=func\nsummary=func\nfunc.sum.args=1\nfunc.sum.ret=int\nsum={}\n')
-        self.assertEqual([answer.text for answer in shown], [b'0x10 renamed', b'/ int renamed(int n);\n'])
+        self.assertEqual([answer.text for answer in shown], [b'0x10 renamed', b'/ int renamed(int n);\n|           ; arg int count @ rdi\n'])
         self.assertEqual({key: answer for key, (answer, _) in known.items()}, {
-            ('linked', 'pdf'): '/ int renamed(int n);\n', ('linked', 'Ps'): '+func.renamed.args=1\n+func.renamed.ret=int\n+renamed=func'})
+            ('linked', 'pdf'): '/ int renamed(int n);\n|           ; arg int count @ rdi\n', ('linked', 'Ps'): '+func.renamed.args=1\n+func.renamed.ret=int\n+renamed=func'})
 
     def test_an_enum_with_a_large_value_is_wide(self):
         steps = [Step('typed', 'tj', 'tj'), Step('typed', 'tej', 'tej')]
@@ -479,7 +487,7 @@ class ExampleTests(unittest.TestCase):
                 self.assertEqual(self.outcomes('Lcq', said=[{'Lcq': text} for text in (official, driver, browser)], jsdec=jsdec), [status])
         saved = 'cfg.wseek=false\n' + JSDEC
         for jsdec, text, left in [(True, saved, 'cfg.wseek=false\n'), (False, saved, saved),
-                                  (True, saved.replace('slow=false', 'slow=true'), saved.replace('slow=false', 'slow=true'))]:
+                                  (True, saved.replace('paddr=false', 'paddr=true'), saved.replace('paddr=false', 'paddr=true'))]:
             self.assertEqual(Engines.project(SimpleNamespace(jsdec=jsdec), Answer(0, text.encode())), left)
         stock, own = (expected('commands', Path('functions.elf'), jsdec) for jsdec in (False, True))
         self.assertEqual(stock.keys(), own.keys())
@@ -619,12 +627,13 @@ class BaselineTests(unittest.TestCase):
     def test_a_package_without_its_databases(self):
         with TemporaryDirectory() as folder:
             dist = Path(folder)
-            Path(dist, 'rizin.js').write_bytes((PACK_START + '\n  f();\n})(Module, {"types/a.sdb":"YQ=="});\n').encode() + b'var glue;')
-            Path(dist, 'rizin.wasm').write_bytes(b'wasm')
-            copy = without_data(dist, dict(version='0.9.1', assets={'rizin.wasm': dict(sha256='1'), 'rz-ax.js': {}}), dist / 'bare')
-            self.assertEqual((Path(copy, 'rizin.js').read_bytes(), Path(copy, 'rizin.wasm').read_bytes()), (b'var glue;', b'wasm'))
+            module, code, empty = b'\0asm\1\0\0\0', b'\x0a\1\0', data_section({})
+            Path(dist, 'rizin.js').write_bytes(b'var glue;')
+            Path(dist, 'rizin.wasm').write_bytes(module + data_section({'types/a.sdb': b'a'}) + code)
+            copy = without_data(dist, dict(version='0.10.0', assets={'rizin.js': dict(sha256='1'), 'rz-ax.js': {}}), dist / 'bare')
+            self.assertEqual((Path(copy, 'rizin.js').read_bytes(), Path(copy, 'rizin.wasm').read_bytes()), (b'var glue;', module + code + empty))
             self.assertEqual(json.loads(Path(copy, 'manifest.json').read_text())['assets'],
-                             {'rizin.js': dict(bytes=9, sha256=digest(b'var glue;')), 'rizin.wasm': dict(sha256='1')})
+                             {'rizin.js': dict(sha256='1'), 'rizin.wasm': dict(bytes=len(module + code + empty), sha256=digest(module + code + empty))})
 
     def test_tables(self):
         with TemporaryDirectory() as folder:
