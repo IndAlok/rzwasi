@@ -23,7 +23,8 @@ from time import monotonic
 from fixtures import FACTS
 from formats import NEWER
 from kinds import ELSEWHERE, READERS, WRITTEN
-from verify_runtime import split_pack
+from package_runtime import data_section
+from verify_runtime import read_section
 
 HERE = Path(__file__).resolve().parent
 # bin/rizin of the official static release. another build of the same commit has the same version line.
@@ -116,10 +117,12 @@ def apart(commands, macho, run):
 def without_data(dist, manifest, folder):
     """a copy of the packaged engine that has none of the databases of Rizin."""
     folder.mkdir()
-    script = split_pack((dist / 'rizin.js').read_bytes(), 'rizin')[1]
-    Path(folder, 'rizin.js').write_bytes(script)
-    Path(folder, 'rizin.wasm').symlink_to(dist / 'rizin.wasm')
-    assets = {'rizin.js': dict(bytes=len(script), sha256=digest(script)), 'rizin.wasm': manifest['assets']['rizin.wasm']}
+    module = (dist / 'rizin.wasm').read_bytes()
+    bare = module.replace(data_section(read_section(module, 'rizin')), data_section({}))
+    Path(folder, 'rizin.wasm').write_bytes(bare)
+    # node looks for the module beside the real path of the script.
+    copyfile(dist / 'rizin.js', folder / 'rizin.js')
+    assets = {'rizin.js': manifest['assets']['rizin.js'], 'rizin.wasm': dict(bytes=len(bare), sha256=digest(bare))}
     Path(folder, 'manifest.json').write_text(json.dumps(dict(manifest, assets=assets)))
     return folder
 

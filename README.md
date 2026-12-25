@@ -66,7 +66,7 @@ source ~/.emsdk/emsdk_env.sh
 ./build.sh
 ```
 
-The compiled artifacts are written to `dist/`. Ship `rizin.js` and `rizin.wasm` together with `manifest.json`. The manifest records the Rizin source commit, selected variant, installed data files, sizes and SHA-256 digests. The main Rizin glue mounts the installed databases in MEMFS before the first core starts. The standalone helper programs use their own glue.
+The compiled artifacts are written to `dist/`. Ship `rizin.js` and `rizin.wasm` together with `manifest.json`. The manifest records the Rizin source commit, selected variant, installed data files, sizes and SHA-256 digests. Each `.wasm` file carries the installed databases it needs in a section named `rizin-data`, and its glue mounts them in MEMFS before the program starts. a page with its own `Module.instantiateWasm` hands the compiled module to the callback as second argument, because the glue reads the section from it. The standalone helper programs use their own glue.
 
 On Linux x86-64, check the packaged runtime with Node.js 22 using a local sample.
 
@@ -182,7 +182,7 @@ Module.callMain(['-q', '-c', 'afl', '/work/binary']);
 
 ### Persistent session API used by RzWeb
 
-[Session ABI v2](session-abi.json) defines all exports, ordered parameters and result types. The build derives its export list from the schema. The Python tests compare it with C declarations and the runtime test calls every export. Pass UTF-8 parameters as `string` and integers, doubles and byte pointers as `number` in Emscripten. The `contract` part of the file says for each function since which version it exists, who owns the result and how long it is valid. The table is made from it with `python3 package_runtime.py --abi-table`. All names begin with `rzweb_`. A returned pointer is valid until the next call with that session, so copy the data at once, and read `HEAPU8` after the call because memory can grow.
+[Session ABI v2](session-abi.json) defines all exports, ordered parameters and result types. The build derives its export list from the schema. The Python tests compare it with C declarations and the runtime test calls every export. Pass UTF-8 parameters as `string` and integers, doubles and byte pointers as `number` in Emscripten. The `contract` part of the file says for each function since which version it exists, who owns the result and how long it is valid. The table is made from it with `python3 package_runtime.py --abi-table`. All names begin with `rzweb_`. A returned pointer is valid until the next call with that session, so copy the data at once, and read `HEAPU8` after the call because memory can grow, up to 4 GiB where the browser allows it. JavaScript gets a pointer above 2 GiB as a negative number, `pointer >>> 0` is its address.
 
 | function | since | returns | contract |
 |---|---|---|---|
@@ -217,7 +217,7 @@ Close, open, map, permission, commit and project operations return one for succe
 
 `rzweb_load_project` resets the core then loads (`Po` when `load_bin_io` is set). `rzweb_apply_project` applies a `.rzdb` onto a binary already opened with `rzweb_open_file` (`Poo`) and does not reset the core.
 
-an allocation below 1 GiB that fails ends the call with an "out of memory" exception. after any exception from a call the module is not usable any more, so load a new one. a session scans up to 100 MiB per region for strings, because one thread reads the whole file.
+an allocation below 1 GiB that fails ends the call with an "out of memory" exception. after any exception from a call the module is not usable any more, so load a new one. a session looks for strings in regions of up to 512 MiB when it opens a file, because one thread reads all of it. `izz` has no such limit. the strings of a region above 100 MiB may take 64 MiB of memory, or 1 GiB for `izz`, then a warning tells where the search ended.
 
 Minimal example:
 

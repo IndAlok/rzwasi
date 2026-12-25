@@ -1,5 +1,5 @@
 """Verify distribution contents before publishing a runtime or its ZIP."""
-from package_runtime import DATA, LICENSES, PACK_START, TOOL_DATA, abi_manifest, build_inputs
+from package_runtime import DATA, DATA_SECTION, LICENSES, TOOL_DATA, abi_manifest, build_inputs
 import base64
 import hashlib
 import json
@@ -18,6 +18,18 @@ PINS = {'0.9.1': {
                 'quickjs-ng': '482291286b9960c255ff8765d18a618cc87d89a2'},
 }}
 WASM_TYPES = {'i32': 0x7f, 'utf8': 0x7f, 'bytes': 0x7f, 'f64': 0x7c}
+# older packages carry the data as base64 in the script.
+PACK_START = 'var Module = typeof Module !== "undefined" ? Module : {};\n(function (module, files) {'
+
+
+def leb(data, position):
+    """An unsigned number and the position behind it."""
+    value = shift = 0
+    while (part := data[position]) > 127:
+        value |= (part & 127) << shift
+        shift += 7
+        position += 1
+    return value | part << shift, position + 1
 
 
 def exported_functions(module):
@@ -30,11 +42,9 @@ def exported_functions(module):
         return module[position - 1]
 
     def number():
-        value = shift = 0
-        while (part := byte()) > 127:
-            value |= (part & 127) << shift
-            shift += 7
-        return value | part << shift
+        nonlocal position
+        value, position = leb(module, position)
+        return value
 
     def text():
         nonlocal position
@@ -86,18 +96,40 @@ def verify_exports(module):
             raise ValueError(f'session function missing or changed: {name}')
 
 
-def split_pack(script, tool):
-    """the databases of a tool as json, and its script without them."""
-    if not script.startswith(PACK_START.encode()):
+def custom_sections(module, wanted):
+    """Contents of all custom sections with this name."""
+    found, position = [], 8
+    while position < len(module):
+        kind = module[position]
+        size, start = leb(module, position + 1)
+        position = start + size
+        if kind == 0:
+            length, start = leb(module, start)
+            if module[start:start + length] == wanted.encode():
+                found.append(module[start + length:position])
+    return found
+
+
+def read_section(module, tool):
+    found = custom_sections(module, DATA_SECTION)
+    if len(found) != 1:
         raise ValueError(f'missing database pack: {tool}')
-    line, end, rest = script.partition(b'})(Module, ')[2].partition(b');\n')
-    if not end:
-        raise ValueError(f'missing database pack: {tool}')
-    return line, rest
+    data = found[0]
+    position = 4 + int.from_bytes(data[:4], 'little')
+    files = {}
+    for name, size in json.loads(data[4:position]):
+        files[name] = data[position:position + size]
+        position += size
+    if position != len(data):
+        raise ValueError(f'damaged database pack: {tool}')
+    return files
 
 
 def read_pack(script, tool):
-    return json.loads(split_pack(script, tool)[0])
+    line, end, _ = script.partition(b'})(Module, ')[2].partition(b');\n')
+    if not script.startswith(PACK_START.encode()) or not end:
+        raise ValueError(f'missing database pack: {tool}')
+    return {name: base64.b64decode(encoded, validate=True) for name, encoded in json.loads(line).items()}
 
 
 def compare_data(files, root, groups):
@@ -105,8 +137,8 @@ def compare_data(files, root, groups):
                  for path in (root / group, *(root / group).rglob('*')) if path.is_file()}
     if installed != files.keys():
         raise ValueError(f'native resource inventory differs: {sorted(installed ^ files.keys())}')
-    for name, encoded in files.items():
-        if (root / name).read_bytes() != base64.b64decode(encoded, validate=True):
+    for name, content in files.items():
+        if (root / name).read_bytes() != content:
             raise ValueError(f'native resource content differs: {name}')
     print(f'matched {len(installed)} native resources')
 
@@ -168,6 +200,9 @@ def verify(read, native_data=None, check_sources=False, pinned=True):
     packs = manifest.get('toolData', {'rizin': sorted(DATA - {'gittip'})})
     if check_sources and packs != {tool: sorted(groups) for tool, groups in TOOL_DATA.items()}:
         raise ValueError('tool data differs from this checkout')
+    section = manifest.get('dataSection')
+    if section not in ((DATA_SECTION,) if check_sources else (DATA_SECTION, None)):
+        raise ValueError('invalid data section')
     # packages from before the collection carry no licenses.
     terms = manifest.get('licenses')
     if terms or check_sources:
@@ -184,20 +219,21 @@ def verify(read, native_data=None, check_sources=False, pinned=True):
             raise ValueError(f'invalid module header: {name}')
         if name == 'rizin.wasm' and manifest.get('schema') == 2:
             verify_exports(data)
-        tool = name.removesuffix('.js')
-        if tool in packs:
-            contents[tool] = read_pack(data, tool)
+        tool, kind = name.split('.')
+        if tool in packs and kind == ('wasm' if section else 'js'):
+            contents[tool] = (read_section if section else read_pack)(data, tool)
+        elif tool in packs and section and f'"{section}"'.encode() not in data[:4096]:
+            raise ValueError(f'script does not mount its data: {tool}')
     files = contents.get('rizin', {})
-    for path, encoded in files.items():
+    for path, content in files.items():
         if path.split('/')[0] not in DATA or '\\' in path or set(path.split('/')) & {'', '.', '..'}:
             raise ValueError(f'invalid database path: {path}')
-        content = base64.b64decode(encoded, validate=True)
         if manifest.get('schema') == 2 and hashlib.sha256(content).hexdigest() != manifest['databaseHashes'].get(path):
             raise ValueError(f'database hash mismatch: {path}')
     for path in ('types/types-atomic.sdb', 'types/cc-x86-64.sdb'):
         if not files.get(path):
             raise ValueError(f'missing database: {path}')
-    if 'gittip' in files and base64.b64decode(files['gittip']).decode() != manifest['source']:
+    if 'gittip' in files and files['gittip'].decode() != manifest['source']:
         raise ValueError('source commit mismatch')
     for tool, groups in packs.items():
         wanted = [path for path in manifest['databases'] if path.split('/')[0] in groups]
