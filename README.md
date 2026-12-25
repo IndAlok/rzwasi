@@ -330,6 +330,7 @@ every answer is compared byte for byte with the one of the official program. `--
 | `own` | commands that differ on purpose |
 
 `commands.py` runs the examples of the command help. a command that prints nothing is judged by the project and the bytes it leaves.
+commands whose effect only shows in a prepared session have one in `scenes.py`: a call, and the question that gets another answer after it.
 
 | status | meaning |
 | --- | --- |

@@ -12,6 +12,7 @@ from commands import SKIPPED, with_plain_names
 from compare import REGISTER, Engines, architecture_records, digest
 from kinds import READERS
 from matrix import load, number
+from scenes import silent
 from verify_runtime import TOOLS, verify
 
 PLUGINS = {'Llj': 'language', 'LCj': 'crypto', 'Lcj': 'core', 'Ldj': 'debugger', 'Lhj': 'hash',
@@ -153,6 +154,8 @@ def classify(key, wasm, native, checks):
         return 'verified', f"Matches native in {len({check['fixture'] for check in by['equal']})} of the samples: {forms}"
     if by['empty']:
         return 'partial', 'Native has no rows for it in any sample either'
+    if kind == 'command' and (reason := silent(name)):
+        return 'unverified', reason
     if by['unavailable']:
         return 'unverified', 'No example prints or changes anything in either engine'
     if kind == 'setting':
