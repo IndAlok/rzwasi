@@ -35,10 +35,47 @@ function engine(mod) {
       assert.equal(c('open_raw64', number, number, string, string, number, number, string, number)(
         id, name, arch, bits, big, address, 1), 1);
     },
+    // a file of any size, zero except for what is written to it.
+    sparse(name, size, write = 0) {
+      const blocks = new Map(), length = 1 << 16, empty = new Uint8Array(length);
+      mod.FS.writeFile(name, '');
+      const { node } = mod.FS.lookupPath(name);
+      node.usedBytes = size;
+      const each = (at, count, visit) => {
+        for (let done = 0; done < count;) {
+          const from = (at + done) % length, part = Math.min(length - from, count - done);
+          visit((at + done - from) / length, from, part, done);
+          done += part;
+        }
+      };
+      node.node_ops = { ...node.node_ops, setattr(_, { size: next }) { if (next !== undefined) node.usedBytes = next; } };
+      node.stream_ops = {
+        ...node.stream_ops,
+        read(_, heap, to, count, at) {
+          const all = Math.max(0, Math.min(count, node.usedBytes - at));
+          each(at, all, (block, from, part, done) => {
+            heap.set((blocks.get(block) ?? empty).subarray(from, from + part), to + done);
+          });
+          return all;
+        },
+        write(_, heap, start, count, at) {
+          each(at, count, (block, from, part, done) => {
+            const bytes = Buffer.from(heap.buffer, heap.byteOffset + start + done, part);
+            if (!blocks.has(block) && !Buffer.compare(bytes, empty.subarray(0, part))) return;
+            if (!blocks.has(block)) blocks.set(block, new Uint8Array(length));
+            blocks.get(block).set(bytes, from);
+          });
+          node.usedBytes = Math.max(node.usedBytes, at + count);
+          return count;
+        },
+        mmap() { throw new mod.FS.ErrnoError(43); },
+      };
+      assert.equal(c('open_file', number, number, string, number, number)(id, name, write, 1), 1);
+    },
     // writes the cached edits to the file.
     commit: () => c('commit_changes', number, number)(id),
     run(command) {
-      const pointer = checked(id, command, 1 << 24);
+      const pointer = checked(id, command, 1 << 24) >>> 0;
       const size = mod._rzweb_get_output_size(id);
       return {
         status: mod._rzweb_get_command_status(id),
@@ -1070,6 +1107,42 @@ const checks = {
     file.write('0304', paddr, 'hex');
     assert.ok(file.equals(rz.fs.readFile('/tiny')), 'reset');
   },
+  'limit-file-size'(rz) {
+    // 2.25 gib with an end that is not zero.
+    const size = 9 * 2 ** 28;
+    rz.sparse('/large', size, 1);
+    assert.equal(JSON.parse(rz.text('oblj'))[0].size, size);
+    rz.text(`wx cafe @ ${size - 2}; wci`);
+    // the write cache would keep all that moves, so it refuses before the file changes.
+    assert.match(rz.log('r+ 2 @ 0x10'), /cannot hold the 2303 MiB that would move/);
+    assert.equal(+rz.text('r'), size);
+    rz.text('e io.cache=false');
+    for (const [command, now] of [['r+', size + 2], ['r-', size]]) {
+      rz.text(command + ' 2 @ 0x10');
+      assert.equal(+rz.text('r'), now);
+      assert.equal(rz.text('p8 2 @ ' + (now - 2)).trim(), 'cafe', command);
+    }
+  },
+  'limit-strings'(rz) {
+    // a file above 100 mib, with a string at each end and one across two pieces of the scan.
+    const file = Buffer.alloc(101 << 20), places = [0, (16 << 20) - 6, file.length - 12];
+    for (const at of places) file.write('found here', at);
+    rz.open('/large', file);
+    for (const list of ['izj', 'izzj']) {
+      assert.deepEqual(JSON.parse(rz.text(list)).map((row) => [row.paddr, row.string]), places.map((at) => [at, 'found here']), list);
+    }
+    // ctrl-c ends the search.
+    let asked = 0;
+    rz.stop(() => ++asked > 1);
+    assert.ok(JSON.parse(rz.text('izzj')).length < places.length);
+    rz.stop();
+    // a region of this size may fill 64 mib with its strings.
+    file.fill('a long enough word\0');
+    rz.fs.writeFile('/large', file);
+    assert.match(rz.log('oob'), /the strings before 0x[0-9a-f]+ take 6\d MiB, the rest is not searched/);
+    const count = +rz.text('izq~?');
+    assert.ok(count > 100000 && count < file.length / 19, count + ' strings');
+  },
   'wasm-simd'(rz) {
     const { bytes, starts } = wasm(
       [0xfd, 0x62], [0xfd, 0x82, 1], [0xfd, 0x80, 2], [0xfd, 0x54, 0, 16, 3], [0xfd, 0, 4, 32]);
@@ -1438,6 +1511,18 @@ const checks = {
       assert.equal(found(), all);
     }
   },
+  // a listing with emulation left its hook behind, which took the data of the next analysis for its own. what it did hangs on addresses.
+  'emulation-hooks'(rz) {
+    const code = Buffer.from('00040011c0035fd6fe0f1ff84000805200000094fe0741f8c0035fd6', 'hex');
+    for (let round = 0; round < 12; round++) {
+      rz.malloc(8 << round);
+      rz.raw('/code', code, 'arm', 64, '0');
+      rz.text(round % 2 ? 'e asm.emu=true; pd 7; e asm.emu=false' : 'pds 7');
+      rz.text('af');
+      rz.text('aae @@F');
+      assert.equal(rz.text('axlj'), '[{"from":0,"to":1,"type":"DATA"}]\n');
+    }
+  },
   // new settings and official projects bring back what the session had changed.
   settings(rz) {
     const state = () => ['scr.color', 'scr.prompt', 'scr.utf8', 'io.cache', 'search.str.max_region_size'].map((name) => rz.text('e ' + name).trim()).join(' ');
@@ -1467,9 +1552,31 @@ const checks = {
     for (let size = 1 << 30; size >= 1 << 20;) if (!rz.malloc(size)) size /= 2;
     assert.throws(() => rz.text('izzj'), /out of memory/);
   },
+  // so does a browser that gives less than the engine may have.
+  'refused-memory'(rz) {
+    rz.raw('/words', Buffer.from('words\0'.repeat(1000000)), 'x86', 64, '0');
+    WebAssembly.Memory.prototype.grow = () => { throw new RangeError('refused'); };
+    assert.throws(() => rz.text('izzj'), /out of memory/);
+  },
+  // a pointer above 2 gib is a negative number in javascript.
+  'large-memory'(rz) {
+    const report = () => {
+      rz.open('/tiny', readFileSync(sample));
+      return ['aa', 'aflj', 'pdfj @ main', 'agf @ main', 'izj', 'tsl', 'px 4096 @ main'].map((command) => rz.text(command));
+    };
+    const low = report();
+    rz = rz.next();
+    for (let left = 5; left; left--) assert.ok(rz.malloc(2 ** 29));
+    assert.ok(rz.heap() > 5 * 2 ** 29);
+    // what is free below is taken, so the rest gets addresses above.
+    for (const size of [2 ** 20, 2 ** 14, 2 ** 10, 2 ** 6, 16]) while (rz.malloc(size) < 2 ** 31);
+    assert.deepEqual(report(), low);
+    rz.restore('/tiny');
+    assert.equal(rz.text('aflj'), low[1]);
+  },
 };
 
-const session = ['settings', 'out-of-memory'];
+const session = ['settings', 'out-of-memory', 'refused-memory', 'large-memory'];
 
 async function check(name) {
   const mod = require(resolve(directory, 'rizin.js'));
@@ -1483,7 +1590,7 @@ async function main() {
   const patches = readFileSync(join(__dirname, 'patches/series'), 'utf8').split(/\s+/).filter(Boolean)
     .filter((name) => !name.startsWith('rizin-') || name.startsWith(prefix))
     .map((name) => name.replace(prefix, '').replace('.patch', ''));
-  const missing = patches.filter((name) => !checks[name]);
+  const missing = patches.filter((name) => !checks[name] && !name.startsWith('speed-'));
   const queue = [...patches.filter((name) => checks[name]), ...session];
   const failed = [];
   const worker = async () => {

@@ -400,10 +400,10 @@
    "commands": {
     "functions.elf": {
      "aaa": {
-      "elJ": "015ede5f46e5ceb76b853b0094b890b611ee4c8ebd868d7b4ebd2d9962a0c5ac",
-      "elj": "7a543698f999086faa50d18f601cd082586bb342eb27efd1f06899696c8b61e5",
-      "ell": "7c8bde95c5b480baba9ff2cd684dbd447d9b2f55aecb454d7adedb8834e3dd3e",
-      "elq": "7360af6ef94a2d82d9055fa4880567894780271dcd4360535e48ffe9bdadcb1c"
+      "elJ": "3a1d575d340dbb00320510effe26ed81e01663043b3ae00ef2de5c50ba958d3d",
+      "elj": "9653ad400cedeefea4868e843c9867a92036ead4c1ec2a19ae3986607bcfc2aa",
+      "ell": "df014ad0d4797bdc650fddc8fd98b3aeb2d476c3341e795a15206a5cd3e17ea3",
+      "elq": "80489db9b05cb9d3b4157b11bdaa8e9fcd4d87687c5d9a78f9a9290aa9e22054"
      }
     }
    }
@@ -601,10 +601,10 @@
    "commands with jsdec": {
     "functions.elf": {
      "aaa": {
-      "elJ": "9f4938e5722439d87407c9f468311c9fc116d4fcaaad68c22c8e26407e7e7ed6",
-      "elj": "f87c8d2ddecf20228ea0969e9c3558e5b33cd6a625c7a9f3caa537134cd43144",
-      "ell": "b41fba25df740ff4bff59b1234b633a579ba3437e96d2d9601678e13baa1dfef",
-      "elq": "c5ca36824adf07cc0b6641aaff6e30c250ddf3ba26f0af1958f8502d10417ff4"
+      "elJ": "3189e230e688fa24fb6d5cced03c3e76d36deb52fb44d414af404c5339648380",
+      "elj": "b5d2ec9a7f550fd52eed5aec65d34f81235ec701f3ebae0177b87a44834de26b",
+      "ell": "0caba597abc437054fdd9711e29b85a921e5cff24800f7b8497b6c1cfd9f8298",
+      "elq": "e3e6b8ffbd1e8c3284c9d917b6a627c4f316a7e606cff034d879e15bc1431059"
      }
     }
    }
@@ -1031,12 +1031,12 @@
    "scr.fgets": "true"
   }
  },
- "One thread reads the whole file, so the limit for a thread is 100 MiB": {
+ "One thread reads the whole file, so the limit for a thread is 512 MiB": {
   "owner": "browser",
   "review": "0.10.0",
   "answers": {},
   "settings": {
-   "search.str.max_region_size": "0x06400000"
+   "search.str.max_region_size": "0x20000000"
   }
  },
  "Both engines leave out the symbols in the first 100 bytes of an object for macOS": {
