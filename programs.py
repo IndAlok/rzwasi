@@ -5,7 +5,7 @@ from struct import pack
 from subprocess import run
 from tempfile import TemporaryDirectory
 
-NAMES = {'classes', 'classes-stripped', 'globals', 'layouts', 'versions.exe'}
+NAMES = {'classes', 'classes-stripped', 'globals', 'layouts', 'templates', 'versions.exe'}
 
 # distributions build other defaults into gcc.
 FLAGS = ('-O0', '-no-pie', '-fno-stack-protector', '-fcf-protection=none')
@@ -68,6 +68,29 @@ int main(void) { return padded.x + packed[1].x + points[1].y + count; }
 """
 
 
+# debug information with templates, a namespace, more variables than a table starts with and names outside of ascii.
+TEMPLATES = """template <typename First, typename Second> struct couple { First first; Second second; };
+namespace room {
+struct __attribute__((packed)) sizes { char kind; int größe; short grüße; };
+int measure(const sizes &from, int count) {
+    couple<int, char> small = { from.größe, from.kind };
+    couple<couple<int, char>, long> nested = { small, count };
+    sizes copy = from;
+    int total = 0, step = 2;
+    unsigned char tag = small.second;
+    long wide = nested.second;
+    const char *text = "größe";
+    for (int i = 0; i < count; i += step) total += copy.grüße + text[i & 3];
+    return total + tag + (int) wide;
+}
+}
+int main(int argc, char **) {
+    room::sizes sizes = { 'a', argc, 3 };
+    return room::measure(sizes, argc);
+}
+"""
+
+
 def version_resource():
     def block(name, value=b'', children=(), text=False):
         # a length that counts itself, then the name and each part at a multiple of four.
@@ -114,11 +137,13 @@ def generate(dest):
         def build(*args):
             run(args, cwd=tmp, check=True)
         Path(tmp, 'classes.cpp').write_text(CLASSES)
+        Path(tmp, 'templates.cpp').write_text(TEMPLATES)
         Path(tmp, 'layouts.c').write_text(LAYOUTS)
         Path(tmp, 'globals.c').write_text(GLOBALS)
         debug = (*FLAGS, '-g', '-fdebug-prefix-map=' + tmp + '=/fixture')
         build('g++', *debug, 'classes.cpp', '-o', dest / 'classes')
         build('strip', '-o', dest / 'classes-stripped', dest / 'classes')
+        build('g++', *debug, 'templates.cpp', '-o', dest / 'templates')
         build('cc', *FLAGS, 'layouts.c', '-o', dest / 'layouts')
         build('cc', *debug, 'globals.c', '-o', dest / 'globals')
 
