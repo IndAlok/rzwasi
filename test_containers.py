@@ -1,12 +1,13 @@
 """Verify the reference payloads independently of the browser picker."""
 from pathlib import Path
-from struct import pack_into, unpack_from
+from struct import pack, pack_into, unpack_from
 from subprocess import check_output
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from containers import generate
+import debug_files
 
 
 class ContainerTests(unittest.TestCase):
@@ -37,3 +38,16 @@ class ContainerTests(unittest.TestCase):
                 self.assertEqual((cpu, subtype), unpack_from('<II', payload, 4))
                 self.assertEqual(offset % (1 << shift), 0)
                 self.assertEqual(data[offset:offset+size], payload)
+
+    def test_debug_files_name_their_program(self):
+        with TemporaryDirectory() as folder:
+            output = Path(folder)
+            debug_files.generate(output)
+            program, pdb, apple, dsym = [(output / name).read_bytes() for name in ('point.exe', 'point.pdb', 'point.macho', 'point.dsym')]
+            at = program.index(b'RSDS')
+            self.assertEqual(program[at + 24:].split(b'\0')[0], rb'C:\build\point.pdb')
+            self.assertIn(program[at + 4:at + 20], pdb)
+            uuid = apple[apple.index(pack('<II', 0x1b, 24)) + 8:][:16]
+            self.assertIn(pack('<II', 0x1b, 24) + uuid, dsym)
+            self.assertNotIn(b'_area', apple)
+            self.assertIn(b'_area', dsym)

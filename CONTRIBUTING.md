@@ -13,7 +13,7 @@ to contribute changes.
 
 ## How the build works
 
-`build.sh` clones the pinned Rizin version (see [`VERSION`](VERSION)), applies the
+`build.sh` fetches the pinned Rizin commit (see [`COMMIT`](COMMIT)), applies the
 Emscripten patches in [`patches/`](patches/), configures a static `wasm32`
 Meson cross-build, and links the `rzweb_session_api.c` exports into the `rizin`
 binary. Output lands in `dist/` (`rizin.js`, `rizin.wasm`, `VERSION`).
@@ -41,7 +41,7 @@ Key pieces:
 ```bash
 ./setup.sh install           # one-time: fetch + activate emsdk 3.1.50
 source ~/.emsdk/emsdk_env.sh  # put emcc on PATH
-./build.sh -v 0.9.1          # build a specific Rizin version
+./build.sh                   # build the pinned Rizin commit
 # Optional experimental decompiler:
 ENABLE_JSDEC=1 ./build.sh
 ```
@@ -51,12 +51,11 @@ Then point RzWeb at your local `dist/rizin.js` to test end-to-end.
 ## Before you open a PR
 
 - Shell scripts pass `shellcheck --severity=error build.sh setup.sh`.
-- Python patch scripts compile: `python -m py_compile patches/*.py`, and `python -m unittest` passes.
+- Python patch scripts compile: `python -m py_compile patches/*.py`.
 - A full `./build.sh` completes and the artifact loads in RzWeb.
 - New C exports are registered in `RZWEB_EXPORTED_FUNCTIONS`.
 
-CI builds the stock and the jsdec package on every PR, checks both and compares every answer with the native
-release. The reports of a run are in its artifacts for 14 days. Only a push to `main` or a tag publishes.
+CI runs the build on every PR, so a green check means the WASM still compiles.
 
 ## Reporting security issues
 

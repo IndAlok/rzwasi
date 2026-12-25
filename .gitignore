@@ -2,6 +2,8 @@
 .rizin-src/
 .rizin-nightly/
 .rizin-build/
+.rizin-native/
+reference/
 .jsdec-src/
 dist/
 *.zip
