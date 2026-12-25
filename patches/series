@@ -19,7 +19,6 @@ rizin-0.9.1-string-limit.patch
 rizin-0.9.1-table-order.patch
 rizin-0.9.1-tool-parity.patch
 rizin-0.9.1-string-scan.patch
-rizin-0.9.1-hint-bits.patch
 rizin-0.9.1-inflate-limit.patch
 rizin-0.9.1-unavailable.patch
 rizin-0.9.1-manual-names.patch
