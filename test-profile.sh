@@ -46,12 +46,16 @@ smoke=$!
 RZWEB_TOOL_EVIDENCE="$reports/tools.json" part tools \
     node "$port/test-tools.cjs" "$RZWEB_WASM_DIR" "$RZWEB_TEST_ELF" "$(dirname "$RZWEB_NATIVE")" || failed=1
 wait "$smoke" || failed=1
+part patches node "$port/test-patches.cjs" "$RZWEB_WASM_DIR" "$RZWEB_TEST_ELF" > "$reports/patches.txt" || failed=1
 compare() {
     python3 "$port/compare.py" "$@" "$RZWEB_NATIVE" "$RZWEB_WASM_DIR" "$RZWEB_FIXTURES"/*
 }
 part reports compare --suite reports > "$reports/matrix.jsonl" || failed=1
 part projects compare --suite edits --suite resume >> "$reports/matrix.jsonl" || failed=1
 part others compare --suite own --suite debug --suite writes --suite settings --suite completion >> "$reports/matrix.jsonl" || failed=1
+part samples python3 "$port/kinds.py" "$reports/kinds" || failed=1
+part kinds python3 "$port/compare.py" --suite kinds "$RZWEB_NATIVE" "$RZWEB_WASM_DIR" \
+    "$reports"/kinds/* "$RZWEB_FIXTURES"/* "$RZWEB_CONTAINERS/universal" > "$reports/kinds.jsonl" || failed=1
 part commands python3 "$port/commands.py" "$RZWEB_NATIVE" "$RZWEB_WASM_DIR" \
     "$RZWEB_FIXTURES"/{functions.elf,tiny,pe64.exe} > "$reports/commands.jsonl" || failed=1
 part coverage python3 "$port/matrix.py" "$reports/matrix.jsonl" "$reports/commands.jsonl" \
