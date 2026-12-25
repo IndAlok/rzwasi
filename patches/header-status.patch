@@ -1,0 +1,108 @@
+diff --git a/librz/core/ctypes.c b/librz/core/ctypes.c
+index 2415305..37e1f83 100644
+--- a/librz/core/ctypes.c
++++ b/librz/core/ctypes.c
+@@ -1036,7 +1036,9 @@ RZ_IPI bool rz_types_open_file(RzCore *core, const char *path) {
+ 				free(error_msg);
+ 			}
+ 			free(tmp);
++			return result == 0;
+ 		}
++		return false;
+ 	} else {
+ 		if (!rz_file_exists(path)) {
+ 			RZ_LOG_ERROR("File \"%s\" does not exist\n", path);
+@@ -1048,8 +1050,8 @@ RZ_IPI bool rz_types_open_file(RzCore *core, const char *path) {
+ 			RZ_LOG_ERROR("%s", error_msg);
+ 			free(error_msg);
+ 		}
++		return result == 0;
+ 	}
+-	return true;
+ }
+ 
+ RZ_IPI bool rz_types_open_editor(RzCore *core, RZ_NONNULL const char *name) {
+diff --git a/librz/type/parser/c_cpp_parser.c b/librz/type/parser/c_cpp_parser.c
+index 8eaeb29..21642b3 100644
+--- a/librz/type/parser/c_cpp_parser.c
++++ b/librz/type/parser/c_cpp_parser.c
+@@ -173,7 +173,18 @@ RZ_API void rz_type_parser_free_purge(RZ_NONNULL RzTypeParser *parser) {
+ 	free(parser);
+ }
+ 
+-static int type_parse_string(CParserState *state, const char *code, char **error_msg) {
++static ut32 first_error_row(TSNode node) {
++	const ut32 count = ts_node_child_count(node);
++	for (ut32 i = 0; i < count; i++) {
++		TSNode child = ts_node_child(node, i);
++		if (ts_node_has_error(child)) {
++			return first_error_row(child);
++		}
++	}
++	return ts_node_start_point(node).row;
++}
++
++static int type_parse_string(CParserState *state, const char *code, char **error_msg, bool strict) {
+ 	// Create a parser.
+ 	TSParser *parser = ts_parser_new();
+ 	// Set the parser's language (C in this case)
+@@ -183,8 +194,9 @@ static int type_parse_string(CParserState *state, const char *code, char **error
+ 
+ 	// Get the root node of the syntax tree.
+ 	TSNode root_node = ts_tree_root_node(tree);
++	const bool broken = strict && ts_node_has_error(root_node);
+ 	int root_node_child_count = ts_node_named_child_count(root_node);
+-	if (!root_node_child_count) {
++	if (!root_node_child_count && !broken) {
+ 		parser_warning(state, "Root node is empty!\n");
+ 		ts_tree_delete(tree);
+ 		ts_parser_delete(parser);
+@@ -212,6 +224,10 @@ static int type_parse_string(CParserState *state, const char *code, char **error
+ 
+ 	// Filter types function prototypes and start parsing
+ 	int i = 0, result = 0;
++	if (broken) {
++		parser_error(state, "Invalid C declaration on line %u\n", first_error_row(root_node) + 1);
++		result = 1;
++	}
+ 	for (i = 0; i < root_node_child_count; i++) {
+ 		TSNode child = ts_node_named_child(root_node, i);
+ 		// We skip ";" or "," - empty expressions
+@@ -222,7 +238,8 @@ static int type_parse_string(CParserState *state, const char *code, char **error
+ 		}
+ 		free(node_code);
+ 		parser_debug(state, "Processing %d child...\n", i);
+-		result += parse_type_nodes_save(state, child, code);
++		// failures are 1 or -1 and would cancel out in a sum.
++		result |= parse_type_nodes_save(state, child, code);
+ 	}
+ 
+ 	// If there were errors during the parser then the result is different from 0
+@@ -261,7 +278,7 @@ static int type_parse_string(CParserState *state, const char *code, char **error
+  */
+ RZ_API int rz_type_parse_string_stateless(RzTypeParser *parser, const char *code, char **error_msg) {
+ 	parser_load_pending(parser);
+-	return type_parse_string(parser->state, code, error_msg);
++	return type_parse_string(parser->state, code, error_msg, false);
+ }
+ 
+ /**
+@@ -280,7 +297,8 @@ RZ_API int rz_type_parse_file_stateless(RzTypeParser *parser, const char *path,
+ 		return -1;
+ 	}
+ 	RZ_LOG_DEBUG("File size is %" PFMT64d " bytes, read %zu bytes\n", rz_file_size(path), read_bytes);
+-	int result = rz_type_parse_string_stateless(parser, source_code, error_msg);
++	parser_load_pending(parser);
++	int result = type_parse_string(parser->state, source_code, error_msg, true);
+ 	free(source_code);
+ 	return result;
+ }
+@@ -323,7 +341,7 @@ RZ_API int rz_type_parse_string(RzTypeDB *typedb, const char *code, char **error
+ 		return -1;
+ 	}
+ 	state->verbose = verbose;
+-	int ret = type_parse_string(state, code, error_msg);
++	int ret = type_parse_string(state, code, error_msg, false);
+ 	c_parser_state_free_keep_ht(state);
+ 	return ret;
+ }
