@@ -21,6 +21,7 @@ from threading import Timer, local
 from time import monotonic
 
 from formats import NEWER
+from kinds import ELSEWHERE, PROGRAMS, READERS, WRITTEN
 
 HERE = Path(__file__).resolve().parent
 # bin/rizin of the official static release. another build of the same commit has the same version line.
@@ -754,7 +755,75 @@ def completion(engines, sample, recorded):
     yield from rows('completion', steps, engines.adapter(sample, commands), engines.browser(sample, commands), recorded)
 
 
-SUITES = dict(reports=reports, resume=resume, edits=edits, own=own, debug=debug, writes=writes, settings=settings, completion=completion)
+# what the opened file says, and the first instructions.
+SAID = 'ij iIj iSj iSSj isj iij iej iMj izj irj ilj iHj ihj flj pdj_8 px_64'.replace(' ', '\n').replace('_', ' ').split('\n')
+# only the reader's name chooses it.
+CHOSEN = {'prg'}
+# the reader wants the ending of the name, which the packaged program does not see.
+NAMED = {'mdt'}
+# these start an assembler of the host.
+HOSTED = {'arm.as', 'ppc.as', 'x86.as', 'x86.nasm'}
+# the release prints no text for the first, and the second reads code only in its own file.
+WORDLESS = {'malbolge', 'pyc'}
+# this one ends the program at every instruction, in the release too.
+BROKEN = {'h8500'}
+
+
+def kinds(engines, sample, recorded):
+    """a file for each reader is opened by it and says the same as in the release, and each processor reads the same bytes."""
+    kind = READERS.get(sample.name)
+    if not kind:
+        return
+    chosen = ['-F', kind] if kind in CHOSEN else []
+    steps = [Step('open', cmd, cmd) for cmd in SAID]
+    official = engines.official(sample, SAID, options=chosen)
+    core = json.loads(official[0].text)['core']
+    yield known_row('open', 'the reader', kind, core.get('packet') if kind.startswith('xtr.') else core['format'])
+    inside = [Answer(None, answer.text.replace(str(sample).encode(), b'/input/0')) for answer in official]
+    if kind not in NAMED:
+        yield from rows('program', steps, inside, engines.program(sample, SAID, options=chosen), recorded)
+    if not chosen:
+        yield from rows('session', steps, official, engines.browser(sample, SAID), recorded)
+    if kind == 'any':
+        yield from processors(engines, sample, recorded)
+
+
+def known_row(stage, cmd, right, found):
+    row = dict(suite='known', stage=stage, cmd=cmd, status='equal' if found == right else 'different')
+    return row if found == right else dict(row, first=[cmd, str(right)[:160], str(found)[:160]])
+
+
+def processors(engines, sample, recorded):
+    """each processor of the engine with its sizes, both byte orders and its models."""
+    readers, listed = (answer.text.decode() for answer in engines.official(sample, ['iLj', 'Laj']))
+    yield known_row('open', 'readers without a sample', [], sorted({r['name'] for r in json.loads(readers)} - WRITTEN.keys() - ELSEWHERE.keys()))
+    # the release writes this object in the brackets of a list.
+    listed = json.loads('{' + listed.strip()[1:-1] + '}')
+    random = len(sample.read_bytes()) - 16 * len(PROGRAMS)
+    for name, processor in listed.items():
+        if name in HOSTED | BROKEN:
+            continue
+        if 'd' not in processor['features']:
+            commands = [f'e asm.arch={name}', 'e asm.bits=32', 'pa mov eax, 42', 'pa ret']
+        else:
+            at, count = (random + 16 * list(PROGRAMS).index(name), 4) if name in PROGRAMS else (0, 200)
+            text = f'pi {count} @! 2048 @ {at:#x}'
+            read = text.replace('pi', 'pdj')
+            models = engines.official(sample, [f'e asm.arch={name}', 'e asm.cpu=?'])[1].text.decode().split()
+            commands = [f'e asm.arch={name}', 'e asm.cpu=?']
+            for bits in processor['bits'].split():
+                commands += [f'e asm.bits={bits}', 'e cfg.bigendian=false', text, read, 'e cfg.bigendian=true', text, read]
+            for model in models:
+                commands += [f'e asm.cpu={model}', 'e cfg.bigendian=false', text, read]
+        steps = [Step('processor', name, cmd) for cmd in commands]
+        official = engines.official(sample, commands)
+        understood = any(command.startswith('pi') and set(answer.text.split(b'\n')) - {b'invalid', b''} for command, answer in zip(commands, official))
+        if 'd' in processor['features'] and name not in WORDLESS | {'null'}:
+            yield known_row('processor', name + ' has instructions', True, understood)
+        yield from rows('session', steps, official, engines.browser(sample, commands), recorded)
+
+
+SUITES = dict(kinds=kinds, reports=reports, resume=resume, edits=edits, own=own, debug=debug, writes=writes, settings=settings, completion=completion)
 
 
 def tally(counts):
