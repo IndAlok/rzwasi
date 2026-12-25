@@ -1,0 +1,379 @@
+diff --git a/librz/core/cmd/cmd_meta.c b/librz/core/cmd/cmd_meta.c
+index 31485f9..dbc73e4 100644
+--- a/librz/core/cmd/cmd_meta.c
++++ b/librz/core/cmd/cmd_meta.c
+@@ -423,12 +423,17 @@ RZ_IPI RzCmdStatus rz_meta_data_remove_all_handler(RzCore *core, int argc, const
+ 	return RZ_CMD_STATUS_OK;
+ }
+ 
++static RzCmdStatus string_added(RzCore *core, bool added) {
++	if (!added) {
++		RZ_LOG_ERROR("There is no such string of at least %" PFMTSZu " characters at 0x%08" PFMT64x ". `e search.str.min_length` changes the least length.\n",
++			core->bin->str_search_cfg.min_length, core->offset);
++	}
++	return bool2status(added);
++}
++
+ RZ_IPI RzCmdStatus rz_meta_string_handler(RzCore *core, int argc, const char **argv) {
+ 	ut64 size = argc > 1 ? rz_num_math(core->num, argv[1]) : 0;
+-	if (!rz_core_meta_string_add(core, core->offset, size, RZ_STRING_ENC_GUESS, NULL)) {
+-		return RZ_CMD_STATUS_ERROR;
+-	}
+-	return RZ_CMD_STATUS_OK;
++	return string_added(core, rz_core_meta_string_add(core, core->offset, size, RZ_STRING_ENC_GUESS, NULL));
+ }
+ 
+ RZ_IPI RzCmdStatus rz_meta_string_list_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state) {
+@@ -447,46 +452,31 @@ RZ_IPI RzCmdStatus rz_meta_string_at_handler(RzCore *core, int argc, const char
+ }
+ 
+ RZ_IPI RzCmdStatus rz_meta_string_pascal_handler(RzCore *core, int argc, const char **argv) {
+-	if (!rz_core_meta_pascal_string_add(core, core->offset, RZ_STRING_ENC_UTF8, NULL)) {
+-		return RZ_CMD_STATUS_ERROR;
+-	}
+-	return RZ_CMD_STATUS_OK;
++	return string_added(core, rz_core_meta_pascal_string_add(core, core->offset, RZ_STRING_ENC_UTF8, NULL));
+ }
+ 
+ RZ_IPI RzCmdStatus rz_meta_string_utf8_handler(RzCore *core, int argc, const char **argv) {
+ 	ut64 size = argc > 1 ? rz_num_math(core->num, argv[1]) : 0;
+-	if (!rz_core_meta_string_add(core, core->offset, size, RZ_STRING_ENC_UTF8, NULL)) {
+-		return RZ_CMD_STATUS_ERROR;
+-	}
+-	return RZ_CMD_STATUS_OK;
++	return string_added(core, rz_core_meta_string_add(core, core->offset, size, RZ_STRING_ENC_UTF8, NULL));
+ }
+ 
+ RZ_IPI RzCmdStatus rz_meta_string_8bit_handler(RzCore *core, int argc, const char **argv) {
+ 	ut64 size = argc > 1 ? rz_num_math(core->num, argv[1]) : 0;
+-	if (!rz_core_meta_string_add(core, core->offset, size, RZ_STRING_ENC_8BIT, NULL)) {
+-		return RZ_CMD_STATUS_ERROR;
+-	}
+-	return RZ_CMD_STATUS_OK;
++	return string_added(core, rz_core_meta_string_add(core, core->offset, size, RZ_STRING_ENC_8BIT, NULL));
+ }
+ 
+ RZ_IPI RzCmdStatus rz_meta_string_wide16_handler(RzCore *core, int argc, const char **argv) {
+ 	ut64 size = argc > 1 ? rz_num_math(core->num, argv[1]) : 0;
+ 	bool big_endian = rz_config_get_b(core->config, "cfg.bigendian");
+ 	RzStrEnc enc = big_endian ? RZ_STRING_ENC_UTF16BE : RZ_STRING_ENC_UTF16LE;
+-	if (!rz_core_meta_string_add(core, core->offset, size, enc, NULL)) {
+-		return RZ_CMD_STATUS_ERROR;
+-	}
+-	return RZ_CMD_STATUS_OK;
++	return string_added(core, rz_core_meta_string_add(core, core->offset, size, enc, NULL));
+ }
+ 
+ RZ_IPI RzCmdStatus rz_meta_string_wide32_handler(RzCore *core, int argc, const char **argv) {
+ 	ut64 size = argc > 1 ? rz_num_math(core->num, argv[1]) : 0;
+ 	bool big_endian = rz_config_get_b(core->config, "cfg.bigendian");
+ 	RzStrEnc enc = big_endian ? RZ_STRING_ENC_UTF32BE : RZ_STRING_ENC_UTF32LE;
+-	if (!rz_core_meta_string_add(core, core->offset, size, enc, NULL)) {
+-		return RZ_CMD_STATUS_ERROR;
+-	}
+-	return RZ_CMD_STATUS_OK;
++	return string_added(core, rz_core_meta_string_add(core, core->offset, size, enc, NULL));
+ }
+ 
+ RZ_IPI RzCmdStatus rz_meta_string_remove_handler(RzCore *core, int argc, const char **argv) {
+diff --git a/librz/core/cmd/cmd_print.c b/librz/core/cmd/cmd_print.c
+index a39db74..9be83e1 100644
+--- a/librz/core/cmd/cmd_print.c
++++ b/librz/core/cmd/cmd_print.c
+@@ -2000,11 +2000,7 @@ RZ_IPI RzCmdStatus rz_assembly_of_hex_alias_handler(RzCore *core, int argc, cons
+ }
+ 
+ RZ_IPI RzCmdStatus rz_print_instructions_handler(RzCore *core, int argc, const char **argv) {
+-	if (argc <= 1) {
+-		RZ_LOG_ERROR("Invalid arguments\n");
+-		return RZ_CMD_STATUS_ERROR;
+-	}
+-	ut64 len = rz_num_math(core->num, argv[1]);
++	ut64 len = argc > 1 ? rz_num_math(core->num, argv[1]) : core->blocksize;
+ 	if (len == 0) {
+ 		RZ_LOG_ERROR("The argument cannot be zero\n");
+ 		return RZ_CMD_STATUS_ERROR;
+@@ -3024,7 +3020,7 @@ exit:
+ 
+ RZ_IPI RzCmdStatus rz_print_function_rzil_enriched_handler(RzCore *core, int argc, const char **argv) {
+ 	if (!rz_config_get_b(core->config, "scr.utf8")) {
+-		RZ_LOG_ERROR("Config variable 'scr.utf8' is not set\n");
++		RZ_LOG_ERROR("Config variable 'scr.utf8' is not set. Run `e scr.utf8=true` first.\n");
+ 		goto exit;
+ 	}
+ 	RzAnalysisFunction *f = rz_analysis_first_function_in(core->analysis, core->offset);
+@@ -3503,15 +3499,10 @@ RZ_IPI RzCmdStatus rz_cmd_disassemble_recursively_no_function_handler(RzCore *co
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_disassemble_summarize_n_bytes_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state) {
+-	if (argc <= 1) {
+-		RZ_LOG_ERROR("Invalid argument.\n");
+-		return RZ_CMD_STATUS_ERROR;
+-	}
+-
+-	ut64 n_bytes = rz_num_math(core->num, argv[1]);
++	ut64 n_bytes = argc > 1 ? rz_num_math(core->num, argv[1]) : core->blocksize;
+ 	// small patch to reuse rz_core_print_disasm_strings which
+ 	// needs to be rewritten entirely
+-	RzCmdStatus status = print_disasm_strings(core, argc > 1 ? RZ_CORE_DISASM_STRINGS_MODE_BYTES : RZ_CORE_DISASM_STRINGS_MODE_INST, n_bytes, NULL, state);
++	RzCmdStatus status = print_disasm_strings(core, RZ_CORE_DISASM_STRINGS_MODE_BYTES, n_bytes, NULL, state);
+ 	if (status != RZ_CMD_STATUS_OK) {
+ 		RZ_LOG_ERROR("failed summarize bytes %" PFMT64x "\n", core->offset);
+ 	}
+@@ -3550,7 +3541,7 @@ RZ_IPI RzCmdStatus rz_cmd_base64_encode_handler(RzCore *core, int argc, const ch
+ RZ_IPI RzCmdStatus rz_cmd_base64_decode_handler(RzCore *core, int argc, const char **argv, RzOutputMode mode) {
+ 	ut8 *buf = rz_base64_decode_dyn((const char *)core->block, core->blocksize);
+ 	if (!buf) {
+-		RZ_LOG_ERROR("rz_base64_decode_dyn: error\n");
++		RZ_LOG_ERROR("The block of %" PFMT32u " bytes is not base64. Add @!<size> to the command to read only the text.\n", core->blocksize);
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+ 	rz_cons_println(core->cons, (const char *)buf);
+@@ -3629,10 +3620,43 @@ RZ_IPI RzCmdStatus rz_print_byte_bitstream_handler(RzCore *core, int argc, const
+ 	return RZ_CMD_STATUS_OK;
+ }
+ 
++/** the size that a der object names in its first bytes, 0 if it names none */
++static ut64 der_size(RzCore *core) {
++	const ut8 *b = core->block;
++	if (core->blocksize < 2 || b[1] == 0x80 || b[1] > 0x84) {
++		return 0;
++	}
++	if (b[1] < 0x80) {
++		return 2 + b[1];
++	}
++	const ut32 n = b[1] & 0x7f;
++	if (core->blocksize < 2 + n) {
++		return 0;
++	}
++	ut64 size = 0;
++	for (ut32 i = 0; i < n; i++) {
++		size = size << 8 | b[2 + i];
++	}
++	return 2 + n + size;
++}
++
++static ut64 axml_size(RzCore *core) {
++	return core->blocksize >= 8 && rz_read_le16(core->block) == 3 ? rz_read_le32(core->block + 4) : 0;
++}
++
++static void malformed_object(RzCore *core, ut64 size) {
++	if (size > core->blocksize && rz_io_is_valid_offset(core->io, core->offset + size - 1, 0)) {
++		RZ_LOG_ERROR("core: The object has %" PFMT64u " bytes, but the block only %" PFMT32u ". Add @!%" PFMT64u " to the command to read all of it.\n",
++			size, core->blocksize, size);
++		return;
++	}
++	RZ_LOG_ERROR("core: Malformed object: did you supply enough data?\ntry to change the block size (see b? or @!<size>)\n");
++}
++
+ RZ_IPI RzCmdStatus rz_cmd_print_asn1_handler(RzCore *core, int argc, const char **argv, RzOutputMode mode) {
+ 	RzASN1Object *asn1 = rz_asn1_object_parse(core->block, core->blocksize);
+ 	if (!asn1) {
+-		RZ_LOG_ERROR("core: Malformed object: did you supply enough data?\ntry to change the block size (see b? or @!<size>)\n");
++		malformed_object(core, der_size(core));
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+ 	char *res = rz_asn1_to_string(asn1);
+@@ -3648,7 +3672,7 @@ RZ_IPI RzCmdStatus rz_cmd_print_asn1_handler(RzCore *core, int argc, const char
+ RZ_IPI RzCmdStatus rz_cmd_print_asn1_structure_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state) {
+ 	RzASN1Object *asn1 = rz_asn1_object_parse(core->block, core->blocksize);
+ 	if (!asn1) {
+-		RZ_LOG_ERROR("core: Malformed object: did you supply enough data?\ntry to change the block size (see b? or @!<size>)\n");
++		malformed_object(core, der_size(core));
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+ 	RzStructuredData *sd = rz_asn1_to_structure(asn1, state->mode == RZ_OUTPUT_MODE_QUIET);
+@@ -3679,7 +3703,7 @@ RZ_IPI RzCmdStatus rz_cmd_print_asn1_structure_handler(RzCore *core, int argc, c
+ RZ_IPI RzCmdStatus rz_cmd_print_protobuf_standard_handler(RzCore *core, int argc, const char **argv) {
+ 	char *s = rz_protobuf_decode(core->block, core->blocksize, false);
+ 	if (!s) {
+-		RZ_LOG_ERROR("core: Malformed object: did you supply enough data?\ntry to change the block size (see b? or @!<size>)\n");
++		malformed_object(core, 0);
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+ 	rz_cons_printf(core->cons, "%s", s);
+@@ -3690,7 +3714,7 @@ RZ_IPI RzCmdStatus rz_cmd_print_protobuf_standard_handler(RzCore *core, int argc
+ RZ_IPI RzCmdStatus rz_cmd_print_protobuf_verbose_handler(RzCore *core, int argc, const char **argv) {
+ 	char *s = rz_protobuf_decode(core->block, core->blocksize, true);
+ 	if (!s) {
+-		RZ_LOG_ERROR("core: Malformed object: did you supply enough data?\ntry to change the block size (see b? or @!<size>)\n");
++		malformed_object(core, 0);
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+ 	rz_cons_printf(core->cons, "%s", s);
+@@ -3701,7 +3725,7 @@ RZ_IPI RzCmdStatus rz_cmd_print_protobuf_verbose_handler(RzCore *core, int argc,
+ RZ_IPI RzCmdStatus rz_cmd_print_pkcs7_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state) {
+ 	RzCMS *cms = rz_pkcs7_cms_parse(core->block, core->blocksize);
+ 	if (!cms) {
+-		RZ_LOG_ERROR("core: Malformed object: did you supply enough data?\ntry to change the block size (see b? or @!<size>)\n");
++		malformed_object(core, der_size(core));
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+ 
+@@ -3733,7 +3757,7 @@ RZ_IPI RzCmdStatus rz_cmd_print_pkcs7_handler(RzCore *core, int argc, const char
+ RZ_IPI RzCmdStatus rz_cmd_print_x509_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state) {
+ 	RzX509Certificate *x509 = rz_x509_certificate_parse2(core->block, core->blocksize);
+ 	if (!x509) {
+-		RZ_LOG_ERROR("core: Malformed object: did you supply enough data?\ntry to change the block size (see b? or @!<size>)\n");
++		malformed_object(core, der_size(core));
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+ 
+@@ -3765,7 +3789,7 @@ RZ_IPI RzCmdStatus rz_cmd_print_x509_handler(RzCore *core, int argc, const char
+ RZ_IPI RzCmdStatus rz_cmd_print_pkcs8_pkey_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state) {
+ 	RzPrivateKeyInfo *pki = rz_pkcs8_private_key_info_parse(core->block, core->blocksize);
+ 	if (!pki) {
+-		RZ_LOG_ERROR("core: Malformed object: did you supply enough data?\ntry to change the block size (see b? or @!<size>)\n");
++		malformed_object(core, der_size(core));
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+ 
+@@ -3796,7 +3820,7 @@ RZ_IPI RzCmdStatus rz_cmd_print_pkcs8_pkey_handler(RzCore *core, int argc, const
+ RZ_IPI RzCmdStatus rz_cmd_print_axml_handler(RzCore *core, int argc, const char **argv) {
+ 	char *s = rz_axml_decode(core->block, core->blocksize);
+ 	if (!s) {
+-		RZ_LOG_ERROR("core: Malformed object: did you supply enough data?\ntry to change the block size (see b? or @!<size>)\n");
++		malformed_object(core, axml_size(core));
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+ 	rz_cons_printf(core->cons, "%s", s);
+@@ -4012,29 +4036,29 @@ RZ_IPI RzCmdStatus rz_print_pattern0_handler(RzCore *core, int argc, const char
+ }
+ 
+ RZ_IPI RzCmdStatus rz_print_pattern1_handler(RzCore *core, int argc, const char **argv) {
+-	st8 len = argc > 1 ? rz_num_math(core->num, argv[1]) : core->blocksize;
++	st64 len = argc > 1 ? rz_num_math(core->num, argv[1]) : core->blocksize;
+ 	if (len < 1) {
+ 		RZ_LOG_ERROR("Invalid pattern length\n");
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+ 	ut8 min = (core->offset & 0xff);
+-	for (ut8 i = 0; i < len; i++) {
+-		rz_cons_printf(core->cons, "%02x", i + min);
++	for (st64 i = 0; i < len; i++) {
++		rz_cons_printf(core->cons, "%02x", (ut8)(i + min));
+ 	}
+ 	rz_cons_newline(core->cons);
+ 	return RZ_CMD_STATUS_OK;
+ }
+ 
+ RZ_IPI RzCmdStatus rz_print_pattern2_handler(RzCore *core, int argc, const char **argv) {
+-	st16 len = argc > 1 ? rz_num_math(core->num, argv[1]) : core->blocksize;
++	st64 len = argc > 1 ? rz_num_math(core->num, argv[1]) : core->blocksize;
+ 	if (len < 1) {
+ 		RZ_LOG_ERROR("Invalid pattern length\n");
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+ 	// TODO: honor cfg.bigendian
+ 	ut16 min = (core->offset & 0xffff);
+-	for (ut16 i = 0; i < len; i++) {
+-		rz_cons_printf(core->cons, "%04x", i + min);
++	for (st64 i = 0; i < len; i++) {
++		rz_cons_printf(core->cons, "%04x", (ut16)(i + min));
+ 	}
+ 	rz_cons_newline(core->cons);
+ 	return RZ_CMD_STATUS_OK;
+@@ -4259,11 +4283,14 @@ RZ_IPI RzCmdStatus rz_print_key_mosaic_handler(RzCore *core, int argc, const cha
+ }
+ 
+ RZ_IPI RzCmdStatus rz_print_instr_handler(RzCore *core, int argc, const char **argv) {
+-	if (argc <= 1) {
+-		RZ_LOG_ERROR("Invalid arguments\n");
+-		return RZ_CMD_STATUS_ERROR;
++	ut64 N;
++	if (argc > 1) {
++		N = rz_num_math(core->num, argv[1]);
++	} else {
++		// as many as pd prints without a number
++		const st64 rows = rz_num_get(core->num, "$r");
++		N = rows < 1 ? 16 : rows;
+ 	}
+-	ut64 N = rz_num_math(core->num, argv[1]);
+ 	if (N == 0) {
+ 		RZ_LOG_ERROR("The argument cannot be zero\n");
+ 		return RZ_CMD_STATUS_ERROR;
+@@ -6676,7 +6703,7 @@ RZ_IPI RzCmdStatus rz_cmd_print_format_named_dot_handler(RzCore *core, int argc,
+ 	 * parsing, which would emit a string of "unknown specifier" warnings
+ 	 * that obscure the real problem. */
+ 	if (argc < 2) {
+-		return print_format(core, "", mode, state);
++		return rz_cmd_print_format_named_handler(core, argc, argv, state);
+ 	}
+ 	RzTypeDB *typedb = rz_analysis_get_type_db(core->analysis);
+ 	const char *arg = argv[1];
+@@ -6729,6 +6756,9 @@ RZ_IPI RzCmdStatus rz_cmd_print_format_named_handler(RzCore *core, int argc, con
+ 			}
+ 		}
+ 		rz_cmd_state_output_array_end(state);
++		if (rz_list_empty(formats) && !json) {
++			RZ_LOG_WARN("No format has a name yet. `pfn <name> <format>` gives one and `pfo` loads a file of them.\n");
++		}
+ 		rz_list_free(formats);
+ 		return RZ_CMD_STATUS_OK;
+ 	} else if (argc < 3) {
+@@ -6940,10 +6970,14 @@ RZ_IPI RzCmdStatus rz_print_hexdump_format_handler(RzCore *core, int argc, const
+ 		return RZ_CMD_STATUS_OK;
+ 	}
+ 	const char *format = argv[2];
++	if (!argv[3][0] || !strchr("bhwda", argv[3][0])) {
++		RZ_LOG_ERROR("Invalid width: '%s'. Use b (1 byte), h (2), w (4), d (8) or a (the word of the processor).\n", argv[3]);
++		return RZ_CMD_STATUS_ERROR;
++	}
+ 	size_t width = format_width_to_num(rz_asm_get_bits(core->rasm), argv[3]);
+ 	switch (format[0]) {
+ 	default:
+-		RZ_LOG_ERROR("Invalid format: '%s'.\n", format);
++		RZ_LOG_ERROR("Invalid format: '%s'. Use x (hexadecimal), o (octal), d (integer), f (float) or s (string).\n", format);
+ 		return RZ_CMD_STATUS_ERROR;
+ 	case 'x':
+ 		return bool2status(rz_core_print_dump(core, state->mode, core->offset, width, num * width, RZ_CORE_PRINT_FORMAT_TYPE_HEXADECIMAL));
+diff --git a/librz/util/debruijn.c b/librz/util/debruijn.c
+index 3dca3b8..e3c7e04 100644
+--- a/librz/util/debruijn.c
++++ b/librz/util/debruijn.c
+@@ -13,16 +13,16 @@ static const char *debruijn_charset = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmno
+ 
+ // Generate a De Bruijn sequence.
+ static void de_bruijn_seq(int prenecklace_len_t, int lyndon_prefix_len_p, int order,
+-	int maxlen, int size, int *prenecklace_a, char *sequence, const char *charset) {
++	int maxlen, int size, int *prenecklace_a, char *sequence, int *len, const char *charset) {
+ 	int j;
+-	if (!charset || !sequence || strlen(sequence) == maxlen) {
++	if (!charset || !sequence || *len == maxlen) {
+ 		return;
+ 	}
+ 	if (prenecklace_len_t > order) {
+ 		if (order % lyndon_prefix_len_p == 0) {
+ 			for (j = 1; j <= lyndon_prefix_len_p; j++) {
+-				sequence[strlen(sequence)] = charset[prenecklace_a[j]];
+-				if (strlen(sequence) == maxlen) {
++				sequence[(*len)++] = charset[prenecklace_a[j]];
++				if (*len == maxlen) {
+ 					return;
+ 				}
+ 			}
+@@ -31,12 +31,12 @@ static void de_bruijn_seq(int prenecklace_len_t, int lyndon_prefix_len_p, int or
+ 		prenecklace_a[prenecklace_len_t] =
+ 			prenecklace_a[prenecklace_len_t - lyndon_prefix_len_p];
+ 		de_bruijn_seq(prenecklace_len_t + 1, lyndon_prefix_len_p, order, maxlen,
+-			size, prenecklace_a, sequence, charset);
++			size, prenecklace_a, sequence, len, charset);
+ 		for (j = prenecklace_a[prenecklace_len_t - lyndon_prefix_len_p] + 1;
+ 			j < size; j++) {
+ 			prenecklace_a[prenecklace_len_t] = j;
+ 			de_bruijn_seq(prenecklace_len_t + 1, prenecklace_len_t, order, maxlen,
+-				size, prenecklace_a, sequence, charset);
++				size, prenecklace_a, sequence, len, charset);
+ 		}
+ 	}
+ }
+@@ -58,7 +58,8 @@ static char *de_bruijn(const char *charset, int order, int maxlen) {
+ 		free(prenecklace_a);
+ 		return NULL;
+ 	}
+-	de_bruijn_seq(1, 1, order, maxlen, size, prenecklace_a, sequence, charset);
++	int len = 0;
++	de_bruijn_seq(1, 1, order, maxlen, size, prenecklace_a, sequence, &len, charset);
+ 	free(prenecklace_a);
+ 	return sequence;
+ }
