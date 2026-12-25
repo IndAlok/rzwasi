@@ -1,0 +1,470 @@
+diff --git a/librz/arch/var.c b/librz/arch/var.c
+index 2db496a..6294e70 100644
+--- a/librz/arch/var.c
++++ b/librz/arch/var.c
+@@ -1193,6 +1193,19 @@ static inline bool is_not_read_nor_write(const RzAnalysisOpDirection direction)
+ 	return direction != RZ_ANALYSIS_OP_DIR_READ && direction != RZ_ANALYSIS_OP_DIR_WRITE;
+ }
+ 
++/// First place of ",reg,sign," in an esil expression
++static const char *find_reg_offset(const char *esil, const char *reg, const char *sign) {
++	const size_t len = strlen(reg);
++	const char *p = esil;
++	while (len && (p = strstr(p, reg))) {
++		if (p > esil && p[-1] == ',' && p[len] == ',' && p[len + 1] == *sign && p[len + 2] == ',') {
++			return p - 1;
++		}
++		p++;
++	}
++	return NULL;
++}
++
+ /**
+  * \brief Try to extract any args from a single op
+  *
+@@ -1228,20 +1241,15 @@ static void extract_stack_var(RzAnalysis *analysis, RzAnalysisFunction *fcn, RzA
+ 	char *esil_buf = NULL;
+ 	if (!found_addend) {
+ 		const char *op_esil = rz_strbuf_get(&op->esil);
+-		if (!op_esil) {
++		const char *found = op_esil ? find_reg_offset(op_esil, reg, sign) : NULL;
++		if (!found) {
+ 			return;
+ 		}
+ 		esil_buf = rz_str_dup(op_esil);
+ 		if (!esil_buf) {
+ 			return;
+ 		}
+-		char *tmp = rz_str_newf(",%s,%s,", reg, sign);
+-		char *ptr_end = tmp ? strstr(esil_buf, tmp) : NULL;
+-		free(tmp);
+-		if (!ptr_end) {
+-			free(esil_buf);
+-			return;
+-		}
++		char *ptr_end = esil_buf + (found - op_esil);
+ 		*ptr_end = 0;
+ 		char *addr = ptr_end;
+ 		while ((addr[0] != '0' || addr[1] != 'x') && addr >= esil_buf + 1 && *addr != ',') {
+@@ -1387,8 +1395,6 @@ beach:
+ 	free(esil_buf);
+ }
+ 
+-static bool is_reg_in_src(const char *regname, RzAnalysis *analysis, RzAnalysisOp *op);
+-
+ static inline bool op_affect_dst(RzAnalysisOp *op) {
+ 	switch (op->type) {
+ 	case RZ_ANALYSIS_OP_TYPE_ADD:
+@@ -1415,6 +1421,16 @@ static inline bool op_affect_dst(RzAnalysisOp *op) {
+ 
+ #define STR_EQUAL(s1, s2) (s1 && s2 && !strcmp(s1, s2))
+ 
++/// Names of the registers an instruction uses, see get_regname()
++typedef struct {
++	const char *src[3];
++	const char *dst;
++} OpRegNames;
++
++static bool is_reg_in_src(const char *regname, const OpRegNames *names) {
++	return STR_EQUAL(regname, names->src[0]) || STR_EQUAL(regname, names->src[1]) || STR_EQUAL(regname, names->src[2]);
++}
++
+ static inline bool arch_destroys_dst(const char *arch) {
+ 	if (!arch) {
+ 		return false;
+@@ -1425,54 +1441,47 @@ static inline bool arch_destroys_dst(const char *arch) {
+ 		rz_str_startswith(arch, "riscv");
+ }
+ 
+-static bool is_used_like_arg(const char *regname, const char *opsreg, const char *opdreg, RzAnalysisOp *op, RzAnalysis *analysis) {
++static bool is_used_like_arg(const char *regname, const OpRegNames *names, RzAnalysisOp *op, RzAnalysis *analysis) {
+ 	RzAnalysisValue *dst = op->dst;
+ 	RzAnalysisValue *src = op->src[0];
+ 	switch (op->type) {
+ 	case RZ_ANALYSIS_OP_TYPE_POP:
+ 		return false;
+ 	case RZ_ANALYSIS_OP_TYPE_MOV:
+-		return (is_reg_in_src(regname, analysis, op)) || (STR_EQUAL(opdreg, regname) && dst->memref);
++		return (is_reg_in_src(regname, names)) || (STR_EQUAL(names->dst, regname) && dst->memref);
+ 	case RZ_ANALYSIS_OP_TYPE_CMOV:
+-		if (STR_EQUAL(opdreg, regname)) {
++		if (STR_EQUAL(names->dst, regname)) {
+ 			return false;
+ 		}
+-		if (is_reg_in_src(regname, analysis, op)) {
++		if (is_reg_in_src(regname, names)) {
+ 			return true;
+ 		}
+ 		return false;
+ 	case RZ_ANALYSIS_OP_TYPE_LEA:
+ 	case RZ_ANALYSIS_OP_TYPE_LOAD:
+-		if (is_reg_in_src(regname, analysis, op)) {
++		if (is_reg_in_src(regname, names)) {
+ 			return true;
+ 		}
+-		if (STR_EQUAL(opdreg, regname)) {
++		if (STR_EQUAL(names->dst, regname)) {
+ 			return false;
+ 		}
+ 		return false;
+ 	case RZ_ANALYSIS_OP_TYPE_XOR:
+-		if (STR_EQUAL(opsreg, opdreg) && !src->memref && !dst->memref) {
++		if (STR_EQUAL(names->src[0], names->dst) && !src->memref && !dst->memref) {
+ 			return false;
+ 		}
+ 		// fallthrough
+ 	default:
+ 		if (op_affect_dst(op) && arch_destroys_dst(analysis->cur->arch)) {
+-			if (is_reg_in_src(regname, analysis, op)) {
++			if (is_reg_in_src(regname, names)) {
+ 				return true;
+ 			}
+ 			return false;
+ 		}
+-		return ((STR_EQUAL(opdreg, regname)) || (is_reg_in_src(regname, analysis, op)));
++		return ((STR_EQUAL(names->dst, regname)) || (is_reg_in_src(regname, names)));
+ 	}
+ }
+ 
+-static bool is_reg_in_src(const char *regname, RzAnalysis *analysis, RzAnalysisOp *op) {
+-	const char *opsreg0 = op->src[0] ? get_regname(analysis, op->src[0]) : NULL;
+-	const char *opsreg1 = op->src[1] ? get_regname(analysis, op->src[1]) : NULL;
+-	const char *opsreg2 = op->src[2] ? get_regname(analysis, op->src[2]) : NULL;
+-	return (STR_EQUAL(regname, opsreg0)) || (STR_EQUAL(regname, opsreg1)) || (STR_EQUAL(regname, opsreg2));
+-}
+-
+ static size_t count_reg_arg_vars(RzAnalysisFunction *fcn) {
+ 	rz_return_val_if_fail(fcn, 0);
+ 	size_t count = 0;
+@@ -1491,27 +1500,51 @@ static inline bool is_op_call(const RzAnalysisOp *op) {
+ 	return optype == RZ_ANALYSIS_OP_TYPE_CALL || optype == RZ_ANALYSIS_OP_TYPE_UCALL;
+ }
+ 
+-RZ_API void rz_analysis_extract_rarg(RzAnalysis *analysis, RzAnalysisOp *op, RzAnalysisFunction *fcn, int *reg_set, int *count) {
+-	int i, argc = 0;
+-	rz_return_if_fail(analysis && op && fcn);
+-	const char *opsreg = op->src[0] ? get_regname(analysis, op->src[0]) : NULL;
+-	const char *opdreg = op->dst ? get_regname(analysis, op->dst) : NULL;
+-	const int size = (fcn->bits ? fcn->bits : analysis->bits) / 8;
++/**
++ * \brief Collect what the types and the calling convention say about the arguments of \p fcn
++ *
++ * It holds until the types, the calling conventions, or the name or convention of the function change.
++ */
++RZ_API void rz_analysis_fcn_rargs_init(RZ_NONNULL RzAnalysis *analysis, RZ_NONNULL RzAnalysisFunction *fcn, RZ_NONNULL RZ_OUT RzAnalysisFcnRegArgs *rargs) {
++	rz_return_if_fail(analysis && fcn && rargs);
++	memset(rargs, 0, sizeof(*rargs));
+ 	if (!fcn->cc) {
+ 		RZ_LOG_DEBUG("No calling convention for function '%s' to extract register arguments\n", fcn->name);
+ 		return;
+ 	}
+-	char *fname = rz_analysis_function_name_guess(analysis->typedb, fcn->name);
+-	int max_count = rz_analysis_cc_max_arg(analysis, fcn->cc);
+-	if (!max_count || (*count >= max_count)) {
+-		free(fname);
++	rargs->max_count = rz_analysis_cc_max_arg(analysis, fcn->cc);
++	if (!rargs->max_count) {
+ 		return;
+ 	}
+-	if (fname) {
+-		argc = rz_type_func_args_count(analysis->typedb, fname);
++	rargs->fname = rz_analysis_function_name_guess(analysis->typedb, fcn->name);
++	if (rargs->fname) {
++		rargs->argc = rz_type_func_args_count(analysis->typedb, rargs->fname);
++	}
++	for (int i = 0; i < rargs->max_count; i++) {
++		rargs->regs[i] = rz_analysis_cc_arg(analysis, fcn->cc, i);
+ 	}
++	rargs->self = rz_analysis_cc_self(analysis, fcn->cc);
++	rargs->error = rz_analysis_cc_error(analysis, fcn->cc);
++}
++
++RZ_API void rz_analysis_fcn_rargs_fini(RZ_NULLABLE RzAnalysisFcnRegArgs *rargs) {
++	if (!rargs) {
++		return;
++	}
++	RZ_FREE(rargs->fname);
++}
++
++RZ_API void rz_analysis_extract_rarg(RzAnalysis *analysis, RzAnalysisOp *op, RzAnalysisFunction *fcn, const RzAnalysisFcnRegArgs *rargs, int *reg_set, int *count) {
++	rz_return_if_fail(analysis && op && fcn && rargs);
++	const int max_count = rargs->max_count;
++	if (*count >= max_count) {
++		return;
++	}
++	int i;
++	const char *fname = rargs->fname;
++	const int size = (fcn->bits ? fcn->bits : analysis->bits) / 8;
+ 
+-	if (is_op_call(op) && *count < max_count) {
++	if (is_op_call(op)) {
+ 		RzList *callee_rargs_l = NULL;
+ 		size_t callee_rargs = 0;
+ 		char *callee = NULL;
+@@ -1545,7 +1578,7 @@ RZ_API void rz_analysis_extract_rarg(RzAnalysis *analysis, RzAnalysisOp *op, RzA
+ 			const char *vname = NULL;
+ 			RzType *type = NULL;
+ 			char *name = NULL;
+-			const char *regname = rz_analysis_cc_arg(analysis, fcn->cc, i);
++			const char *regname = rargs->regs[i];
+ 			if (!regname) {
+ 				continue;
+ 			}
+@@ -1585,24 +1618,27 @@ RZ_API void rz_analysis_extract_rarg(RzAnalysis *analysis, RzAnalysisOp *op, RzA
+ 		}
+ 		free(callee);
+ 		rz_list_free(callee_rargs_l);
+-		free(fname);
+ 		return;
+ 	}
+ 
++	const OpRegNames names = {
++		.src = { get_regname(analysis, op->src[0]), get_regname(analysis, op->src[1]), get_regname(analysis, op->src[2]) },
++		.dst = get_regname(analysis, op->dst),
++	};
+ 	for (i = 0; i < max_count; i++) {
+-		const char *regname = rz_analysis_cc_arg(analysis, fcn->cc, i);
++		const char *regname = rargs->regs[i];
+ 		if (!regname) {
+ 			continue;
+ 		}
+ 		RzAnalysisVar *var = NULL;
+-		bool is_used_like_an_arg = is_used_like_arg(regname, opsreg, opdreg, op, analysis);
++		bool is_used_like_an_arg = is_used_like_arg(regname, &names, op, analysis);
+ 		if (reg_set[i] == 1 && is_used_like_an_arg) {
+ 			var = rz_analysis_function_get_reg_var_at(fcn, regname);
+ 		} else if (reg_set[i] != 2 && is_used_like_an_arg) {
+ 			const char *vname = NULL;
+ 			RzType *type = NULL;
+ 			char *name = NULL;
+-			if ((i < argc) && fname) {
++			if ((i < rargs->argc) && fname) {
+ 				type = rz_type_func_args_type(analysis->typedb, fname, i);
+ 				vname = rz_type_func_args_name(analysis->typedb, fname, i);
+ 			}
+@@ -1616,12 +1652,12 @@ RZ_API void rz_analysis_extract_rarg(RzAnalysis *analysis, RzAnalysisOp *op, RzA
+ 			free(name);
+ 			(*count)++;
+ 		} else {
+-			if (is_reg_in_src(regname, analysis, op) || STR_EQUAL(opdreg, regname)) {
++			if (is_reg_in_src(regname, &names) || STR_EQUAL(names.dst, regname)) {
+ 				reg_set[i] = 2;
+ 			}
+ 			continue;
+ 		}
+-		if (is_reg_in_src(regname, analysis, op) || STR_EQUAL(regname, opdreg)) {
++		if (is_reg_in_src(regname, &names) || STR_EQUAL(regname, names.dst)) {
+ 			reg_set[i] = 1;
+ 		}
+ 		if (var) {
+@@ -1630,9 +1666,9 @@ RZ_API void rz_analysis_extract_rarg(RzAnalysis *analysis, RzAnalysisOp *op, RzA
+ 		}
+ 	}
+ 
+-	const char *selfreg = rz_analysis_cc_self(analysis, fcn->cc);
++	const char *selfreg = rargs->self;
+ 	if (selfreg) {
+-		bool is_used_like_an_arg = is_used_like_arg(selfreg, opsreg, opdreg, op, analysis);
++		bool is_used_like_an_arg = is_used_like_arg(selfreg, &names, op, analysis);
+ 		if (reg_set[i] != 2 && is_used_like_an_arg) {
+ 			char *vname = rz_str_dup("self");
+ 			RzAnalysisVarStorage stor;
+@@ -1645,16 +1681,16 @@ RZ_API void rz_analysis_extract_rarg(RzAnalysis *analysis, RzAnalysisOp *op, RzA
+ 			free(vname);
+ 			(*count)++;
+ 		} else {
+-			if (is_reg_in_src(selfreg, analysis, op) || STR_EQUAL(opdreg, selfreg)) {
++			if (is_reg_in_src(selfreg, &names) || STR_EQUAL(names.dst, selfreg)) {
+ 				reg_set[i] = 2;
+ 			}
+ 		}
+ 		i++;
+ 	}
+ 
+-	const char *errorreg = rz_analysis_cc_error(analysis, fcn->cc);
++	const char *errorreg = rargs->error;
+ 	if (errorreg) {
+-		if (reg_set[i] == 0 && STR_EQUAL(opdreg, errorreg)) {
++		if (reg_set[i] == 0 && STR_EQUAL(names.dst, errorreg)) {
+ 			char *vname = rz_str_dup("error");
+ 			RzAnalysisVarStorage stor;
+ 			rz_analysis_var_storage_init_reg(&stor, errorreg);
+@@ -1668,7 +1704,6 @@ RZ_API void rz_analysis_extract_rarg(RzAnalysis *analysis, RzAnalysisOp *op, RzA
+ 			reg_set[i] = 2;
+ 		}
+ 	}
+-	free(fname);
+ }
+ 
+ /**
+diff --git a/librz/core/canalysis.c b/librz/core/canalysis.c
+index d56e3bb..5c2e370 100644
+--- a/librz/core/canalysis.c
++++ b/librz/core/canalysis.c
+@@ -1540,8 +1540,66 @@ typedef struct {
+ 	bool argonly;
+ 	RzAnalysisFunction *fcn;
+ 	RzCore *core;
++	RzAnalysisFcnRegArgs rargs;
++	ut32 arch_changes; ///< state of the target that rargs belongs to
++	bool independent_ops; ///< see ops_are_independent()
+ } BlockRecurseCtx;
+ 
++static bool arch_hint_found(ut64 addr, RZ_NULLABLE const char *arch, void *user) {
++	*(bool *)user = true;
++	return false;
++}
++
++static bool bits_hint_found(ut64 addr, int bits, void *user) {
++	*(bool *)user = true;
++	return false;
++}
++
++/**
++ * Whether leaving out an instruction changes nothing for the ones decoded after it: the decoder
++ * keeps no state, and no hint or section switches the target.
++ */
++static bool ops_are_independent(RzCore *core) {
++	const char *arch = rz_analysis_get_arch(core->analysis);
++	if (strcmp(arch, "x86") && !(!strcmp(arch, "arm") && rz_analysis_get_bits(core->analysis) == 64)) {
++		return false;
++	}
++	bool hinted = false;
++	rz_analysis_arch_hints_foreach(core->analysis, arch_hint_found, &hinted);
++	rz_analysis_bits_hints_foreach(core->analysis, bits_hint_found, &hinted);
++	if (hinted) {
++		return false;
++	}
++	RzBinObject *o = rz_bin_cur_object(core->bin);
++	void **it;
++	if (o && o->sections) {
++		rz_pvector_foreach (o->sections, it) {
++			const RzBinSection *section = *it;
++			if (section->arch || section->bits) {
++				return false;
++			}
++		}
++	}
++	return true;
++}
++
++/// Whether no further instruction of this path can add an argument or an access to one
++static bool rargs_are_settled(const BlockRecurseCtx *ctx, const int *reg_set) {
++	const RzAnalysisFcnRegArgs *rargs = &ctx->rargs;
++	if (ctx->count >= rargs->max_count) {
++		return true;
++	}
++	if (rargs->self || rargs->error) {
++		return false;
++	}
++	for (int i = 0; i < rargs->max_count; i++) {
++		if (rargs->regs[i] && reg_set[i] != 2) {
++			return false;
++		}
++	}
++	return true;
++}
++
+ static bool analysis_block_on_exit(RzAnalysisBlock *bb, BlockRecurseCtx *ctx) {
+ 	int *cur_regset = rz_pvector_pop(&ctx->reg_set);
+ 	int *prev_regset = rz_pvector_at(&ctx->reg_set, rz_pvector_len(&ctx->reg_set) - 1);
+@@ -1578,11 +1636,20 @@ static bool analysis_block_cb(RzAnalysisBlock *bb, BlockRecurseCtx *ctx) {
+ 		if (rz_cons_is_breaked()) {
+ 			break;
+ 		}
++		if (ctx->argonly && ctx->independent_ops && rargs_are_settled(ctx, reg_set)) {
++			break;
++		}
+ 		RzAnalysisOp *op = rz_core_analysis_op(core, pos, RZ_ANALYSIS_OP_MASK_ESIL | RZ_ANALYSIS_OP_MASK_VAL | RZ_ANALYSIS_OP_MASK_HINT);
+ 		if (!op) {
+ 			break;
+ 		}
+-		rz_analysis_extract_rarg(core->analysis, op, fcn, reg_set, &ctx->count);
++		if (ctx->arch_changes != core->arch_changes) {
++			// a hint has switched the target and with it the types and conventions
++			rz_analysis_fcn_rargs_fini(&ctx->rargs);
++			rz_analysis_fcn_rargs_init(core->analysis, fcn, &ctx->rargs);
++			ctx->arch_changes = core->arch_changes;
++		}
++		rz_analysis_extract_rarg(core->analysis, op, fcn, &ctx->rargs, reg_set, &ctx->count);
+ 		if (!ctx->argonly) {
+ 			if (op->stackop == RZ_ANALYSIS_STACK_INC) {
+ 				fcn->stack += op->stackptr;
+@@ -1598,9 +1665,7 @@ static bool analysis_block_cb(RzAnalysisBlock *bb, BlockRecurseCtx *ctx) {
+ 			break;
+ 		}
+ 		if (optype == RZ_ANALYSIS_OP_TYPE_CALL) {
+-			size_t i;
+-			int max_count = fcn->cc ? rz_analysis_cc_max_arg(core->analysis, fcn->cc) : 0;
+-			for (i = 0; i < max_count; i++) {
++			for (int i = 0; i < ctx->rargs.max_count; i++) {
+ 				reg_set[i] = 2;
+ 			}
+ 		}
+@@ -1617,6 +1682,9 @@ RZ_API void rz_core_recover_vars(RzCore *core, RzAnalysisFunction *fcn, bool arg
+ 		return;
+ 	}
+ 	BlockRecurseCtx ctx = { 0, { { 0 } }, argonly, fcn, core };
++	rz_analysis_fcn_rargs_init(core->analysis, fcn, &ctx.rargs);
++	ctx.arch_changes = core->arch_changes;
++	ctx.independent_ops = argonly && ops_are_independent(core);
+ 	rz_pvector_init(&ctx.reg_set, free);
+ 	int *reg_set = RZ_NEWS0(int, REG_SET_SIZE);
+ 	rz_pvector_push(&ctx.reg_set, reg_set);
+@@ -1626,6 +1694,7 @@ RZ_API void rz_core_recover_vars(RzCore *core, RzAnalysisFunction *fcn, bool arg
+ 		rz_analysis_block_recurse_depth_first(first_bb, (RzAnalysisBlockCb)analysis_block_cb, (RzAnalysisBlockCb)analysis_block_on_exit, &ctx);
+ 	}
+ 	rz_pvector_fini(&ctx.reg_set);
++	rz_analysis_fcn_rargs_fini(&ctx.rargs);
+ 	fcn->stack = saved_stack;
+ }
+ 
+diff --git a/librz/core/carch.c b/librz/core/carch.c
+index 1c9811d..6a9d4b1 100644
+--- a/librz/core/carch.c
++++ b/librz/core/carch.c
+@@ -337,6 +337,7 @@ static void core_remove_asm_plugin_config(RZ_BORROW RzCore *core) {
+ 
+ RZ_DEPRECATE static bool core_update_arch(RzCore *core, const char *arch, ut32 bits, const char *cpu, const char *os, const char *platform) {
+ 	char asmparser[32] = { 0 };
++	core->arch_changes++;
+ 
+ 	if (RZ_STR_ISNOTEMPTY(arch)) {
+ 		core_remove_asm_plugin_config(core);
+diff --git a/librz/include/rz_analysis.h b/librz/include/rz_analysis.h
+index b61f22c..55f8852 100644
+--- a/librz/include/rz_analysis.h
++++ b/librz/include/rz_analysis.h
+@@ -1629,7 +1629,19 @@ RZ_API RzAnalysisVarAccess *rz_analysis_var_get_access_at(RzAnalysisVar *var, ut
+ RZ_API int rz_analysis_var_get_argnum(RzAnalysisVar *var);
+ 
+ RZ_API void rz_analysis_extract_vars(RzAnalysis *analysis, RzAnalysisFunction *fcn, RzAnalysisOp *op, RzStackAddr sp);
+-RZ_API void rz_analysis_extract_rarg(RzAnalysis *analysis, RzAnalysisOp *op, RzAnalysisFunction *fcn, int *reg_set, int *count);
++
++/// What the types and the calling convention say about the arguments of a function
++typedef struct {
++	char *fname; ///< name of the function in the types database, NULL if it is not there
++	int argc; ///< number of its arguments there
++	int max_count; ///< number of arguments the convention passes in registers
++	const char *regs[RZ_ANALYSIS_CC_MAXARG];
++	const char *self;
++	const char *error;
++} RzAnalysisFcnRegArgs;
++RZ_API void rz_analysis_fcn_rargs_init(RZ_NONNULL RzAnalysis *analysis, RZ_NONNULL RzAnalysisFunction *fcn, RZ_NONNULL RZ_OUT RzAnalysisFcnRegArgs *rargs);
++RZ_API void rz_analysis_fcn_rargs_fini(RZ_NULLABLE RzAnalysisFcnRegArgs *rargs);
++RZ_API void rz_analysis_extract_rarg(RzAnalysis *analysis, RzAnalysisOp *op, RzAnalysisFunction *fcn, const RzAnalysisFcnRegArgs *rargs, int *reg_set, int *count);
+ 
+ RZ_API const char *rz_analysis_var_storage_type_to_string(RzAnalysisVarStorageType type);
+ RZ_API bool rz_analysis_var_storage_type_from_string(
+diff --git a/librz/include/rz_core.h b/librz/include/rz_core.h
+index 7dd613e..beb31f0 100644
+--- a/librz/include/rz_core.h
++++ b/librz/include/rz_core.h
+@@ -370,6 +370,7 @@ struct rz_core_t {
+ 	bool binat;
+ 	bool fixedbits; // will be true when using @b:
+ 	bool fixedarch; // will be true when using @a:
++	ut32 arch_changes; ///< counts how often the arch, bits, cpu or os was set
+ 	bool fixedblock;
+ 	char *table_query;
+ 	struct rz_core_t *c2;
