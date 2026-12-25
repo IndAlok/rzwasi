@@ -379,5 +379,146 @@
     "3": "invalid",
     "4": "unknown",
     "5": "exit"
+  },
+  "contract": {
+    "pointers": "A returned pointer belongs to the session. It is valid until the next call of any function with that session. Copy the data before, and never free it.",
+    "memory": "Memory grows during a call. Read `HEAPU8` again after each one.",
+    "handles": "One live core per module. A closed or unknown handle makes a call return 0, an empty text or a null pointer.",
+    "reset": "`open_file`, `open_raw`, `open_raw64` and `load_project` start a new core under the same handle. Names, flags, analysis and settings of the old one are gone.",
+    "exceptions": "After an exception from any call the module is not usable. Load a new one. An allocation below 1 GiB that fails ends with an \"out of memory\" exception.",
+    "functions": {
+      "rzweb_create_session": {
+        "since": 1,
+        "returns": "a new positive handle, or 0",
+        "about": "Starts the one live core of a module. After 0 read `get_last_error(0)`. A handle is never used twice. Load the module again when the handles run out."
+      },
+      "rzweb_close_session": {
+        "since": 1,
+        "returns": "1, or 0 for an unknown handle",
+        "about": "Frees the core and every text it returned. The handle is stale afterwards, and calls with it fail."
+      },
+      "rzweb_get_last_error": {
+        "since": 1,
+        "returns": "text of the session",
+        "about": "Why the last call failed. It is also set when a command logged an error and still reports success, such as a refused `e`."
+      },
+      "rzweb_open_file": {
+        "since": 1,
+        "returns": "1 or 0",
+        "about": "Opens a path of MEMFS and detects its format. It resets the core."
+      },
+      "rzweb_open_raw": {
+        "since": 2,
+        "returns": "1 or 0",
+        "about": "Opens a path as raw data with architecture, bits, byte order and base. It resets the core. Use `open_raw64` for a base above 2^53."
+      },
+      "rzweb_map_raw": {
+        "since": 2,
+        "returns": "1 or 0",
+        "about": "Maps a slice of the raw file. A slice with offset zero resizes the first mapping. Use `map_raw64` for addresses above 2^53."
+      },
+      "rzweb_set_write_mode": {
+        "since": 1,
+        "returns": "1 or 0",
+        "about": "Opens the file for writing, or for reading again."
+      },
+      "rzweb_commit_changes": {
+        "since": 1,
+        "returns": "1 or 0",
+        "about": "Writes the cached changes into the file."
+      },
+      "rzweb_file_changed": {
+        "since": 2,
+        "returns": "1 or 0",
+        "about": "Drops cached code and views. Call it after the page itself wrote to the open file in MEMFS."
+      },
+      "rzweb_get_file_size": {
+        "since": 1,
+        "returns": "the size, or 0",
+        "about": "The size of the open file. Use `get_file_size64` above 2 GiB."
+      },
+      "rzweb_cmd": {
+        "since": 1,
+        "returns": "text of the session",
+        "about": "Runs a command and returns its whole output. An empty text does not tell failure from silence, `get_command_status` does."
+      },
+      "rzweb_get_seek": {
+        "since": 1,
+        "returns": "text of the session",
+        "about": "The current address."
+      },
+      "rzweb_autocomplete": {
+        "since": 1,
+        "returns": "text of the session",
+        "about": "JSON with the completions. Positions are offsets in UTF-8 bytes. A limit below 1 means 12."
+      },
+      "rzweb_get_command_catalog": {
+        "since": 1,
+        "returns": "text of the session",
+        "about": "JSON with every command and its help."
+      },
+      "rzweb_save_project": {
+        "since": 1,
+        "returns": "1 or 0",
+        "about": "Saves the project to a path of MEMFS, compressed on request."
+      },
+      "rzweb_load_project": {
+        "since": 1,
+        "returns": "1 or 0",
+        "about": "Resets the core and loads a project (`Po`). With `load_bin_io` it opens the file of the project too."
+      },
+      "rzweb_apply_project": {
+        "since": 1,
+        "returns": "1 or 0",
+        "about": "Puts a project onto the file that is open (`Poo`). It keeps the core."
+      },
+      "rzweb_open_raw64": {
+        "since": 2,
+        "returns": "1 or 0",
+        "about": "`open_raw` with the base as decimal or 0x text. An empty architecture opens the detected format at that base, like `rizin -B`."
+      },
+      "rzweb_map_raw64": {
+        "since": 2,
+        "returns": "1 or 0",
+        "about": "`map_raw` with the address as decimal or 0x text. The whole mapping has to fit into 64 bits."
+      },
+      "rzweb_abi_version": {
+        "since": 2,
+        "returns": "the number",
+        "about": "The version of this file. A module without it has only the functions since 1, and the status of a command is unknown there."
+      },
+      "rzweb_get_file_size64": {
+        "since": 2,
+        "returns": "text of the session, empty on failure",
+        "about": "The size as decimal text."
+      },
+      "rzweb_get_command_status": {
+        "since": 2,
+        "returns": "a number of `commandStatus`",
+        "about": "The status of the last command."
+      },
+      "rzweb_get_output_size": {
+        "since": 2,
+        "returns": "the bytes, or -1",
+        "about": "The size of the last output before it was cut. The limit does not make the allocation inside of rizin smaller."
+      },
+      "rzweb_cmd_checked": {
+        "since": 2,
+        "returns": "bytes of the session, or a null pointer",
+        "about": "Runs a command and returns at most `max_bytes` of its output. Copy `min(limit, size)` bytes with `get_output_size`, because the output can contain zeroes. It is cut when the size is larger."
+      },
+      "rzweb_query": {
+        "since": 2,
+        "returns": "bytes of the session, or a null pointer",
+        "about": "`cmd_checked` for a read. It restores `asm.arch`, `asm.bits` and `io.va`, which decoding an address with a hint changes."
+      }
+    },
+    "hooks": {
+      "Module.breakRequested": {
+        "since": 2,
+        "returns": "1 to stop",
+        "about": "Called where rizin would notice ctrl-c. Some commands, such as `izzj` and `aflj`, never ask."
+      }
+    }
   }
 }
