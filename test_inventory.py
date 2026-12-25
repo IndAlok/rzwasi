@@ -4,7 +4,8 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from commands import with_plain_names
-from inventory import (HOST, architecture_records, assertions, classify, compare_previous, comparisons, coverage, declarations,
+from compare import REGISTER
+from inventory import (HOST, architecture_records, assertions, assign, classify, compare_previous, comparisons, coverage, declarations,
                        records, totals)
 from verify_runtime import TOOLS
 
@@ -87,6 +88,21 @@ class InventoryTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 comparisons(bad, {'tiny': '1'}, 'id')
 
+    def test_a_file_speaks_for_its_reader(self):
+        found = comparisons(lines(cell('program', 'open', 'iIj', name='answer.luac'), cell('opened', 'open', 'iIj', name='answer.luac'),
+                                  cell('known', 'open', 'the reader', name='answer.luac')), {'answer.luac': '1'}, 'id')
+        self.assertEqual(list(found), ['plugin.binary/luac'])
+        self.assertEqual(classify('plugin.binary/luac', {}, {}, found['plugin.binary/luac']),
+                         ('verified', 'Opens answer.luac and says the same as native: iIj'))
+
+    def test_each_item_has_an_owner(self):
+        reason, entry = next(item for item in REGISTER.items() if item[1]['owner'] == 'signatures')
+        rows = {'a': dict(status='verified'), 'b': dict(status='unverified'), 'c': dict(status='unsupported'),
+                'd': dict(status='partial', checks=[check('equal'), check('different', reason=reason)])}
+        assign(rows)
+        self.assertEqual([(row['owner'], row.get('review')) for row in rows.values()],
+                         [('rzwasi', None), ('rzwasi', '0.10.0'), ('browser', '0.10.0'), ('signatures', entry['review'])])
+
     def test_items_use_known_outcomes(self):
         proofs = {'command/a': [check('equal'), check('unavailable'), check('empty')], 'command/b': [check('empty')],
                   'command/c': [check('equal'), check('expected', reason='on purpose')]}
@@ -136,6 +152,10 @@ class InventoryTests(unittest.TestCase):
             rows = records({}, {}, run(), {'databases': []}, 'id', funcs)
             self.assertEqual((rows['project/rzdb']['status'], rows['project/rzdb']['reason']), ('verified', 'saved'))
             self.assertEqual(coverage(rows)['cli/tools']['verified'], 7)
+            # every program of the native release has a row.
+            programs = 'rizin rz-ar rz-asm rz-ax rz-bin rz-diff rz-find rz-gg rz-hash rz-run rz-sign rz-test'.split()
+            self.assertEqual(sorted(row for row in rows if row.startswith('tool/')), ['tool/' + program for program in programs])
+            self.assertEqual(rows['tool/rz-run']['status'], 'unsupported')
             self.assertEqual(rows['tool/rz-ax']['reason'], 'one case, another')
             self.assertEqual(rows['tool/rz-ax']['checks'][0]['command'], 'rz-ax -a x')
             damaged = run()
