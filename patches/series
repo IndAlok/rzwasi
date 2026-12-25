@@ -32,3 +32,4 @@ rizin-0.9.1-emulated-writes.patch
 rizin-0.9.1-nesting-limit.patch
 rizin-0.9.1-search-cancel.patch
 rizin-0.9.1-cached-edits.patch
+rizin-0.9.1-operand-tables.patch
