@@ -128,7 +128,7 @@ node test-tools.cjs dist ./tiny
 node smoke.cjs dist ./tiny
 ```
 
-Use the Linux x86-64 ELF fixture from the build workflow for the last three commands. The CLI tests run each of the seven tools on at least two inputs, check that the host input is unchanged, and exercise missing files, bad arguments and mismatched assets. The session smoke test also checks the embedded type and calling convention data.
+Use the Linux x86-64 ELF fixture from the [package workflow](.github/workflows/package.yml) for the last three commands. The CLI tests run each of the seven tools on at least two inputs, check that the host input is unchanged, and exercise missing files, bad arguments and mismatched assets. The session smoke test also checks the embedded type and calling convention data.
 
 The build verifies both the distribution and a newly written archive before replacing a previous ZIP. To repackage an existing build, run `python3 verify_runtime.py dist rizin-0.9.1-wasm.zip`. Only the seven tool pairs, manifest and version are included. ZIP entries use fixed timestamps and modes for reproducible packaging. Verify the archive directly with `python3 verify_runtime.py rizin-0.9.1-wasm.zip`.
 

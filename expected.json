@@ -52,8 +52,8 @@
      "pdf @ functions": "3b9a1249c1406294df65c466ef4d45ff5d17bf075b27f6e422fd3d08fa3d7ded",
      "pdfj @ functions": "168995b2bcdaf16ca332e31d60c0880afe45b4fabf37fb6562b990fd85ae2a1b",
      "pdfs @ functions": "dba75d1444afef433442997a82312ee3773fe30c8da67cd063ff465948e358f6",
-     "aoj 8": "659e64c1bd534bb6db6ff2cc1adad9ff516fda84df661bb4d7a6ac2c15e03c56",
-     "aoj 8 @ functions": "e026a3a8baa4ce7c26cc1e84e7eed056f8da159bd167aa11a5c508aab86601c1"
+     "aoj 8": "4c1a77c298cd0d3c585ea0ec57d543279a361012aa7761256b7ab5f0fa988ba9",
+     "aoj 8 @ functions": "86a416a83a372dee6c7a9fc14147d323accd4f590b82a2f1b8b78578b106ec01"
     },
     "aaa": {
      "afl": "0x0000006a    4 34   -> 33   entry0\n0x0000008e    1 25           sym.fcn.1\n0x000000a9    7 24           sym.fcn.2\n0x000000c3    1 53           sym.fcn.3\n0x000000fa    1 6            sym.fcn.4\n",
@@ -82,8 +82,8 @@
      "pdf @ functions": "d016f8d1042ab9f45f18223b7c4845596f1a6d77b5909c0ad1d2d503836659a2",
      "pdfj @ functions": "dae88f8fcf009b6bab2f5c96c506d9a29883e7854cd59ce60ccd966d28041f2a",
      "pdfs @ functions": "70f15ef36e7561768943f831201beb23f4820eedd709de8691d61eaf75b8c04b",
-     "aoj 8": "659e64c1bd534bb6db6ff2cc1adad9ff516fda84df661bb4d7a6ac2c15e03c56",
-     "aoj 8 @ functions": "9fce25e67cef422672627c286289dbad8e0fab3eaafb663732f0cd443e87075f"
+     "aoj 8": "4c1a77c298cd0d3c585ea0ec57d543279a361012aa7761256b7ab5f0fa988ba9",
+     "aoj 8 @ functions": "25ccf518f1236c14ffa5c1598837497a258cb8b1fcebec1132be5ab86702a12b"
     },
     "aaaa": {
      "afl": "0x0000006a    4 34   -> 33   entry0\n0x0000008e    1 25           sym.fcn.1\n0x000000a9    7 24           sym.fcn.2\n0x000000c3    1 53           sym.fcn.3\n0x000000fa    1 6            sym.fcn.4\n",
@@ -112,8 +112,8 @@
      "pdf @ functions": "a546aba8335836278cfa2f866abcd64d9a00e149fe1e28beaa351219d28a4d18",
      "pdfj @ functions": "3ee5e527a4da0444917b3de6b563aa458af1563563fc20071ddff3a3aa5e32fd",
      "pdfs @ functions": "e2c2dbbb1bb18ba1d0e55bad8e51155a9e8c9a7346ac9c659cb089b1df0407f7",
-     "aoj 8": "659e64c1bd534bb6db6ff2cc1adad9ff516fda84df661bb4d7a6ac2c15e03c56",
-     "aoj 8 @ functions": "b7efd3e6e197e24330b68848edb6407d1288bcfe7ae20fa798551b80b5c59ef5"
+     "aoj 8": "4c1a77c298cd0d3c585ea0ec57d543279a361012aa7761256b7ab5f0fa988ba9",
+     "aoj 8 @ functions": "3beb166cc898b811dd0e8310ab85736ffcdfaf3f0a24709a8dd9d2cdb38562da"
     },
     "again": {
      "aflj": "92864c92e77aa565048115d8889a156997a5ee1409a995fe45d9dd8f874d6798"
@@ -146,14 +146,14 @@
   "resume": {
    "flow.wasm": {
     "aa": {
-     "Ps": "88ba9918a7485a1d961d28fdc963be3dbd53344bef379c490054f0ebcfd1c703"
+     "Ps": "084f9f4dcd9744e354812a92a7e8f34e6feebce98ddb9dd59763ac9178a6cafb"
     },
     "restored": {
      "pd 8": "db592d432b922f746a7062eccacba870e193d23b976bde050067a2df2ebfc07f",
      "pdj 8": "1aa7a81b97bdda8f32b0337aa2029e355c966a06ea187459f485ea5ff08f8851",
      "pDj 8": "26eaa21a8d8f10f5e5c3de6f7c2058079619e1c13935f7edc7feb5d61bc59fac",
      "pdfj": "6e75c99c7a7cd7ef57af8ce376b57a068f7b97366aa3855a0fb84e3b622302aa",
-     "aoj 8": "659e64c1bd534bb6db6ff2cc1adad9ff516fda84df661bb4d7a6ac2c15e03c56",
+     "aoj 8": "4c1a77c298cd0d3c585ea0ec57d543279a361012aa7761256b7ab5f0fa988ba9",
      "agf json": "65a10240ae99472a9807826c8da8e10e8465d10a5570c7baf51d0f1d069a6804"
     },
     "aaa": {
@@ -167,7 +167,7 @@
      "pdj 8": "1aa7a81b97bdda8f32b0337aa2029e355c966a06ea187459f485ea5ff08f8851",
      "pDj 8": "26eaa21a8d8f10f5e5c3de6f7c2058079619e1c13935f7edc7feb5d61bc59fac",
      "pdfj": "d2738049a61cb075dd2c00ee4857bb169e54f877bdbdcd051391fabfef968581",
-     "aoj 8": "659e64c1bd534bb6db6ff2cc1adad9ff516fda84df661bb4d7a6ac2c15e03c56",
+     "aoj 8": "4c1a77c298cd0d3c585ea0ec57d543279a361012aa7761256b7ab5f0fa988ba9",
      "agf json": "f48389756a3ae2e3c4487ea74040371a95ecca7618cee980767a0d085a04f57a"
     },
     "aaaa": {
@@ -181,7 +181,7 @@
      "pdj 8": "1aa7a81b97bdda8f32b0337aa2029e355c966a06ea187459f485ea5ff08f8851",
      "pDj 8": "26eaa21a8d8f10f5e5c3de6f7c2058079619e1c13935f7edc7feb5d61bc59fac",
      "pdfj": "d2738049a61cb075dd2c00ee4857bb169e54f877bdbdcd051391fabfef968581",
-     "aoj 8": "659e64c1bd534bb6db6ff2cc1adad9ff516fda84df661bb4d7a6ac2c15e03c56",
+     "aoj 8": "4c1a77c298cd0d3c585ea0ec57d543279a361012aa7761256b7ab5f0fa988ba9",
      "agf json": "f48389756a3ae2e3c4487ea74040371a95ecca7618cee980767a0d085a04f57a"
     }
    },
@@ -223,20 +223,16 @@
      "pd 2 @ function": "acc6574814dbfaa4286f2b8327086a9b139b143ab23851d45d565614ffaa8ec9"
     },
     "hinted": {
-     "ahl": "ac8e03d3e02d3914c5341940dd362595c188ba37a1f6f6c1522b13b19df50653",
-     "ahlj": "751e855878cd3ca1249b39b3567d5a13deef324899c9ff15f95ec9acffa0184f",
      "pdj 3 @ function": "f414fc9ce80270e299857890d7822beff392d9ee2052b969dd9bb25d9ec666fa",
      "pd 3 @ function": "c9d74ae794e11adc0814d7e22a4550c9bf1992f346f8926cf1fba0c7a64e2c85"
     },
     "linked": {
-     "Ps": "dcc740752b6f3034387ae5caf7700dd4481e2c465ca713ca1f3affa5cf7e0a0d",
+     "Ps": "ec046b14ab484401ba97362019a52a1960a99d38e8ba217fc9f05b381b9e5ac9",
      "axl": "93446eefa3fb4b99eb1ea44ba8bcab1af6206c1a3893e1e9e765604f24db4e43",
      "axlj": "f75882e3efda45d11b9f9ae86236c5faac9bac3905c98f7f5a1eb60e920899af"
     },
     "restored": {
      "pdf @ function": "f3165fbfaa438f596c5c75cf662bbbc2267feea667e3fe5866c67f39c19446f4",
-     "ahl": "ac8e03d3e02d3914c5341940dd362595c188ba37a1f6f6c1522b13b19df50653",
-     "ahlj": "751e855878cd3ca1249b39b3567d5a13deef324899c9ff15f95ec9acffa0184f",
      "pd 3 @ function": "5e37253d18d115c58f656b11f8c86968d7feea06bbb19cd068a849a22603514e",
      "pdj 3 @ function": "b73e1c50695c436de2aa59c9b29aca1296e25d86d99cf993866e96a45ee6b1d1"
     }
@@ -249,12 +245,7 @@
      "pdj 2 @ function": "d0a92159ff5d784226b795dc1880da51915453438d7311222974b5567f3f7feb"
     },
     "hinted": {
-     "ahl": "c57a73eca1ad160434648ada35202e83ffa11303303270a5df19ff6ae9920560",
-     "ahlj": "622f9217c2e1c8c3561e35b015e0b11c52efb446390d888248bec3061fe58e84",
      "pdj 3 @ function": "0fb0c8288b3941f271634f7d0292304b4f4af507dcde2f01af94139e881ecd56"
-    },
-    "linked": {
-     "Ps": "8a7811b3b17c8dfafc77912824521131da180007fa9314abb66c1e8c078dfdb1"
     }
    }
   }
@@ -610,6 +601,29 @@
    "functions.elf": {
     "open": {
      "e io.cache=true; aaa; wc": "0 \u00000 \u00000 "
+    }
+   }
+  }
+ },
+ "The analysis of WebAssembly leaves no hints of its own in the project": {
+  "edits": {
+   "constant.wasm": {
+    "hinted": {
+     "ahl": " 0x00000022 => high=true opcode='nothing'\n 0x00000023 => immbase=10\n",
+     "ahlj": "[{\"addr\":34,\"high\":true,\"opcode\":\"nothing\"},{\"addr\":35,\"immbase\":10}]\n"
+    },
+    "linked": {
+     "Ps": "-0x24={\"jump\":18446744073709551615}\n-0xffffffffffffffff={\"jump\":36}"
+    }
+   },
+   "flow.wasm": {
+    "hinted": {
+     "ahl": " 0x0000006a => high=true opcode='nothing'\n 0x0000006b => immbase=10\n",
+     "ahlj": "[{\"addr\":106,\"high\":true,\"opcode\":\"nothing\"},{\"addr\":107,\"immbase\":10}]\n"
+    },
+    "restored": {
+     "ahl": " 0x0000006a => high=true opcode='nothing'\n 0x0000006b => immbase=10\n",
+     "ahlj": "[{\"addr\":106,\"high\":true,\"opcode\":\"nothing\"},{\"addr\":107,\"immbase\":10}]\n"
     }
    }
   }
