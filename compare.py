@@ -8,7 +8,7 @@ from collections import Counter, namedtuple
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from hashlib import sha256
-from itertools import cycle, groupby
+from itertools import cycle, groupby, product
 import json
 import os
 from pathlib import Path
@@ -487,13 +487,6 @@ def renamed(name, signature, steps, official, project):
     return shown, {key: (answer, 'A renamed function keeps the signature from its debug information') for key, answer in known.items()}
 
 
-def widened(steps, official):
-    """hue_e has a value that needs 64 bits. the pinned release counts 32 for every enum."""
-    size = b'"type":"hue_e","kind":"enum","size":%d'
-    return {step[:2]: (written([theirs.text.replace(size % 32, size % 64)]), 'An enum with a value above 32 bits has 64')
-            for step, theirs in zip(steps, official) if size % 32 in theirs.text}
-
-
 def through_project(engines, suite, sample, before, after, recorded, marks=[], debugged=None):
     """run steps and save. then both programs open the project of the browser, save it again and run more steps. debugged is
     the name and signature of a function with debug information that is renamed."""
@@ -511,7 +504,7 @@ def through_project(engines, suite, sample, before, after, recorded, marks=[], d
             shown, known = renamed(*debugged, before, official, native)
             recorded = {**known, **recorded}
         browser = engines.browser(sample, [*first, f'@project {path}'])
-        yield from rows(suite, before, engines.with_status(official, sample, first), browser[:len(first)], {**widened(before, official), **recorded})
+        yield from rows(suite, before, engines.with_status(official, sample, first), browser[:len(first)], recorded)
         if len(browser) <= len(first):
             raise ValueError('The browser engine did not save the project')
         yield saved(before[-1].stage, native, browser[-1])
@@ -524,7 +517,7 @@ def through_project(engines, suite, sample, before, after, recorded, marks=[], d
         if browser:
             yield saved('restored', native, browser.pop(0))
         kept = opened(names, after, official, shown[len(first) + 1:], browser)
-        yield from rows(suite, after, engines.with_status(official, sample, second, '--resume', path), browser, {**kept, **widened(after, official), **recorded})
+        yield from rows(suite, after, engines.with_status(official, sample, second, '--resume', path), browser, {**kept, **recorded})
 
 
 def edits(engines, sample, recorded):
@@ -754,7 +747,45 @@ def completion(engines, sample, recorded):
     yield from rows('completion', steps, engines.adapter(sample, commands), engines.browser(sample, commands), recorded)
 
 
-SUITES = dict(reports=reports, resume=resume, edits=edits, own=own, debug=debug, writes=writes, settings=settings, completion=completion)
+def architecture_records(reports):
+    # rizin 0.9.1 writes the members of an object inside array brackets.
+    # accept this one envelope only when the independent quiet list agrees.
+    raw = reports['Laj'].strip()
+    if raw.startswith('["') and raw.endswith(']'):
+        raw = '{' + raw[1:-1] + '}'
+    rows = json.loads(raw)
+    names = reports['Laq'].split()
+    if not isinstance(rows, dict) or sorted(rows) != sorted(names) or not rows:
+        raise ValueError('Architecture catalog differs from Laq')
+    for name, rec in rows.items():
+        cpus = json.loads(reports['Lacj ' + name])
+        if not isinstance(cpus, list) or not all(isinstance(cpu, str) for cpu in cpus):
+            raise ValueError('Invalid CPU catalog for ' + name)
+        yield name, dict(bits=[int(n) for n in rec['bits'].split()], features=rec['features'],
+                         cpus=sorted(cpus), license=rec.get('license'))
+
+
+def targets(engines, sample, recorded):
+    """random bytes read as code of every architecture, with each width, byte order and processor."""
+    if sample.name != 'random.bin':
+        return
+    lists = lambda commands: dict(zip(commands, (answer.text.decode() for answer in engines.official(sample, commands)), strict=True))
+    catalog = lists(['Laj', 'Laq'])
+    catalog.update(lists(['Lacj ' + name for name in catalog['Laq'].split()]))
+    for name, about in architecture_records(catalog):
+        if 'd' not in about['features']:
+            continue
+        # the pinned release crashes when it describes a conditional call of the z80.
+        steps, reports = [], ['pd 48', 'pi 48'] if name == 'z80' else ['pdj 48 @! 1024', 'aoj 24']
+        for bits, order, cpu in product(about['bits'], ('little', 'big'), about['cpus'] or ['']):
+            chosen = f"e asm.arch={name}; e asm.cpu={cpu}; e asm.bits={bits}; e cfg.bigendian={'true' if order == 'big' else 'false'}"
+            steps += [Step('open', f'{name} {bits} {order} {cpu}'.strip(), f'{chosen}; {report}') for report in reports]
+        commands = [step.command for step in steps]
+        reference = [Answer(status, text) for (status, _), (_, text) in zip(engines.adapter(sample, commands), engines.official(sample, commands))]
+        yield from rows('targets', steps, reference, engines.browser(sample, commands), recorded)
+
+
+SUITES = dict(reports=reports, targets=targets, resume=resume, edits=edits, own=own, debug=debug, writes=writes, settings=settings, completion=completion)
 
 
 def tally(counts):

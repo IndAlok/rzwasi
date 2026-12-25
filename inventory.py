@@ -9,7 +9,7 @@ import re
 import sys
 
 from commands import SKIPPED, with_plain_names
-from compare import Engines, digest
+from compare import Engines, architecture_records, digest
 from matrix import load
 from verify_runtime import TOOLS, verify
 
@@ -18,24 +18,6 @@ PLUGINS = {'Llj': 'language', 'LCj': 'crypto', 'Lcj': 'core', 'Ldj': 'debugger',
 LISTS = ['?*j', 'elJ', 'Laj', 'Laq', *PLUGINS]
 STATUSES = ('verified', 'partial', 'unverified', 'unsupported', 'regression')
 HOST = 'Host programs and native plug-ins cannot run in this build'
-
-
-def architecture_records(reports):
-    # rizin 0.9.1 writes the members of an object inside array brackets.
-    # accept this one envelope only when the independent quiet list agrees.
-    raw = reports['Laj'].strip()
-    if raw.startswith('["') and raw.endswith(']'):
-        raw = '{' + raw[1:-1] + '}'
-    rows = json.loads(raw)
-    names = reports['Laq'].split()
-    if not isinstance(rows, dict) or sorted(rows) != sorted(names) or not rows:
-        raise ValueError('Architecture catalog differs from Laq')
-    for name, rec in rows.items():
-        cpus = json.loads(reports['Lacj ' + name])
-        if not isinstance(cpus, list) or not all(isinstance(cpu, str) for cpu in cpus):
-            raise ValueError('Invalid CPU catalog for ' + name)
-        yield name, dict(bits=[int(n) for n in rec['bits'].split()], features=rec['features'],
-                         cpus=sorted(cpus), license=rec.get('license'))
 
 
 def declarations(reports):
@@ -79,6 +61,8 @@ def subject(suite, cmd, row):
         return 'setting/' + cmd[2:]
     if suite == 'completion':
         return 'abi/rzweb_autocomplete'
+    if suite == 'targets':
+        return 'architecture/' + cmd.split()[0]
     return 'command/' + row.get('command', cmd.split()[0])
 
 
@@ -154,6 +138,9 @@ def classify(key, wasm, native, checks):
     if by['equal'] and kind == 'setting':
         changed = any('changed' in check['stage'] for check in by['equal'])
         return 'verified', 'The first value' + (' and a changed one match' if changed else ' matches') + ' native'
+    if by['equal'] and kind == 'architecture':
+        forms = listed(check['command'].split(' ', 1)[1] for check in by['equal'])
+        return 'verified', f"Random bytes are decoded as in native in {len(by['equal'])} combinations of bits, byte order and processor: {forms}"
     if by['equal']:
         forms = listed(re.sub(' @ .*', '', check['command']) for check in by['equal'])
         return 'verified', f"Matches native in {len({check['fixture'] for check in by['equal']})} of the samples: {forms}"
@@ -163,6 +150,8 @@ def classify(key, wasm, native, checks):
         return 'unverified', 'No example prints or changes anything in either engine'
     if kind == 'setting':
         return 'unverified', 'Settings about the host, processes, commands to run and the decompiler are not compared'
+    if kind == 'architecture' and 'd' not in wasm['features']:
+        return 'unverified', 'It only assembles, and no assembler is compared'
     if kind == 'command' and (skipped := next((why for why, pattern in SKIPPED.items() if re.match(pattern, name)), None)):
         return 'unverified', 'Not compared: ' + skipped
     return 'unverified', 'Matching declarations alone do not test behavior'

@@ -51,7 +51,7 @@ compare() {
 }
 part reports compare --suite reports > "$reports/matrix.jsonl" || failed=1
 part projects compare --suite edits --suite resume >> "$reports/matrix.jsonl" || failed=1
-part others compare --suite own --suite debug --suite writes --suite settings --suite completion >> "$reports/matrix.jsonl" || failed=1
+part others compare --suite targets --suite own --suite debug --suite writes --suite settings --suite completion >> "$reports/matrix.jsonl" || failed=1
 part commands python3 "$port/commands.py" "$RZWEB_NATIVE" "$RZWEB_WASM_DIR" \
     "$RZWEB_FIXTURES"/{functions.elf,tiny,pe64.exe} > "$reports/commands.jsonl" || failed=1
 part coverage python3 "$port/matrix.py" "$reports/matrix.jsonl" "$reports/commands.jsonl" \
