@@ -6,7 +6,6 @@ rizin-0.9.1-security.patch
 rizin-0.9.1-trace-state.patch
 rizin-0.9.1-header-status.patch
 rizin-0.9.1-type-constants.patch
-rizin-0.9.1-wasm32.patch
 rizin-0.9.1-pipe-status.patch
 rizin-0.9.1-tasks.patch
 rizin-0.9.1-grep-scope.patch
