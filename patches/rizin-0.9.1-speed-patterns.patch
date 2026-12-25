@@ -1,0 +1,18 @@
+diff --git a/librz/search/bytepat.c b/librz/search/bytepat.c
+index c0eaa30..fa018c5 100644
+--- a/librz/search/bytepat.c
++++ b/librz/search/bytepat.c
+@@ -107,7 +107,12 @@ RZ_API bool rz_search_pattern(RzSearch *s, ut64 from, ut64 to) {
+ 			addr += nr;
+ 			moar = 0;
+ 			for (i = 0; i < nr; i++) {
+-				if (!memcmp(&block[i], sblk, patlen) && !is_fi_present(root, sblk, patlen)) {
++				const ut8 *next = memchr(&block[i], sblk[0], nr - i);
++				if (!next) {
++					break;
++				}
++				i = next - block;
++				if (!memcmp(next, sblk, patlen) && !is_fi_present(root, sblk, patlen)) {
+ 					if (cnt == 0) {
+ 						add_fi(root, sblk, patlen);
+ 						pcnt++;
