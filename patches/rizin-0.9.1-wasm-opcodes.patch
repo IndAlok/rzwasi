@@ -1,5 +1,9 @@
 diff --git a/librz/arch/isa/wasm/wasm.c b/librz/arch/isa/wasm/wasm.c
+<<<<<<< HEAD:patches/rizin-0.9.1-wasm-opcodes.patch
 index d015474..9f00598 100644
+=======
+index 785815d..90e8ebb 100644
+>>>>>>> be5ed75 (engine: build.sh --native makes the reference, the patches belong to the pinned commit, checks for stops and the interpreter of aIa):patches/wasm-opcodes.patch
 --- a/librz/arch/isa/wasm/wasm.c
 +++ b/librz/arch/isa/wasm/wasm.c
 @@ -18,6 +18,11 @@ static WasmOpDef opcodes[256] = {
@@ -48,7 +52,7 @@ index d015474..9f00598 100644
  	[WASM_OP_I32ATOMICLOAD16U] = { "i32.atomic.load16_u", 3, 3 },
  	[WASM_OP_I64ATOMICLOAD8U] = { "i64.atomic.load8_u", 3, 3 },
  	[WASM_OP_I64ATOMICLOAD16U] = { "i64.atomic.load16_u", 3, 3 },
-@@ -557,7 +572,121 @@ err:
+@@ -557,6 +572,120 @@ err:
  }
  #endif
  
@@ -81,7 +85,6 @@ index d015474..9f00598 100644
 +	return n;
 +}
 +
- // disassemble an instruction from the given buffer.
 +// sign extension, saturating conversions, bulk memory and table access.
 +static bool dis_newer_op(WasmOp *op, RzStrBuf *sb, const ut8 *buf, int buf_len) {
 +	static const char *extend[] = { "i32.extend8_s", "i32.extend16_s", "i64.extend8_s", "i64.extend16_s", "i64.extend32_s" };
@@ -167,11 +170,16 @@ index d015474..9f00598 100644
 +	return true;
 +}
 +
+ // disassemble an instruction from the given buffer.
  RZ_IPI int wasm_dis(WasmOp *op, const unsigned char *buf, int buf_len) {
  	RzStrBuf *sb = rz_strbuf_new("");
+<<<<<<< HEAD:patches/rizin-0.9.1-wasm-opcodes.patch
  	if (!op) {
 @@ -576,8 +705,11 @@ RZ_IPI int wasm_dis(WasmOp *op, const unsigned char *buf, int buf_len) {
  		goto err;
+=======
+@@ -577,8 +706,11 @@ RZ_IPI int wasm_dis(WasmOp *op, const unsigned char *buf, int buf_len) {
+>>>>>>> be5ed75 (engine: build.sh --native makes the reference, the patches belong to the pinned commit, checks for stops and the interpreter of aIa):patches/wasm-opcodes.patch
  	}
  	op->failed = false;
 +	op->handler = UT32_MAX;

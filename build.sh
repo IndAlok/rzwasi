@@ -5,7 +5,7 @@
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DEFAULT_VERSION=$(cat "${SCRIPT_DIR}/VERSION" 2>/dev/null | tr -d '\r\n' || echo "0.9.1")
+DEFAULT_VERSION=$(cat "${SCRIPT_DIR}/VERSION" 2>/dev/null | tr -d '\r\n' || echo "0.10.0")
 RIZIN_VERSION="${RIZIN_VERSION:-$DEFAULT_VERSION}"
 OUTPUT_DIR="${OUTPUT_DIR:-}"
 BUILD_JOBS="${BUILD_JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}"
@@ -140,6 +140,7 @@ PY
     print_success "jsdec static library ready"
 }
 
+NATIVE=0
 while [[ $# -gt 0 ]]; do
     case $1 in
         -v|--version) RIZIN_VERSION="$2"; shift 2 ;;
@@ -147,7 +148,8 @@ while [[ $# -gt 0 ]]; do
         -j|--jobs) BUILD_JOBS="$2"; shift 2 ;;
         -c|--clean) shift ;; # every run starts clean
         --jsdec) ENABLE_JSDEC=1; shift ;;
-        -h|--help) echo "Usage: $0 [-v VER] [-o DIR] [-j N] [-c] [--jsdec] [-h]"; exit 0 ;;
+        --native) NATIVE=1; shift ;; # the reference of the comparisons
+        -h|--help) echo "Usage: $0 [-v VER] [-o DIR] [-j N] [-c] [--jsdec|--native] [-h]"; exit 0 ;;
         *) print_error "Unknown option: $1"; exit 1 ;;
     esac
 done
@@ -155,6 +157,7 @@ done
 if [ -z "$OUTPUT_DIR" ]; then
     OUTPUT_DIR="$SCRIPT_DIR/dist"
     if [ "$ENABLE_JSDEC" = 1 ]; then OUTPUT_DIR="$SCRIPT_DIR/dist-jsdec"; fi
+    if [ "$NATIVE" = 1 ]; then OUTPUT_DIR="$SCRIPT_DIR/reference"; fi
 fi
 OUTPUT_DIR=$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve())' "$OUTPUT_DIR")
 
@@ -163,6 +166,7 @@ SOURCE_DIR="${SCRIPT_DIR}/.rizin-src"
 if [ "$RIZIN_VERSION" = nightly ]; then SOURCE_DIR="${SCRIPT_DIR}/.rizin-nightly"; fi
 # the patched copy, made again by every run.
 RIZIN_DIR="${SCRIPT_DIR}/.rizin-build"
+if [ "$NATIVE" = 1 ]; then RIZIN_DIR="${SCRIPT_DIR}/.rizin-native"; fi
 BUILD_DIR="${RIZIN_DIR}/build-wasm"
 JSDEC_DIR="${SCRIPT_DIR}/.jsdec-src"
 # Static archive the jsdec WASM objects are bundled into; the rizin link step
@@ -178,14 +182,16 @@ else
 fi
 echo ""
 
-if ! command -v emcc &> /dev/null; then
-    print_error "Emscripten not found. Install emsdk first."
-    exit 1
-fi
-print_status "Emscripten: $(emcc --version | head -1)"
-if [ "$(emcc -dumpversion | tr -d '\r')" != "$EMSDK_VERSION" ]; then
-    print_error "Expected Emscripten ${EMSDK_VERSION}. Run ./setup.sh install, or set EMSDK_VERSION to build with another one."
-    exit 1
+if [ "$NATIVE" != 1 ]; then
+    if ! command -v emcc &> /dev/null; then
+        print_error "Emscripten not found. Install emsdk first."
+        exit 1
+    fi
+    print_status "Emscripten: $(emcc --version | head -1)"
+    if [ "$(emcc -dumpversion | tr -d '\r')" != "$EMSDK_VERSION" ]; then
+        print_error "Expected Emscripten ${EMSDK_VERSION}. Run ./setup.sh install, or set EMSDK_VERSION to build with another one."
+        exit 1
+    fi
 fi
 
 if [ ! -d "${SOURCE_DIR}/.git" ]; then
@@ -243,10 +249,23 @@ cp "${SOURCE_DIR}"/subprojects/packagecache/* subprojects/packagecache/
 for name in "${archives[@]}"; do meson subprojects download "$name" >/dev/null; done
 print_success "Source tree ready"
 
+# the same sources without a patch, as static programs with their libraries and headers.
+if [ "$NATIVE" = 1 ]; then
+    print_status "Building the native reference..."
+    # musl has no headers of the kernel.
+    mkdir kernel
+    ln -s /usr/include/linux /usr/include/asm-generic "/usr/include/$(uname -m)-linux-gnu/asm" kernel/
+    printf "[binaries]\nc = '%s'\n[built-in options]\nc_args = ['-isystem', '%s']\n" "${CC:-musl-gcc}" "$PWD/kernel" > native.ini
+    # libraries of the system are built for another c library.
+    env -u CC PKG_CONFIG_LIBDIR=/nonexistent meson setup build --native-file native.ini --prefix="$OUTPUT_DIR" --libdir=lib \
+        --buildtype=release --default-library=static -Dstatic_runtime=true -Dportable=true
+    ninja -C build -j"$BUILD_JOBS" install
+    print_success "Native reference: ${OUTPUT_DIR}"
+    exit 0
+fi
+
 print_status "Applying patches..."
-# a patch named after a release applies to that release only.
 while read -r patch; do
-    case "$patch" in rizin-*) [[ "$patch" == "rizin-${RIZIN_VERSION}-"* ]] || continue ;; esac
     if ! git apply "${SCRIPT_DIR}/patches/${patch}"; then
         print_error "${patch} does not apply to this source."
         exit 1

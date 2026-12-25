@@ -39,10 +39,9 @@ def abi_manifest():
             'sha256': hashlib.sha256(json.dumps(abi, separators=(',', ':'), sort_keys=True).encode()).hexdigest()}
 
 
-def build_inputs(version):
-    """Files of this repository that shape a build. A patch named after a release applies to that release only."""
-    patches = [name for name in (ROOT / 'patches/series').read_text().split()
-               if not name.startswith('rizin-') or name.startswith(f'rizin-{version}-')]
+def build_inputs():
+    """Files of this repository that shape a build."""
+    patches = (ROOT / 'patches/series').read_text().split()
     return ['build.sh', 'package_runtime.py', 'session-abi.json', *(f'patches/{name}' for name in (
         'series', 'rzweb_session_api.c', 'rzweb_emscripten_stubs.c', 'rzweb_mmap.js', 'patch_threads.py',
         'rz_emscripten_thread_stubs.h', *patches))]
@@ -143,7 +142,7 @@ def provenance(build, variant, version):
         'subprojects': dict(sorted((dep['name'], dep['version']) for dep in subprojects)),
         'dependencies': dependencies(build.parent),
         'tree': source_tree(build),
-        'inputs': {name: digest(ROOT / name) for name in sorted(build_inputs(version))},
+        'inputs': {name: digest(ROOT / name) for name in sorted(build_inputs())},
         'plugins': {name: revision(folder) for name, folder in plugin_folders(variant).items()},
     }
 

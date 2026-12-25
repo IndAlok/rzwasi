@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# The official Linux x86-64 archives contain musl static libraries. Keep the
-# driver next to bin/rizin so the portable prefix finds the same installed data.
+# the reference of `build.sh --native` has static musl libraries. the driver stays
+# next to bin/rizin, so the portable prefix finds the same installed data.
 set -euo pipefail
-root=$(realpath "${1:?usage: build-native-session.sh extracted-release}")
+root=$(realpath "${1:?usage: build-native-session.sh reference}")
 cd "$(dirname "$0")"
 headers="$root/include/librz"
 extra=()

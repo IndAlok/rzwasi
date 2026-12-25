@@ -1373,6 +1373,39 @@ const checks = {
       assert.equal(found(), all);
     }
   },
+  // the engine asks in its own loops whether somebody pressed ctrl-c.
+  'stop-check'(rz) {
+    const stopped = (command) => {
+      let asked = 0;
+      rz.stop(() => ++asked > 2);
+      const { text } = rz.run(command);
+      rz.stop();
+      assert.ok(asked > 2, command + ' does not ask');
+      return text;
+    };
+    rz.raw('/blank', new Uint8Array(1 << 20), 'x86', 64, '0');
+    for (const command of ['px', 'pxw', 'pxr', 'pxA']) {
+      assert.ok(stopped(command + ' 0x100000').split('\n').length < 100, command);
+    }
+    rz.open('/tiny', readFileSync(sample));
+    stopped('aaa');
+    assert.equal(rz.text('?v 1'), '0x1\n');
+  },
+  // the interpreter of `aIa` waited for an answer that only its own thread could give.
+  'inquiry-threads'(rz) {
+    rz.open('/tiny', readFileSync(sample));
+    rz.text('aIf @ main');
+    assert.match(rz.text('afl'), /^0x\S+ .* main\n$/);
+    rz.text('aIa');
+    const names = JSON.parse(rz.text('aflj')).map((fn) => fn.name);
+    for (const name of ['main', 'entry0', 'sym.inc']) assert.ok(names.includes(name), name);
+    let asked = 0;
+    rz.open('/tiny', readFileSync(sample));
+    rz.stop(() => ++asked > 2);
+    rz.run('aIa');
+    rz.stop();
+    assert.ok(JSON.parse(rz.text('aflj')).length < names.length);
+  },
   // new settings and official projects bring back what the session had changed.
   settings(rz) {
     const state = () => ['scr.color', 'scr.prompt', 'scr.utf8', 'io.cache', 'search.str.max_region_size'].map((name) => rz.text('e ' + name).trim()).join(' ');
@@ -1404,7 +1437,13 @@ const checks = {
   },
 };
 
+<<<<<<< HEAD
 const session = ['settings', 'out-of-memory'];
+=======
+// rizin does this by itself now.
+const fixed = ['hint-bits'];
+const session = ['settings', 'out-of-memory', 'refused-memory', 'large-memory'];
+>>>>>>> be5ed75 (engine: build.sh --native makes the reference, the patches belong to the pinned commit, checks for stops and the interpreter of aIa)
 
 async function check(name) {
   const mod = require(resolve(directory, 'rizin.js'));
@@ -1413,6 +1452,7 @@ async function check(name) {
 }
 
 async function main() {
+<<<<<<< HEAD
   const { version } = JSON.parse(readFileSync(resolve(directory, 'manifest.json')));
   const prefix = `rizin-${version}-`;
   const patches = readFileSync(join(__dirname, 'patches/series'), 'utf8').split(/\s+/).filter(Boolean)
@@ -1420,6 +1460,11 @@ async function main() {
     .map((name) => name.replace(prefix, '').replace('.patch', ''));
   const missing = patches.filter((name) => !checks[name]);
   const queue = [...patches.filter((name) => checks[name]), ...session];
+=======
+  const patches = readFileSync(join(__dirname, 'patches/series'), 'utf8').split(/\s+/).filter(Boolean).map((name) => name.replace('.patch', ''));
+  const missing = patches.filter((name) => !checks[name] && !name.startsWith('speed-'));
+  const queue = [...patches.filter((name) => checks[name]), ...fixed, ...session];
+>>>>>>> be5ed75 (engine: build.sh --native makes the reference, the patches belong to the pinned commit, checks for stops and the interpreter of aIa)
   const failed = [];
   const worker = async () => {
     for (let name; (name = queue.shift());) {

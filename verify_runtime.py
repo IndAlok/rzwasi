@@ -135,7 +135,7 @@ def verify_provenance(manifest, check_sources, pinned):
     inputs = provenance.get('inputs')
     if not isinstance(inputs, dict) or not {'build.sh', 'package_runtime.py', 'patches/rzweb_session_api.c'} <= inputs.keys():
         raise ValueError('missing build inputs')
-    if check_sources and inputs.keys() != set(build_inputs(manifest['version'])):
+    if check_sources and inputs.keys() != set(build_inputs()):
         raise ValueError('build inputs differ from this checkout')
     if check_sources or 'patches/series' in inputs:
         found = provenance.get('dependencies')

@@ -148,7 +148,11 @@ class RuntimePackageTest(unittest.TestCase):
             databaseHashes={k: hashlib.sha256(base64.b64decode(v)).hexdigest() for k, v in databases.items()},
             provenance={'compiler': {'id': 'emscripten', 'version': '3.1.50'}, 'meson': '1.7.0', 'plugins': {},
                         'subprojects': {'zlib': '1.3.2'}, 'dependencies': {'zlib': 'c' * 64}, 'tree': 'd' * 40,
+<<<<<<< HEAD
                         'inputs': {name: digest(ROOT / name) for name in build_inputs('0.9.1')}})
+=======
+                        'inputs': {name: digest(ROOT / name) for name in build_inputs()}})
+>>>>>>> be5ed75 (engine: build.sh --native makes the reference, the patches belong to the pinned commit, checks for stops and the interpreter of aIa)
 
     def check(self, manifest=None, **options):
         manifest = copy.deepcopy(manifest or self.manifest)
