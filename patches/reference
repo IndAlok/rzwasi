@@ -1,0 +1,6 @@
+object-modules.patch
+flag-names.patch
+fat-files.patch
+operand-names.patch
+label-list.patch
+pattern-search.patch
