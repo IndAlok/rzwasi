@@ -3,10 +3,6 @@
 .rizin-nightly/
 .rizin-build-*/
 .rizin-native/
-patched/
-.jsdec-src/
-dist/
-*.zip
-*.wasm
-__pycache__/
-dist-jsdec/
+.rizin-download/
+.follow/
+reference/

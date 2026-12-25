@@ -1,0 +1,62 @@
+diff --git a/librz/core/cflag.c b/librz/core/cflag.c
+index 3667053..baa8622 100644
+--- a/librz/core/cflag.c
++++ b/librz/core/cflag.c
+@@ -73,7 +73,7 @@ static bool print_flag_table(RzFlagItem *flag, void *user) {
+ 	if (!RZ_STR_ISEMPTY(flag->name)) {
+ 		const char *spaceName = (flag->space && flag->space->name) ? flag->space->name : "";
+ 		const char *realname = RZ_STR_ISEMPTY(flag->realname) ? flag->name : flag->realname;
+-		rz_table_add_rowf(u->tbl, "Xdsss", flag->offset, flag->size, spaceName, flag->name, realname);
++		rz_table_add_rowf(u->tbl, "Xnsss", flag->offset, flag->size, spaceName, flag->name, realname);
+ 	}
+ 	return true;
+ }
+@@ -104,7 +104,7 @@ static void flag_print(RzCons *cons, RzFlag *f, RzCmdStateOutput *state, ut64 ra
+ 		break;
+ 	case RZ_OUTPUT_MODE_TABLE:
+ 		u.tbl = state->d.t;
+-		rz_cmd_state_output_set_columnsf(state, "Xdsss", "addr", "size", "space", "name", "realname");
++		rz_cmd_state_output_set_columnsf(state, "Xnsss", "addr", "size", "space", "name", "realname");
+ 		rz_flag_foreach_space(f, rz_flag_space_cur(f), print_flag_table, &u);
+ 		break;
+ 	default:
+diff --git a/librz/core/cmd/cmd_flag.c b/librz/core/cmd/cmd_flag.c
+index 7e92dd1..5840e67 100644
+--- a/librz/core/cmd/cmd_flag.c
++++ b/librz/core/cmd/cmd_flag.c
+@@ -350,7 +350,7 @@ RZ_IPI void rz_core_flag_describe(RzCore *core, ut64 addr, bool strict_offset, R
+ 		return;
+ 	}
+ 	PJ *pj = state->d.pj;
+-	rz_cmd_state_output_set_columnsf(state, "ssXXds", "name", "realname",
++	rz_cmd_state_output_set_columnsf(state, "ssXXns", "name", "realname",
+ 		"vaddr", "paddr", "size", "comment");
+ 	switch (state->mode) {
+ 	case RZ_OUTPUT_MODE_JSON:
+@@ -369,7 +369,7 @@ RZ_IPI void rz_core_flag_describe(RzCore *core, ut64 addr, bool strict_offset, R
+ 			break;
+ 		}
+ 		ut64 paddr = rz_io_v2p(core->io, addr);
+-		rz_table_add_rowf(state->d.t, "ssXXds", f->name, descr, addr,
++		rz_table_add_rowf(state->d.t, "ssXXns", f->name, descr, addr,
+ 			paddr, f->size, f->comment);
+ 		free(descr);
+ 		break;
+@@ -400,7 +400,7 @@ RZ_IPI RzCmdStatus rz_flag_describe_at_handler(RzCore *core, int argc, const cha
+ 	}
+ 	PJ *pj = state->d.pj;
+ 	rz_cmd_state_output_array_start(state);
+-	rz_cmd_state_output_set_columnsf(state, "ssXXds", "name", "realname",
++	rz_cmd_state_output_set_columnsf(state, "ssXXns", "name", "realname",
+ 		"vaddr", "paddr", "size", "comment");
+ 	RzFlagItem *flag;
+ 	RzListIter *iter;
+@@ -422,7 +422,7 @@ RZ_IPI RzCmdStatus rz_flag_describe_at_handler(RzCore *core, int argc, const cha
+ 			// Print realname if exists and asm.flags.real is enabled
+ 			const char *name = core->flags->realnames && flag->realname ? flag->realname : flag->name;
+ 			ut64 paddr = rz_io_v2p(core->io, flag->offset);
+-			rz_table_add_rowf(state->d.t, "ssXXds", flag->name, name,
++			rz_table_add_rowf(state->d.t, "ssXXns", flag->name, name,
+ 				flag->offset, paddr, flag->size, flag->comment);
+ 			break;
+ 		}
