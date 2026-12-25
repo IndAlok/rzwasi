@@ -67,10 +67,10 @@ index 73012bb..add00fa 100644
  }
  
 diff --git a/librz/core/canalysis.c b/librz/core/canalysis.c
-index ddda6b4..7d153b6 100644
+index f0b8e4c..cdd01fa 100644
 --- a/librz/core/canalysis.c
 +++ b/librz/core/canalysis.c
-@@ -5721,7 +5721,26 @@ RZ_API void rz_core_analysis_cc_init_by_path(RzCore *core, RZ_NULLABLE const cha
+@@ -5719,7 +5719,26 @@ RZ_API void rz_core_analysis_cc_init_by_path(RzCore *core, RZ_NULLABLE const cha
  	}
  }
  
