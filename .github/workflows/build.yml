@@ -82,14 +82,11 @@ jobs:
           python3 verify_runtime.py dist "$RUNNER_TEMP/repacked.zip"
           cmp "rizin-${RIZIN_VERSION}-wasm.zip" "$RUNNER_TEMP/repacked.zip"
 
-      - name: Compare stock 0.9.1 with the matching native release
-        if: env.RIZIN_VERSION == '0.9.1'
+      - name: Compare with the unpatched native program
+        if: env.RIZIN_VERSION == steps.read-version.outputs.FILE_VERSION
         run: |
           sudo apt-get install -y libllvm19 musl-tools
-          curl --fail --location --retry 3 -o native.tar.xz https://github.com/rizinorg/rizin/releases/download/v0.9.1/rizin-v0.9.1-static-x86_64.tar.xz
-          echo '9102249a9f0b6319c5334a2e5cf8d9cc3f2035e1d3def027c41f6a90f647e8cf  native.tar.xz' | sha256sum -c -
-          mkdir reference
-          tar -xf native.tar.xz -C reference
+          ./build.sh --native -o reference
           python3 verify_runtime.py dist --check-sources
           CC=musl-gcc ./build-native-session.sh reference
           bash test-profile.sh reference/bin/rizin dist reports
@@ -186,17 +183,13 @@ jobs:
           node-version: '22'
 
       - name: Verify jsdec before and after project restore
-        if: steps.read-version.outputs.FILE_VERSION == '0.9.1'
         run: |
           sudo apt-get install -y musl-tools libllvm19
-          curl --fail --location --retry 3 -o native.tar.xz https://github.com/rizinorg/rizin/releases/download/v0.9.1/rizin-v0.9.1-static-x86_64.tar.xz
-          echo '9102249a9f0b6319c5334a2e5cf8d9cc3f2035e1d3def027c41f6a90f647e8cf  native.tar.xz' | sha256sum -c -
-          mkdir reference
-          tar -xf native.tar.xz -C reference
+          ./build.sh --native -o reference
           JSDEC_DIR="$PWD/.jsdec-src" CC=musl-gcc ./build-native-session.sh reference
           bash test-profile.sh reference/bin/rizin dist reports
           python3 verify_runtime.py dist "$RUNNER_TEMP/repacked.zip" --native-data reference/share/rizin
-          cmp rizin-0.9.1-jsdec-wasm.zip "$RUNNER_TEMP/repacked.zip"
+          cmp "rizin-$(cat VERSION)-jsdec-wasm.zip" "$RUNNER_TEMP/repacked.zip"
 
       - name: Upload jsdec comparison reports
         if: always() && hashFiles('reports/matrix.jsonl') != ''

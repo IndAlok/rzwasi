@@ -13,7 +13,7 @@ to contribute changes.
 
 ## How the build works
 
-`build.sh` clones the pinned Rizin version (see [`VERSION`](VERSION)), applies the
+`build.sh` fetches the pinned Rizin commit (see [`COMMIT`](COMMIT)), applies the
 Emscripten patches in [`patches/`](patches/), configures a static `wasm32`
 Meson cross-build, and links the `rzweb_session_api.c` exports into the `rizin`
 binary. Output lands in `dist/` (`rizin.js`, `rizin.wasm`, `VERSION`).
@@ -41,7 +41,7 @@ Key pieces:
 ```bash
 ./setup.sh install           # one-time: fetch + activate emsdk 3.1.50
 source ~/.emsdk/emsdk_env.sh  # put emcc on PATH
-./build.sh -v 0.9.1          # build a specific Rizin version
+./build.sh                   # build the pinned Rizin commit
 # Optional experimental decompiler:
 ENABLE_JSDEC=1 ./build.sh
 ```
