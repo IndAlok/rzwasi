@@ -8,7 +8,7 @@ from collections import Counter, namedtuple
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from hashlib import sha256
-from itertools import cycle, groupby
+from itertools import cycle, groupby, product
 import json
 import os
 from pathlib import Path
@@ -20,6 +20,7 @@ from tempfile import TemporaryDirectory, TemporaryFile
 from threading import Timer, local
 from time import monotonic
 
+from fixtures import FACTS
 from formats import NEWER
 
 HERE = Path(__file__).resolve().parent
@@ -59,28 +60,10 @@ STAGED = ['afl', 'aflj', 'aflt', 'iSj', 'tj', 'tccj', 'fslj', 'flj', 'axl', 'axl
 FUNCTION = ['afi', 'afij', 'afb', 'afbj', 'afvl', 'afvlj', 'afx', 'afxj', 'agf', 'agf json', 'agf json_disasm',
             'agc json', 'axt', 'axtj', 'axf', 'axfj', 'pdf', 'pdfj', 'pdfs', 'aoj 8', 'ix.', 'ix.j']
 
-BROWSER_PATH = 'A path in the file system of the browser'
-NO_PROCESS = 'There is no host process to debug'
+# every accepted difference: its reason, the patch (or the browser) behind it, the rizin version to look at it again and the answers.
+REGISTER = json.loads((HERE / 'expected.json').read_text())
 # settings that differ on purpose: the value in the browser and the reason.
-SETTINGS = {
-    'cfg.fortunes': ('true', 'The native side runs quietly, which turns the tips off'),
-    'cfg.user': ('pid42', 'There is no host user'),
-    'dbg.backend': ('esil', NO_PROCESS),
-    'dbg.glibc.fc_offset': ('328', NO_PROCESS),
-    'dbg.glibc.ma_offset': ('0x001bb000', NO_PROCESS),
-    'dir.home': ('/home/web_user', BROWSER_PATH),
-    'dir.magic': ('/usr/local/share/rizin/magic', BROWSER_PATH),
-    'dir.plugins': ('/usr/local/lib/rizin/plugins', BROWSER_PATH),
-    'dir.prefix': ('/usr/local', BROWSER_PATH),
-    'dir.projects': ('/home/web_user/.local/share/rizin/projects', BROWSER_PATH),
-    'flirt.sigdb.load.system': ('true', 'The signature packs are not part of the package, so the native side runs without them'),
-    'http.browser': ('firefox', 'There is no host program that opens links'),
-    'http.homeroot': ('/home/web_user/.local/share/rizin/www', BROWSER_PATH),
-    'http.root': ('/usr/local/share/rizin/www', BROWSER_PATH),
-    'pdb.symstore': ('/home/web_user/.local/share/rizin/pdb', BROWSER_PATH),
-    'scr.fgets': ('true', 'Rizin 0.9.1 selects fgets for Emscripten at compile time. Native uses dietline.'),
-    'search.str.max_region_size': ('0x06400000', 'One thread reads the whole file, so the limit for a thread is 100 MiB'),
-}
+SETTINGS = {name: (value, reason) for reason, entry in REGISTER.items() for name, value in entry.get('settings', {}).items()}
 # host settings are left out: processes, command hooks, environment and paths.
 READ_GROUPS = ('analysis', 'asm', 'bin', 'elf', 'graph', 'hex', 'str', 'zoom', 'diff', 'time', 'io', 'scr',
                'search', 'stack', 'emu', 'esil', 'rzil')
@@ -196,6 +179,14 @@ class Engines:
         if len(answers) != len(commands):
             raise ValueError(f'The native adapter stopped at {commands[len(answers)]!r} on {sample}')
         return answers
+
+    def refusal(self, sample, project):
+        """what the official program says when it cannot open a project, none when it can."""
+        said, code = self.command_line([*self.native, self.rizin], sample, [f'Poo {project}'], (), True)
+        if code:
+            return b'exit status %d' % code
+        failed = said[0].text.find(b'ERROR: core: Failed to load project')
+        return said[0].text[failed:] if failed >= 0 else None
 
     def with_status(self, answers, sample, commands, *options):
         """official answers with the command status of the native adapter."""
@@ -339,9 +330,11 @@ def schedule(name, functions):
         return steps
     for stage in STAGES:
         steps += [Step(stage, cmd, cmd) for cmd in (stage, *STAGED)]
-        steps += [Step(stage, cmd + ' @ functions', f'{cmd} @ {at:#x}') for cmd in FUNCTION for at in functions[stage]]
+        # an import without code has nothing to list or to draw.
+        order = sorted(functions[stage], key=lambda f: not f['nbbs'])
+        steps += [Step(stage, cmd + (' @ functions' if f['nbbs'] else ' @ imports'), f"{cmd} @ {f['offset']:#x}") for cmd in FUNCTION for f in order]
     # the pinned release stores the signature it guesses for this report. the next analysis must still replace it.
-    steps += [Step('again', 'afsj @ functions', f'afsj @ {at:#x}') for at in functions['aaaa']]
+    steps += [Step('again', 'afsj @ functions', f"afsj @ {f['offset']:#x}") for f in functions['aaaa']]
     # the header fields are read twice, because the first answer can look right and leave the next one broken.
     return steps + [Step('again', cmd, cmd) for cmd in ('aaa', 'aflj', 'ihj')]
 
@@ -349,7 +342,7 @@ def schedule(name, functions):
 def reports(engines, sample, recorded):
     """the packaged program, a browser session and the native adapter, each against the official program."""
     listing = engines.official(sample, [cmd for stage in STAGES for cmd in (stage, 'aflj')])[1::2]
-    functions = {stage: [f['offset'] for f in json.loads(answer.text or '[]')] for stage, answer in zip(STAGES, listing)}
+    functions = {stage: json.loads(answer.text or '[]') for stage, answer in zip(STAGES, listing)}
     moved = lambda answers: [Answer(None, answer.text.replace(str(sample).encode(), b'/input/0')) for answer in answers]
     if sample.name in SEARCHED:
         # with a prompt an analysis says what it is doing.
@@ -364,6 +357,9 @@ def reports(engines, sample, recorded):
     yield from rows('adapter', steps, official, adapter)
     browser = engines.browser(sample, commands)
     yield from rows('session', steps, [Answer(status, text) for (status, _), (_, text) in zip(adapter, official)], browser, recorded)
+    yield from facts(engines, sample, recorded)
+    if sample.name == 'random.bin':
+        yield from targets(engines, sample, recorded)
     if sample.name == 'flow.wasm' and len(browser) == len(steps):
         yield from described(sample, json.loads(browser[commands.index('aflj', commands.index('aaa'))].text),
                              lambda at: json.loads(browser[steps.index(Step('aaa', 'pdfj @ functions', f'pdfj @ {at:#x}'))].text))
@@ -471,9 +467,11 @@ def opened(names, steps, reopened, shown, browser):
     """answers that the pinned release changes when it opens a project. it also forgets which functions have debug
     information. the browser keeps what the official program showed before."""
     void = re.compile(rb'((?<![\w.])|(?<=\\n))void (?=(%s)\()' % names.encode())
+    # the comment behind a call has a space for the type, also when there is none.
+    comment = re.compile(rb'(?<=; )void(?= (%s)\()' % names.encode())
     return {step[:2]: (written([mine.text]), 'Opening a project keeps unknown return types and debug information')
             for step, theirs, before, mine in zip(steps, reopened, shown, browser)
-            if theirs.text != mine.text and mine.text in (void.sub(b'', theirs.text), before.text)}
+            if theirs.text != mine.text and mine.text in (void.sub(b'', theirs.text), void.sub(b'', comment.sub(b'', theirs.text)), before.text)}
 
 
 def renamed(name, signature, steps, official, project):
@@ -517,23 +515,36 @@ def through_project(engines, suite, sample, before, after, recorded, marks=[], d
         yield saved(before[-1].stage, native, browser[-1])
         path.write_bytes(browser[-1].text)
         names = untyped(path.read_text(errors='replace'))
-        # the project brings the setting of the browser along.
-        _, _, types, _, *official = engines.official(sample, [f'Poo {path}', f'Ps {again}', 'tfj', 'e flirt.sigdb.load.system=false', *second])
-        native = re.sub(rf'(?m)^func\.({names})\.ret=void\n', '', complete(again.read_text(errors='replace'), types.text))
+        if refused := engines.refusal(sample, path):
+            row = dict(suite=suite, stage='restored', cmd='Poo', status='different', first=['refused', refused.decode(), None], answer=written([refused]))
+            yield settle(row, *recorded.get(('restored', 'Poo'), (None, None)))
+            # what it showed before it saved is the reference then.
+            theirs = engines.with_status(shown[:len(first)] + shown[len(first) + 1:], sample, [*first, *second])[len(first):]
+            native = re.sub('(?m)^(?=rap\\.loop=)', f'prj.file={path}\n', native)
+            official = theirs
+        else:
+            # the project brings the setting of the browser along.
+            _, _, types, _, *official = engines.official(sample, [f'Poo {path}', f'Ps {again}', 'tfj', 'e flirt.sigdb.load.system=false', *second])
+            native = re.sub(rf'(?m)^func\.({names})\.ret=void\n', '', complete(again.read_text(errors='replace'), types.text))
+            theirs = engines.with_status(official, sample, second, '--resume', path)
         browser = engines.browser(sample, [f'@restore {path}', f'@project {again}', *second])[1:]
         if browser:
             yield saved('restored', native, browser.pop(0))
         kept = opened(names, after, official, shown[len(first) + 1:], browser)
-        yield from rows(suite, after, engines.with_status(official, sample, second, '--resume', path), browser, {**kept, **widened(after, official), **recorded})
+        yield from rows(suite, after, theirs, browser, {**kept, **widened(after, official), **recorded})
+
+
+# opening a project of these ends the release or loses the types of c++. the rows of OWN and test-patches.cjs check what the browser does.
+CPLUSPLUS = ('classes', 'templates')
 
 
 def edits(engines, sample, recorded):
     """names, comments, flags, marks, types, hints, variables and references set by hand, saved and opened again."""
     functions = json.loads(engines.official(sample, ['aaa', 'aflj'])[1].text or '[]')
-    if not functions or sample.name in TEXTS:
+    if not functions or sample.name in (*TEXTS, *CPLUSPLUS):
         return
     # the first function with variables, if there is one.
-    variables = lambda f: [v['name'] for v in f['stackvars'] + f['regvars']]
+    variables = lambda f: [v['name'] for v in f.get('stackvars', []) + f.get('regvars', [])]
     f = max(functions, key=lambda f: bool(variables(f)))
     names = dict(f=hex(f['offset']), g=hex(functions[-1]['offset']), v=(variables(f) or [None])[0])
     before, after = [Step('edited', 'aaa', 'aaa')], {}
@@ -553,7 +564,7 @@ def edits(engines, sample, recorded):
 
 def resume(engines, sample, recorded):
     """a project saved after a quick analysis, opened again and analysed further."""
-    if sample.name in TEXTS:
+    if sample.name in (*TEXTS, *CPLUSPLUS):
         return
     after = [Step('restored', cmd, cmd) for cmd in STAGED]
     after += [Step(stage, cmd, cmd) for stage in STAGES[1:] for cmd in (stage, *STAGED)]
@@ -603,6 +614,7 @@ OWN = [
     ('afbet', ['aa', 'afbet main none', 'af-*', 'af @ main', 'afb @ main']),
     ('f-', ['fa entry0 other', 'f- @ entry0', 'f new 1 @ 0x100', 'fl']),
     ('pdj', ['aa', 'pdj 40 @! 16']),
+    ('pdj', ['om 3 0x9000 256 $s-16', 'pdj 1 @! 16 @ 0x9000']),
     ('abll', ['aa', 'abll']),
     ('afM', ['aa', 'afb+ $F $S+0x90000000 16', 'afM']),
     ('aau', ['aa', 'afb+ $F $S+0x90000000 16', 'aau']),
@@ -610,6 +622,7 @@ OWN = [
     ('aoma', ['e asm.arch=ppc', 'aoma']),
     ('wc', ['e io.cache=true', 'aaa', 'wc']),
     ('fl=', ['fl=']),
+    ('flt', ['f high 0x98470000 @ 0x100', 'flt~high']),
     ('cu', ['cu 0x10']),
     ('pb', ['pb 8 65536 @ 0x400000']),
 ]
@@ -754,6 +767,66 @@ def completion(engines, sample, recorded):
     yield from rows('completion', steps, engines.adapter(sample, commands), engines.browser(sample, commands), recorded)
 
 
+def architecture_records(reports):
+    # rizin 0.9.1 writes the members of an object inside array brackets.
+    # accept this one envelope only when the independent quiet list agrees.
+    raw = reports['Laj'].strip()
+    if raw.startswith('["') and raw.endswith(']'):
+        raw = '{' + raw[1:-1] + '}'
+    rows = json.loads(raw)
+    names = reports['Laq'].split()
+    if not isinstance(rows, dict) or sorted(rows) != sorted(names) or not rows:
+        raise ValueError('Architecture catalog differs from Laq')
+    for name, rec in rows.items():
+        cpus = json.loads(reports['Lacj ' + name])
+        if not isinstance(cpus, list) or not all(isinstance(cpu, str) for cpu in cpus):
+            raise ValueError('Invalid CPU catalog for ' + name)
+        yield name, dict(bits=[int(n) for n in rec['bits'].split()], features=rec['features'],
+                         cpus=sorted(cpus), license=rec.get('license'))
+
+
+def facts(engines, sample, recorded):
+    """what the sources state about the sample against each engine, because both can agree on something wrong."""
+    arch, bits, endian, entry, functions = FACTS[sample.name]
+    commands = ['iIj', 'iej', 'isj']
+    for engine, answers in (('native', engines.official(sample, commands)), ('package', engines.browser(sample, commands))):
+        info, entries, symbols = (json.loads(answer.text) for answer in answers)
+        listed = {symbol['name'] for symbol in symbols if symbol.get('type') in ('FUNC', 'METH') and not symbol.get('is_imported')}
+        # an object of windows or macos has an underscore in front, java and dex the type and the arguments around it.
+        named = lambda name: listed & {name, '_' + name, f'int {name}()'} or name in {symbol['name'].lstrip('_') for symbol in symbols}
+        found = dict(arch=info.get('arch'), bits=info.get('bits'), endian=info.get('endian'), entry=[each['vaddr'] for each in entries],
+                     functions=sorted(listed) if functions == () else [name for name in functions or () if named(name)])
+        stated = dict(arch=arch, bits=bits, endian=endian, entry=entry, functions=list(functions or ()))
+        for fact, value in stated.items():
+            if value is None or fact == 'functions' and functions is None:
+                continue
+            answer = found[fact]
+            row = dict(suite='facts', stage=engine, cmd=fact, status='equal')
+            if value not in answer if fact == 'entry' else value != answer:
+                row.update(status='different', first=['stated and read', json.dumps(value), json.dumps(answer)], answer=json.dumps(answer))
+            yield settle(row, *recorded.get((engine, fact), (None, None)))
+
+
+def targets(engines, sample, recorded):
+    """random bytes read as code of every architecture, with each width, byte order and processor."""
+    lists = lambda commands: dict(zip(commands, (answer.text.decode() for answer in engines.official(sample, commands)), strict=True))
+    catalog = lists(['Laj', 'Laq'])
+    catalog.update(lists(['Lacj ' + name for name in catalog['Laq'].split()]))
+    for name, about in architecture_records(catalog):
+        if 'd' not in about['features']:
+            continue
+        # the pinned release crashes when it describes a conditional call of the z80. the mask of
+        # an instruction that ends behind the block is written behind its buffer: the c166 has one there.
+        reports = ['pd 48', 'pi 48'] if name == 'z80' else ['pdj 48 @! 512' if name == 'c166' else 'pdj 48 @! 1024', 'aoj 24']
+        steps = []
+        for bits, order, cpu in product(about['bits'], ('little', 'big'), about['cpus'] or ['']):
+            chosen = f"e asm.arch={name}; e asm.cpu={cpu}; e asm.bits={bits}; e cfg.bigendian={'true' if order == 'big' else 'false'}"
+            steps += [Step('open', f'{name} {bits} {order} {cpu}'.strip(), f'{chosen}; {report}') for report in reports]
+        commands = [step.command for step in steps]
+        reference = [Answer(status, text) for (status, _), (_, text) in zip(engines.adapter(sample, commands), engines.official(sample, commands))]
+        yield from rows('targets', steps, reference, engines.browser(sample, commands), recorded)
+
+
 SUITES = dict(reports=reports, resume=resume, edits=edits, own=own, debug=debug, writes=writes, settings=settings, completion=completion)
 
 
@@ -763,9 +836,8 @@ def tally(counts):
 
 def expected(suite, sample, jsdec=False):
     """the recorded answers for a sample, by stage and command. the package with the decompiler has some of its own."""
-    data = json.loads((HERE / 'expected.json').read_text())
-    return {(stage, cmd): (answer, reason) for name in [suite, *[suite + ' with jsdec'] * jsdec] for reason, suites in data.items()
-            for stage, answers in suites.get(name, {}).get(sample.name, {}).items() for cmd, answer in answers.items()}
+    return {(stage, cmd): (answer, reason) for name in [suite, *[suite + ' with jsdec'] * jsdec] for reason, entry in REGISTER.items()
+            for stage, answers in entry['answers'].get(name, {}).get(sample.name, {}).items() for cmd, answer in answers.items()}
 
 
 def run(rizin, dist, jobs):
@@ -797,6 +869,8 @@ def run(rizin, dist, jobs):
             for row in found:
                 if row['status'] == 'different':
                     print('  ', json.dumps(row, ensure_ascii=False)[:600], file=sys.stderr)
+            failed += [f'{sample.name}: expected.json has no entry for "{reason}"'
+                       for reason in sorted({row['reason'] for row in found if row['status'] == 'expected'} - REGISTER.keys())]
             unused = set().union(*recorded) - {(row['stage'], row['cmd']) for row in found}
             failed += [f'{sample.name}: no report for the recorded answer to {", ".join(key)}' for key in sorted(unused)]
     for engines in opened:
