@@ -34,6 +34,7 @@ typedef struct rzweb_session_t {
 	int output_size;
 	char file_size[21];
 	bool io_cache;
+	bool unused; ///< no call has asked for the core since it was made
 } RzwebSession;
 
 // rizin's console and other process globals belong to one live core. the
@@ -85,8 +86,17 @@ static void rzweb_set_string(char **slot, const char *value) {
 	*slot = copy;
 }
 
-static RzwebSession *rzweb_get_session(int session_id) {
+// a file that is opened first gets the core the session came with.
+static RzwebSession *opening_session(int session_id) {
 	return session_id > 0 && session_id == active_session.handle ? &active_session : NULL;
+}
+
+static RzwebSession *rzweb_get_session(int session_id) {
+	RzwebSession *session = opening_session(session_id);
+	if (session) {
+		session->unused = false;
+	}
+	return session;
 }
 
 // a command status only says that it failed. rizin logs the reason.
@@ -118,10 +128,11 @@ static void rzweb_clear_error(RzwebSession *session) {
 	}
 }
 
-// rizin refuses to scan more than 10 mib per thread for strings. here one thread reads the whole file.
+// rizin skips every region of more than 10 mib when it looks for strings while a file opens. older projects name 100 mib.
 static void widen_string_scan(RzCore *core) {
-	if (rz_config_get_i(core->config, "search.str.max_region_size") == 10 << 20) {
-		rz_config_set_i(core->config, "search.str.max_region_size", 100 << 20);
+	const ut64 limit = rz_config_get_i(core->config, "search.str.max_region_size");
+	if (limit == 10 << 20 || limit == 100 << 20) {
+		rz_config_set_i(core->config, "search.str.max_region_size", 512 << 20);
 	}
 }
 
@@ -138,9 +149,9 @@ static int break_requested(void) {
 
 // ctrl-c for a thread that cannot receive signals. rizin asks here wherever it checks for one.
 static void poll_break(void *user) {
-	RzConsContext *context = rz_cons_singleton()->context;
-	if (!context->breaked && break_requested()) {
-		rz_cons_context_break(context);
+	RzInterrupt *intr = ((RzCore *)user)->intr;
+	if (!intr->is_breaked && break_requested()) {
+		rz_interrupt_raise(intr);
 	}
 }
 
@@ -172,8 +183,8 @@ static void keep_io_settings(RzwebSession *session) {
 // `oc` starts the core over and `e-` the settings, and then none of this is left.
 static void prepare_core(RzwebSession *session) {
 	RzCore *core = session->core;
-	if (core->cons->cb_break != poll_break) {
-		core->cons->cb_break = poll_break;
+	if (core->intr->cb_break != poll_break) {
+		core->intr->cb_break = poll_break;
 #ifdef RZWEB_ENABLE_JSDEC
 		// the plugin is linked in. without it only `pdd` is missing.
 		rz_core_plugin_add(core, &rz_core_plugin_jsdec);
@@ -192,6 +203,10 @@ static void prepare_core(RzwebSession *session) {
 static bool rzweb_reset_core(RzwebSession *session) {
 	if (!session) {
 		return false;
+	}
+	if (session->unused) {
+		session->unused = false;
+		return true;
 	}
 	if (session->core) {
 		rz_core_free(session->core);
@@ -246,6 +261,7 @@ EMSCRIPTEN_KEEPALIVE int rzweb_create_session(void) {
 	}
 	creation_error = "";
 	session->command_status = -1;
+	session->unused = true;
 	session->handle = ++last_handle;
 	return session->handle;
 }
@@ -318,7 +334,7 @@ static int open_file(RzwebSession *session, const char *file_path, int write_mod
 }
 
 EMSCRIPTEN_KEEPALIVE int rzweb_open_file(int session_id, const char *file_path, int write_mode, int io_cache) {
-	return open_file(rzweb_get_session(session_id), file_path, write_mode, io_cache, UT64_MAX);
+	return open_file(opening_session(session_id), file_path, write_mode, io_cache, UT64_MAX);
 }
 
 // parse the entire literal. reject signed values, expressions and overflow.
@@ -391,7 +407,7 @@ static int open_raw(RzwebSession *session, const char *file_path, const char *ar
 }
 
 EMSCRIPTEN_KEEPALIVE int rzweb_open_raw(int session_id, const char *file_path, const char *arch, int bits, int big_endian, double address, int io_cache) {
-	RzwebSession *session = rzweb_get_session(session_id);
+	RzwebSession *session = opening_session(session_id);
 	if (!exact_number(address)) {
 		return rzweb_fail(session, "Expected an exact base");
 	}
@@ -400,7 +416,7 @@ EMSCRIPTEN_KEEPALIVE int rzweb_open_raw(int session_id, const char *file_path, c
 
 // an empty architecture loads the detected format at this base, like the cli's -B.
 EMSCRIPTEN_KEEPALIVE int rzweb_open_raw64(int session_id, const char *file_path, const char *arch, int bits, int big_endian, const char *address, int io_cache) {
-	RzwebSession *session = rzweb_get_session(session_id);
+	RzwebSession *session = opening_session(session_id);
 	ut64 base;
 	if (!parse_address(address, &base) || base == UT64_MAX) {
 		return rzweb_fail(session, "Invalid uint64 base");
@@ -578,8 +594,12 @@ EMSCRIPTEN_KEEPALIVE int rzweb_file_changed(int session_id, double offset, doubl
 	if (!session || !session->core || !exact_number(offset) || !exact_number(length)) {
 		return rzweb_fail(session, "Invalid file range");
 	}
-	RzEventIOWrite change = { (ut64)offset, NULL, (size_t)length };
-	rz_event_send(session->core->io->event, RZ_EVENT_IO_WRITE, &change);
+	// the length of an event has 32 bits.
+	const ut64 end = (ut64)offset + (ut64)length;
+	for (ut64 at = (ut64)offset; at < end; at += 1 << 30) {
+		RzEventIOWrite change = { at, NULL, RZ_MIN(1 << 30, end - at) };
+		rz_event_send(session->core->io->event, RZ_EVENT_IO_WRITE, &change);
+	}
 	rz_core_block_read(session->core);
 	rzweb_clear_error(session);
 	return 1;
@@ -623,7 +643,7 @@ static const char *status_message(RzCmdStatus status) {
 	}
 }
 
-// mirror core_cmd_raw from rizin 0.9.1 but preserve RzCmdStatus and the raw
+// mirror core_cmd_raw from rizin but preserve RzCmdStatus and the raw
 // byte length. the cap applies to the copy out of the console, not to rizin's
 // own working memory. the caller must decode at most min(size, max_bytes).
 EMSCRIPTEN_KEEPALIVE const unsigned char *rzweb_cmd_checked(int session_id, const char *command, int max_bytes) {
@@ -639,17 +659,17 @@ EMSCRIPTEN_KEEPALIVE const unsigned char *rzweb_cmd_checked(int session_id, cons
 	}
 	RzCore *core = session->core;
 	RZ_FREE(session->logged_error);
-	core->cons->context->breaked = false;
-	rz_cons_push();
+	rz_interrupt_set_breaked(core->intr, false);
+	rz_cons_push(core->cons);
 	RzCmdStatus status = rz_core_cmd_rzshell(core, command, 0);
 	char *warning;
 	while ((warning = rz_list_pop_head(core->warnings_after))) {
 		RZ_LOG_WARN("%s", warning);
 		free(warning);
 	}
-	rz_cons_filter();
-	const char *buffer = rz_cons_get_buffer();
-	int size = buffer ? rz_cons_get_buffer_len() : 0;
+	rz_cons_filter(core->cons);
+	const char *buffer = rz_cons_get_buffer(core->cons);
+	int size = buffer ? rz_cons_get_buffer_len(core->cons) : 0;
 	int count = size < max_bytes ? size : max_bytes;
 	char *output = count >= 0 ? malloc((size_t)count + 1) : NULL;
 	if (output) {
@@ -658,8 +678,8 @@ EMSCRIPTEN_KEEPALIVE const unsigned char *rzweb_cmd_checked(int session_id, cons
 		}
 		output[count] = 0;
 	}
-	rz_cons_pop();
-	rz_cons_echo(NULL);
+	rz_cons_pop(core->cons);
+	rz_cons_echo(core->cons, NULL);
 	prepare_core(session);
 	free(session->last_output);
 	session->last_output = output;
@@ -852,7 +872,7 @@ static int rzweb_read_project(RzwebSession *session, const char *path, bool load
 }
 
 EMSCRIPTEN_KEEPALIVE int rzweb_load_project(int session_id, const char *project_path, int load_bin_io) {
-	RzwebSession *session = rzweb_get_session(session_id);
+	RzwebSession *session = opening_session(session_id);
 	if (!session || !project_path || !*project_path) {
 		return 0;
 	}

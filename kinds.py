@@ -157,6 +157,21 @@ def elf32(machine, base, flags, code):
     return image(0x120, {0: head + words(1, 0, base, base, 0x120, 0x120, flags, 0x1000), 0x100: code})
 
 
+def mtk():
+    """a modem image: li a0, 42 and jrc ra of nanomips."""
+    info = b'FILE_INFO'.ljust(12, b'\0') + pack('<IHBB7I', 1, 0, 0, 0, 0x90000000, 0x44, 0, 0x40, 0, 0x40, 0)
+    return image(0x44, {0: pack('<IHH', 0x014d4d4d, 56, 0) + info, 0x40: pack('<HH', 0xd22a, 0xdbe0)})
+
+
+def md1img():
+    """the modem image and the names of its functions."""
+    def part(name, body, last=0):
+        head = pack('<4sI32sII4s7I', b'\x88\x16\x88\x58', len(body), name, 0, 0, b'\x89\x16\x89\x58', 0x50, 1, 0, last, 16, 0, 0)
+        return head.ljust(0x50, b'\0') + body + bytes(-len(body) % 16)
+    names = b'CATI' + words(1, 0) + b'fixture\0' * 4 + words(0, 0) + b'answer\0' + words(0x90000000, 0x90000004) + b'\0'
+    return part(b'md1rom', mtk()) + part(b'md1_dbginfo', names, 1)
+
+
 def menuet():
     return b'MENUET01' + words(1, 0x24, 0x2c, 0x1000, 0x1000, 0, 0) + X86.ljust(8, b'\0')
 
@@ -327,8 +342,8 @@ WRITTEN = {
     'bootimg': ('boot.img', bootimg), 'c166': ('c166.rom', c166), 'cgc': ('fixture.cgc', cgc),
     'dex': ('classes.dex', dex), 'dmp64': ('memory.dmp', dmp64), 'dol': ('fixture.dol', dol), 'dyldcache': ('dyld_shared_cache_arm64', dyldcache),
     'ecoff': ('fixture.ecoff', ecoff), 'gns1': ('gns1.bin', gns1), 'hunk': ('fixture.hunk', hunk),
-    'kernelcache': ('kernelcache', kernelcache), 'le': ('fixture.lx', le), 'mbn': ('sbl1.mbn', mbn), 'mdmp': ('small.mdmp', mdmp),
-    'mdt': ('modem.mdt', lambda: elf32(164, 0x1000, 7 << 24, words(0x7800c540, 0x529fc000))), 'menuet': ('fixture.kex', menuet),
+    'kernelcache': ('kernelcache', kernelcache), 'le': ('fixture.lx', le), 'md1img': ('md1img.img', md1img), 'mbn': ('sbl1.mbn', mbn), 'mdmp': ('small.mdmp', mdmp),
+    'mdt': ('modem.mdt', lambda: elf32(164, 0x1000, 7 << 24, words(0x7800c540, 0x529fc000))), 'menuet': ('fixture.kex', menuet), 'mtk': ('modem.gfh', mtk),
     'nin3ds': ('firm.bin', nin3ds), 'ninds': ('fixture.nds', ninds), 'ningb': ('fixture.gb', ningb), 'ningba': ('fixture.gba', ningba),
     'nro': ('fixture.nro', nro), 'nso': ('fixture.nso', nso), 'omf': ('fixture.obj', omf), 'omf166': ('c166.obj', omf166),
     'pebble': ('pebble-app.bin', pebble), 'pef': ('fixture.pef', pef), 'prg': ('fixture.prg', lambda: b'\1\x08\x0b\x08\x0a\0\x9e2061\0\0\0\xa9\x2a\x60'),
@@ -344,7 +359,8 @@ ELSEWHERE = {
     'any': 'raw.bin', 'coff': 'win32.obj', 'elf': 'armbe.o', 'elf64': 'tiny', 'java': 'answer.class', 'mach0': 'macarmv7.o', 'mach064': 'machintel.o', 'nes': 'fixture.nes',
     'pe': 'pe32.exe', 'pe64': 'pe64.exe', 'wasm': 'constant.wasm', 'xtr.fatmach0': 'universal',
 }
-READERS = {name: kind for kind, (name, _) in WRITTEN.items()} | {name: kind for kind, name in ELSEWHERE.items()}
+# the reader of omf takes the files for the c166 too.
+READERS = {name: kind for kind, (name, _) in WRITTEN.items()} | {name: kind for kind, name in ELSEWHERE.items()} | {'c166.obj': 'omf'}
 
 
 def generate(directory):
