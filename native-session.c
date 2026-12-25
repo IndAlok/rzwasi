@@ -3,7 +3,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <rz_build_version.h>
-#include <rz_util/rz_interrupt.h>
 
 int rzweb_create_session(void);
 const unsigned char *rzweb_cmd_checked(int id, const char *cmd, int max_bytes);
@@ -25,15 +24,6 @@ static int out_of_checks(void) {
 		return 0;
 	}
 	return !checks_left;
-}
-
-// rizin never calls cb_break by itself. patches/series adds that to the package, the linker to this program.
-bool __real_rz_interrupt_is_breaked(RzInterrupt *intr);
-bool __wrap_rz_interrupt_is_breaked(RzInterrupt *intr) {
-	if (intr && intr->cb_break) {
-		intr->cb_break(intr->user);
-	}
-	return __real_rz_interrupt_is_breaked(intr);
 }
 
 // Compare a fixed set of handler outcomes with the browser. The length

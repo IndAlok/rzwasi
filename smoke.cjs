@@ -50,13 +50,12 @@ function commandContract(mod, id, version, sample, driver) {
   }
 }
 
-// ctrl-c after the same number of checks leaves the functions of native rizin, but for those that it cut short (`analysis-stops`).
+// ctrl-c after the same number of checks leaves the same functions as in native rizin.
 function interruptedAnalysis(mod, id, version, sample, driver) {
   const command = mod.cwrap('rzweb_cmd', 'string', ['number', 'string']);
   const found = new Set();
-  let complete;
-  // the first number is more than the whole analysis needs.
-  for (const checks of [1000000, 0, 20, 100]) {
+  // the last number is more than the whole analysis needs.
+  for (const checks of [0, 20, 100, 1000000]) {
     assert.equal(mod.ccall('rzweb_open_file', 'number', ['number', 'string', 'number', 'number'], [id, '/tiny', 0, 0]), 1);
     let left = checks;
     mod.breakRequested = () => left-- <= 0;
@@ -65,10 +64,8 @@ function interruptedAnalysis(mod, id, version, sample, driver) {
     const functions = command(id, 'aflj');
     const reference = require('node:child_process').execFileSync(driver,
       [version, resolve(sample), '--break', String(checks), 'aaa', 'aflj'], { timeout: 60000, stdio: ['ignore', 'pipe', 'ignore'] });
-    const native = JSON.parse(reference.toString().trimEnd().split('\n').at(-1));
-    complete ??= new Map(native.map((fn) => [fn.offset, fn]));
-    const whole = native.filter((fn) => fn.realsz === complete.get(fn.offset).realsz && fn.nbbs === complete.get(fn.offset).nbbs);
-    assert.deepEqual(JSON.parse(functions), whole, 'Interrupted analysis differs after ' + checks + ' checks');
+    const last = Buffer.byteLength(functions) + '\n' + functions;
+    assert.ok(reference.toString().endsWith('\n' + last), 'Interrupted analysis differs after ' + checks + ' checks');
     found.add(functions);
   }
   assert.equal(found.size, 4, 'The analysis was not interrupted');
