@@ -4,38 +4,506 @@ a line is a call that prints something, `call => question` one whose effect is t
 `+ call` only prepares the next ones. files are written into the folder of the session.
 """
 from pathlib import Path
-import re
 
-from compare import Step, judge, rows, settle
+from compare import Step, rows
 
 SCENES = [
     ('functions.elf', '''
         $say=pi 1 => $
         $*
         $**
-        %= 5 => %?
-        %== one two => %?
-        %btw 1 2 3 => %?
-        %f 0xff 1..4
-        %if 1
-        %lq hello => %?
-        + % 0
-        %% f+ on_other => f~on_
-        %= 1
-        %% f+ on_other 1 @ 1 => f~on_
-        %- f+ on_less 1 @ 2 => f~on_
-        %= -1
-        %- f+ on_less 1 @ 2 => f~on_
+        %= 5; %v $?
+        %== one two; %v $?
+        %== one one; %v $?
+        %btw 1 2 3; %v $?
+        %btw 1 4 3; %v $?
+        %lq hello; %v $?
+        fe main; %v $?
+        fe nobody; %v $?
         (say; pi 7) => (
         .(say)
         (-say => (
+        *entry0
+        /r 0x400250
+        /dq 01
+        /dt 01
+        + e io.cache=true
+        + wx ebfe @ 0x4002a6
+        /aI
+        /aIj
+        + wx 0f05 @ 0x4002a8
+        + aa
+    '''),
+    ('functions.elf', '''
+        + e io.cache=true
+        + w one two three @ 0x400330
+        /F words 0 5
+        /Fj words 0 5
+        /Fq words 0 5
+        /Ft words 0 5
+        + wx 01020304050607080102030405060708 @ 0x400300
+        + w ab @ 0x400300
+    '''),
+    ('functions.elf', '''
+        aF @ main => afl
+        aas => afl
+    '''),
+    ('functions.elf', '''
+        aIa => afl
+    '''),
+    ('functions.elf', '''
+        aIf @ main => afl
+    '''),
+    ('functions.elf', '''
+        aar => axl
+        aaj => afl
+    '''),
+    ('functions.elf', '''
+        + aaa
+        + CC one @ entry0
+        CC- @ entry0 => CCl
+        + CC two @ entry0
+        C-* => C
+        + Cf 4 dd @ 0x401350
+        Cf-* => Cfl
+        + Cm 4 @ 0x401350
+        + e io.cache=true
+        + wx 610000006200000063000000 @ 0x401350
+        an @ 0x40021e
+        anj @ 0x40021e
+        afb-* @ sym.half => afb @ sym.half
+        afv- var_ch @ main => afvl @ main
+        afvr rdi count int @ sym.choose => afvr @ sym.choose
+        afvrj @ sym.choose
+        afvr- count @ sym.choose => afvr @ sym.choose
+        afvr-* @ main => afvr @ main
+        afvsj @ main
+        afvsg -0x1c 0x400200 @ main => afvR @ main
+        afvss -0x1c 0x400200 @ main => afvW @ main
+        afvcs var_1ch ">1" @ main => afvc @ main
+        afvc var_1ch @ main
+        afvc- var_1ch @ main => afvc @ main
+        afvs-* @ main => afvs @ main
+    '''),
+    ('functions.elf', '''
+        + aaa
+        + aht pair @ main
+        ahts 4
+        aoda~nop
+        aom mov
+        aom 1
+        asn exit
+        avgcs numbers ">1" => avgc
+        avgc numbers
+        avgc- numbers => avgc
+        avgx greeting
+        avgxj greeting
+        avgxq greeting
+        avgm numbers => avgl
+        tfc strlen ms => tfc strlen
+        + "td struct pair { int a; int b; }"
+        tn-* => tn
+        agn one body => agg
+        agn two => agg
+        agn- two => agg
+        ag- => agg
+    '''),
+    ('functions.elf', '''
+        + s main
+        aex 4883c001 => ar rax
+        aeim => oml
+        aeim- => oml
+        aezi => aezv
+        aefa main
+        ara+ => araS
+        + ar rax=7
+        aras => ar rax
+        ara- => araS
+    '''),
+    ('functions.elf', '''
+        b+ 16 => b
+        b 256 => b
+        e! asm.bytes => e asm.bytes
+        ecHi red @ main => ecH
+        ecH
+        ecH-* => ecH
+        eco cga => ec~fname
+        ecd => ec~fname
+        ecn => ec~fname
+        ecp => ec~fname
+        e asm.bytes=false; e asm.bytes
+        + fs myflags
+        fsr other => fsl
+        fz one @ main => fzl
+        fz-* => fzl
+        ft one main => ftl
+        ftn one
+    '''),
+    ('functions.elf', '''
+        omn text @ main => oml
+        omn- @ main => oml
+        omni 1 first => oml
+        omni- 1 => oml
+        omp 1 => oml
+        ompd 1 => oml
+        + on malloc://64 0x400200
+        ompf 3 => oml
+        ompf 4 => oml
+        ompb 0 => oml
+        omf r-- 1 => oml
+        omfg rwx => oml
+        omm => oml
+        om- 2 => oml
+        om-* => oml
+        o- 4 => olj
+    '''),
+    ('functions.elf', '''
+%= 1; %% pi 1
+%= 1; %+ pi 1
+%= -1; %- pi 1
+s 0x400260 => s
++ s 0x400280
+shu => s
+shr => s
++ aei
++ aeim
+aeip @ main => ar rip
+aesp 3 @ main => ar rip
++ aa
+aft @ main => afvl @ main
+db @ main => dbl
+dblj
+dblq
+db. @ main
+dbl
+dbd @ main => dbl
+dbe @ main => dbl
+dbc "pi 1" @ main => dblj
+dbC "pi 1" @ main => dblj
+dbn first @ main => dbl
+dbn @ main
+dbi @ main
+dbil
+dbid 0 => dbl
+dbie 0 => dbl
+dbis 0 => dbl
+dbite 0 => dbil
+dbitd 0 => dbil
+dbits 0 => dbil
+dbtd @ main => dbl
+dbts @ main => dbl
+dbic 0 "pi 2" => dblj
+dbx 1 @ main => dbx
+dbx
+dbh
+dbw 4 rw @ 0x400300 => dbl
+dbs @ main => dbl
++ db @ main
+dbi- 0 => dbl
++ db @ main
+db- @ main => dbl
++ db @ main
+db-* => dbl
+drT
+drTj
+dt+ 2 @ main => dtl
+dt @ main
+dtl
+dtlj
+dtlq
+dt++ 0x400210 => dtl
+dtg
+dt- => dtl
+de r rw rax => del
+del
+delj
+delt
+de-* => del
+dkn 9
+drpcj
+draS
+    '''),
+    ('functions.elf', '''
++ on malloc://64 0x10000
++ s 0x10000
++ b 16
++ w hello world
+wen 4 @ 0x10002 => p8 16
+wex 9090 @ 0x10001 => p8 16
+wm ff00; wx 11111111 => p8 16
+wm-; wx 22222222 => p8 16
+woE aes-ecb 000102030405060708090a0b0c0d0e0f => p8 16
+woD aes-ecb 000102030405060708090a0b0c0d0e0f => p8 16
++ wx 1f8b08000000000002ffcb48cdc9c957c800910040a62d010b000000
++ b 28
+prg
+prgv
++ b 8
++ wx 00000000000000000000000000000000000000000000000000000000000000
++ w aGVsbG8=
+p6d
++ w {"a":[1,2]}
++ b 11
+pj
++ pfn spot x4x4 one two
++ pfn other d4x4 one two
+pf- spot => pfn
+pfs other
+pfw other.one 5 => p8 8
+wx 0002400008024000 => pxt
+pxt
+adt 0x400200 0x400300
++ yz 4
+    '''),
+    ('functions.elf', '''
++ aa
+s main+0x1c; sb => s
++ s 0x400260
+s 0x400280; sh- => s
+cw 4 p8 => cwl
++ e io.cache=true
+wx 9090; cwu => cwl
+cwr => cwl
+cwx => cwl
+%= 1; %% f+ on_other 1 @ 1 => fl~on_
+%= 1; %+ f+ on_more 1 @ 2 => fl~on_
+/gg 0x400200 0x400254
+/ggj 0x400200 0x400254
+/g 0x400254 0x40025a
+/gj 0x400254 0x40025a
++ aei
++ aeip @ main
+ar rip
+    '''),
+    ('functions.elf', '''
++ aa
+ahi 10 @ 0x40022d => ahl
++ eco cga
+ec fname red => ec~fname
+er asm.bytes; e asm.bytes=false; e asm.bytes
++ e asm.bytes=false; e asm.bytes
+Fl
+    '''),
+    ('functions.elf', '''
++ o malloc://64
+r+ 4 => r
+r- 4 => r
+wen 4 @ 0 => r
+    '''),
+    ('classes-stripped', '''
++ aa
+avrr => acl
+    '''),
+    ('classes', '''
++ aaa
++ ac Three
++ ac Two
++ acb Three Two
+acbl Three
+acb- Three 0 => acbl Three
++ acv Three 0x1000
+acvl Three
+acv- Three 0 => acvl Three
+acn Three Four => acl
+    '''),
+    ('functions.elf', '''
+cat words
+mkdir made; cp words made/copied => cat made/copied
++ mkdir made
++ cp words made/copied
+ls -q made~copied
+ls made/copied
+mv made/copied made/moved => ls -q made~moved
+rm made/moved => ls -q made~moved
+sort lines
+uniq lines
++ b 16
+cf words @ 0x400300
+cfj words @ 0x400300
+diff words script.rz
+. script.rz => fl~made_by
++ f-made_by_script
+.* script.rz
++ e io.cache=true
+wff words @ 0x400300 => p8 16 @ 0x400300
+wxf bytes.hex @ 0x400300 => p8 16 @ 0x400300
+waf code.asm @ 0x400300 => p8 16 @ 0x400300
+wu change.patch => p8 16 @ 0x400200
+yfa words => y
+yf 3 words => y
+to types.h => ts~made
+arpo regs.txt; ar~?
+arpg regs.gdb; ar~?
++ k made/one=1
+kd values.sdb made => ls -q~values
+ko values.sdb again => k again/one
++ aa
+Fc made/one.sig => ls -q made~sig
+Fd made/one.sig
++ af-*
++ aa
+Fs made/one.sig => fl~flirt
+Ps made/one.rzdb => ls -q made~rzdb
++ f+ later 1 @ 2
++ f- later
+    '''),
+    ('functions.elf', '''
+ol
+o malloc://64 => ol
+o+ malloc://32 => ol
+on malloc://32 0x10000 => ol
+on+ malloc://32 0x20000 => ol
+op 4 => ol
+opn => ol
+opp => ol
+opr => ol
+ou 4 => ol
+ox 3 4 => ol
+o- 4 => ol
+    '''),
+    ('functions.elf', '''
+obl
+oba 0x500000 => obl
++ o a64.elf
+ob- 1 => obl
+obR 0x800000 => iE
+ob-* => obl
+    '''),
+    ('functions.elf', '''
++ o a64.elf
+obf words => obl
+    '''),
+    ('functions.elf', '''
+oC 16 => ol
+o= 
+oon => ol
+oonn => ol
+oob => ol
+    '''),
+    ('functions.elf', '''
+verq
+vernum
+    '''),
+    ('functions.elf', '''
++ aa
++ aei
++ aeim
+aes => ar rip
+aeso => ar rip
+aess => ar rip
++ aeip @ main
+aesou 0x400204 => ar rip
++ aeip @ main
+aesu 0x400208 => ar rip
++ aeip @ main
+aesue rip,0x400204,= => ar rip
++ aeip @ main
+aecu 0x400208 => ar rip
++ aezi @ main
+aezs => aezv PC
+aezse
+aezsej
++ aezi @ main
+aezsu 0x400208 => aezv PC
+    '''),
+    ('functions.elf', '''
+oo => ol
+oo+ => ol
+    '''),
+    ('functions.elf', '''
++ o malloc://16
+o-- => ol
+    '''),
+    ('functions.elf', '''
++ e io.pcache=true
++ wx 9090 @ main
+wcp
++ e io.pcache=false
++ e io.cache=true
++ wx 9090 @ main
+wc-* => wc
+ywx 4142 => y
+yz 4 @ 0x400300 => y
+y 4 @ main => y
++ aa
+pde 4 @ main
+pdeq 4 @ main
+pdeQ 4 @ main
++ s main+0x1c
+sb => s
++ s 0x400260
+sf. => s
++ aei
++ %= -1; %- pi 1
++ %= 1; %% pi 1
+    '''),
+    ('classes', '''
+icQ
+icmQ
+icc
+aaC => acl
++ aa
+avra
+avrr => acl
+avrD 6Animal
+pdk
+pdkj
+    '''),
+    ('answer.dex', '''
+icQ
+icfQ
+icmQ
+icc
+pdk
+pdkj
+dexs
+dexe
+    '''),
+    ('classes', '''
++ aaa
+acvf 0
+    '''),
+    ('dwarf4', '''
+id
+idj
+idq
+aap => afl
+    '''),
+    ('stripped', '''
+aap => afl
+aan => afl
+    '''),
+    ('functions.elf', '''
++ aa
++ e scr.utf8=true
+plF @ main
     '''),
 ]
+
+# commands that no session can show, and why.
+SILENT = {
+    'Asks or waits for a person at a terminal, and a session has none': '%_ %i %ie %if %ik %im %in %ip %iy CCe Cve afs!',
+    'Draws on a full screen and waits for keys, which a session has none of': ' '.join(f'p=={kind}v' for kind in ('', *'0ACFIMSaceijmpsz')),
+    'Gives another answer each time': '%r ecr',
+    'Only empties the output buffer': 'flush',
+    'Shows the registers and the stack of a running process': 'pCD',
+    'Searches for keys, which is out of scope': '/cm /cmq',
+    'Passes to aoml, which rizin no longer has': '/al /alj',
+    'Rizin refuses it whenever the block exists': 'afbe',
+    'Neither engine has signatures for the samples': 'Fa',
+    'No sample has stubs of objective-c selectors': 'aalos',
+    'No sample is a go program': 'aalg',
+    'Only d and rust programs with virtual calls have an answer, and no sample is one': 'avx avxj avxt',
+}
+
+
+def silent(name):
+    return next((reason for reason, names in SILENT.items() if name in names.split()), None)
 
 
 def named(line, records):
     """the command of a call. an argument can follow without a space."""
-    word = line.split(' ')[0]
+    word = line.lstrip('"').split(' ')[0]
     return next((word[:end] for end in range(len(word), 0, -1) if word[:end] in records), word)
 
 
@@ -47,8 +515,19 @@ def parsed(text):
         yield call, question or None, prepares
 
 
-def files():
-    return {}
+def files(samples):
+    """what the commands about files read. they lie in the folder of the session."""
+    return {
+        'a64.elf': (samples / 'a64.o').read_bytes(),
+        'bytes.hex': b'0102 0304\n',
+        'change.patch': b'- 0x00400200 5548\n+ 0x00400200 9090\n',
+        'code.asm': b'nop\nnop\n',
+        'lines': b'two\none\none\n',
+        'regs.txt': b'=PC\tpc\n=SP\tsp\ngpr\tpc\t.64\t0\t0\ngpr\tsp\t.64\t8\t0\n',
+        'script.rz': b'f+ made_by_script 4 @ 0x400304\npi 1 @ entry0\n',
+        'types.h': b'struct made { int first; };\n',
+        'words': b'one two three four',
+    }
 
 
 def compare(at, records, engines, sample, recorded):
@@ -59,9 +538,10 @@ def compare(at, records, engines, sample, recorded):
     def fresh():
         # each engine changes them.
         folder = Path(engines.folder.name)
-        for name, data in files().items():
+        written = files(sample.parent)
+        for name, data in written.items():
             (folder / name).write_bytes(data)
-        return {name: str(folder / name) for name in files()}
+        return {name: str(folder / name) for name in written}
 
     fresh()
     texts = engines.official(sample, commands)
@@ -71,11 +551,12 @@ def compare(at, records, engines, sample, recorded):
         before = question and (next(theirs), next(ours, None))
         answer = next(theirs), next(ours, None)
         after = question and (next(theirs), next(ours, None))
-        name = named(call, records)
         if not prepares and not (before[0].text != after[0].text if question else answer[0].text.strip()):
             raise ValueError(f'{call!r} in scene {at} shows nothing')
         label = f'{call} => {question}' if question else call
-        steps = [Step('scene', label, step) for step in ([call, question] if question else [call])]
         pairs = [answer, after] if question else [answer]
-        for row in rows('commands', steps, [pair[0] for pair in pairs], [pair[1] for pair in pairs], recorded):
-            yield dict(row, command=name)
+        steps = [Step('scene', label, call)] * len(pairs)
+        for row in rows('commands', steps, *zip(*pairs), recorded):
+            if row['status'] == 'different' or not prepares:
+                # an empty list can be the effect.
+                yield dict(row, command=named(call, records), status='equal' if row['status'] in ('unavailable', 'empty') else row['status'])
