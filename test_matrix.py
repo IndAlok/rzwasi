@@ -326,6 +326,16 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(compare_projects(SAVED, marked, [('main', 'manual_name'), ('sym.inc', 'manual_type')])['status'], 'equal')
         self.assertEqual(compare_projects(SAVED, marked, [])['first'][0], 'marks')
 
+    def test_a_saved_function_keeps_its_variable_arguments(self):
+        called = SAVED.replace('"name":"main","bits":64', '"name":"main","bits":64,"variadic":true')
+        row = compare_projects(SAVED, called, [])
+        self.assertEqual(row['status'], 'expected')
+        self.assertIn(row['reason'], REGISTER)
+        self.assertEqual(compare_projects(called, called, [])['status'], 'equal')
+        self.assertEqual(compare_projects(SAVED, called, [], ['main'])['status'], 'expected')
+        self.assertEqual(compare_projects(SAVED, SAVED, [], ['main'])['first'][0], 'variadic')
+        self.assertEqual(compare_projects(SAVED, called.replace('[48]', '[52]'), [])['status'], 'different')
+
     def test_damage_shows(self):
         for old, new in [('sym.inc', 'sym.dec'), ('"str":"first note"', '"str":"another"'), ('0x10=[{"to":32,"type":"CALL"}]\n', ''),
                          ('cfg.user=me', 'cfg.user=you'), ('func.f.args=2', 'func.f.args=1'), ('func.f.arg.0=int,a\n', ''),
@@ -632,6 +642,7 @@ class BaselineTests(unittest.TestCase):
             Path(dist, 'rizin.wasm').write_bytes(module + data_section({'types/a.sdb': b'a'}) + code)
             copy = without_data(dist, dict(version='0.10.0', assets={'rizin.js': dict(sha256='1'), 'rz-ax.js': {}}), dist / 'bare')
             self.assertEqual((Path(copy, 'rizin.js').read_bytes(), Path(copy, 'rizin.wasm').read_bytes()), (b'var glue;', module + code + empty))
+            self.assertEqual(Path(copy, 'rizin.js').resolve().parent, copy.resolve())
             self.assertEqual(json.loads(Path(copy, 'manifest.json').read_text())['assets'],
                              {'rizin.js': dict(sha256='1'), 'rizin.wasm': dict(bytes=len(module + code + empty), sha256=digest(module + code + empty))})
 
@@ -657,6 +668,10 @@ class CommittedTests(unittest.TestCase):
     def test_every_sample_states_its_facts(self):
         self.assertEqual(FACTS.keys(), NAMES)
         self.assertLessEqual(STARTED, NAMES - {name for name, made in MADE_BY.items() if not made})
+
+    def test_nobody_states_facts_about_a_file_of_ones_own(self):
+        engines = SimpleNamespace(official=None, browser=None)
+        self.assertEqual(list(facts(engines, Path('own-program'), {})), [])
 
     def test_facts_are_checked_in_both_engines(self):
         names = FACTS['parts.elf'][4]
