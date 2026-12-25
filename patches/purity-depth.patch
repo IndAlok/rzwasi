@@ -1,0 +1,230 @@
+diff --git a/librz/arch/fcn.c b/librz/arch/fcn.c
+index 08946af..c13da95 100644
+--- a/librz/arch/fcn.c
++++ b/librz/arch/fcn.c
+@@ -431,45 +431,100 @@ static int skip_hp(RzAnalysis *analysis, RzAnalysisFunction *fcn, RzAnalysisOp *
+ 	return 0;
+ }
+ 
+-static bool purity_checked(HtUP *ht, RzAnalysisFunction *fcn) {
++typedef struct {
++	RzAnalysisFunction *fcn;
++	RzList /*<RzAnalysisXRef *>*/ *xrefs;
++	RzListIter *iter;
++	size_t place; ///< of fcn in the open functions, counted from 1
++	size_t lowest; ///< place of the first open function that fcn leads to
++} PurityFrame;
++
++static bool purity_checked(HtUP *known, RzAnalysisFunction *fcn) {
+ 	bool checked;
+-	ht_up_find(ht, fcn->addr, &checked);
++	ht_up_find(known, fcn->addr, &checked);
+ 	return checked;
+ }
+ 
++static void purity_enter(HtUP *known, RzPVector /*<RzAnalysisFunction *>*/ *open, RzVector /*<PurityFrame>*/ *calls, RzAnalysisFunction *fcn) {
++	rz_pvector_push(open, fcn);
++	const size_t place = rz_pvector_len(open);
++	ht_up_insert(known, fcn->addr, (void *)place);
++	fcn->is_pure = true;
++	PurityFrame frame = { .fcn = fcn, .xrefs = rz_analysis_function_get_xrefs_from(fcn), .place = place, .lowest = place };
++	frame.iter = rz_list_head(frame.xrefs);
++	rz_vector_push(calls, &frame);
++}
++
++static void purity_leave(RzVector /*<PurityFrame>*/ *calls) {
++	PurityFrame frame;
++	rz_vector_pop(calls, &frame);
++	rz_list_free(frame.xrefs);
++}
++
++static void purity_settle(HtUP *known, RzPVector /*<RzAnalysisFunction *>*/ *open, size_t first, bool pure) {
++	while (rz_pvector_len(open) >= first) {
++		RzAnalysisFunction *fcn = rz_pvector_pop(open);
++		fcn->is_pure = pure;
++		ht_up_update(known, fcn->addr, NULL);
++	}
++}
++
+ /*
+  * Checks whether a given function is pure and sets its 'is_pure' field.
+  * This function marks fcn 'not pure' if fcn, or any function called by fcn, accesses data
+  * from outside, even if it only READS it.
+  * Probably worth changing it in the future, so that it marks fcn 'impure' only when it
+  * (or any function called by fcn) MODIFIES external data.
++ *
++ * known keeps the functions that were asked. While the answer of one is open its value is its place in the
++ * open functions, all of which lead to the function in hand. Long call chains overflow the stack when this recurses.
+  */
+-static void check_purity(HtUP *ht, RzAnalysisFunction *fcn) {
+-	RzListIter *iter;
+-	RzList *xrefs = rz_analysis_function_get_xrefs_from(fcn);
+-	RzAnalysisXRef *xref;
+-	ht_up_insert(ht, fcn->addr, NULL);
+-	fcn->is_pure = true;
+-	rz_list_foreach (xrefs, iter, xref) {
++static void check_purity(HtUP *known, RzAnalysisFunction *fcn) {
++	RzPVector open;
++	RzVector calls;
++	rz_pvector_init(&open, NULL);
++	rz_vector_init(&calls, sizeof(PurityFrame), NULL, NULL);
++	purity_enter(known, &open, &calls, fcn);
++	while (!rz_vector_empty(&calls)) {
++		PurityFrame *frame = rz_vector_tail(&calls);
++		if (!frame->iter) {
++			const size_t lowest = frame->lowest;
++			if (lowest == frame->place) {
++				purity_settle(known, &open, lowest, true);
++			}
++			purity_leave(&calls);
++			if (!rz_vector_empty(&calls)) {
++				frame = rz_vector_tail(&calls);
++				frame->lowest = RZ_MIN(frame->lowest, lowest);
++			}
++			continue;
++		}
++		RzAnalysisXRef *xref = frame->iter->val;
++		bool pure = xref->type != RZ_ANALYSIS_XREF_TYPE_DATA;
+ 		if (xref->type == RZ_ANALYSIS_XREF_TYPE_CALL || xref->type == RZ_ANALYSIS_XREF_TYPE_CODE) {
+ 			RzAnalysisFunction *called_fcn = rz_analysis_get_fcn_in(fcn->analysis, xref->to, 0);
+-			if (!called_fcn) {
++			if (called_fcn && !purity_checked(known, called_fcn)) {
++				// the same reference is read again once the callee is known.
++				purity_enter(known, &open, &calls, called_fcn);
+ 				continue;
+ 			}
+-			if (!purity_checked(ht, called_fcn)) {
+-				check_purity(ht, called_fcn);
+-			}
+-			if (!called_fcn->is_pure) {
+-				fcn->is_pure = false;
+-				break;
++			const size_t place = called_fcn ? (size_t)ht_up_find(known, called_fcn->addr, NULL) : 0;
++			if (place) {
++				frame->lowest = RZ_MIN(frame->lowest, place);
+ 			}
++			pure = !called_fcn || called_fcn->is_pure;
+ 		}
+-		if (xref->type == RZ_ANALYSIS_XREF_TYPE_DATA) {
+-			fcn->is_pure = false;
++		if (!pure) {
++			purity_settle(known, &open, 1, false);
++			while (!rz_vector_empty(&calls)) {
++				purity_leave(&calls);
++			}
+ 			break;
+ 		}
++		frame->iter = frame->iter->next;
+ 	}
+-	rz_list_free(xrefs);
++	rz_vector_fini(&calls);
++	rz_pvector_fini(&open);
+ }
+ 
+ static void analysis_le_addr_pair_free(RZ_NULLABLE AnalysisLeAddrPair *pair) {
+@@ -2625,14 +2680,12 @@ RZ_API ut32 rz_analysis_function_count_edges(const RzAnalysisFunction *fcn, RZ_N
+ 
+ /**
+  * \brief Returns if the function pure - accesses any external resources or not
++ * \param known what earlier questions found, for a list of functions
+  */
+-RZ_API bool rz_analysis_function_purity(RzAnalysisFunction *fcn) {
+-	if (fcn->has_changed) {
+-		HtUP *ht = ht_up_new(NULL, NULL);
+-		if (ht) {
+-			check_purity(ht, fcn);
+-			ht_up_free(ht);
+-		}
++RZ_API bool rz_analysis_function_purity(RZ_NONNULL RzAnalysisFunction *fcn, RZ_NONNULL HtUP *known) {
++	rz_return_val_if_fail(fcn && known, false);
++	if (fcn->has_changed && !purity_checked(known, fcn)) {
++		check_purity(known, fcn);
+ 	}
+ 	return fcn->is_pure;
+ }
+diff --git a/librz/core/cmd/cmd_analysis.c b/librz/core/cmd/cmd_analysis.c
+index e521dc6..7c1d15e 100644
+--- a/librz/core/cmd/cmd_analysis.c
++++ b/librz/core/cmd/cmd_analysis.c
+@@ -3548,7 +3548,7 @@ static void function_list_print_quiet(RZ_UNUSED RzCore *core, RzList /*<RzAnalys
+ 	}
+ }
+ 
+-static void function_print_to_json(RzCore *core, RzAnalysisFunction *fcn, RzCmdStateOutput *state) {
++static void function_print_to_json(RzCore *core, RzAnalysisFunction *fcn, HtUP *purity, RzCmdStateOutput *state) {
+ 	int ebbs = 0;
+ 	pj_o(state->d.pj);
+ 	pj_kn(state->d.pj, "offset", fcn->addr);
+@@ -3556,7 +3556,7 @@ static void function_print_to_json(RzCore *core, RzAnalysisFunction *fcn, RzCmdS
+ 		pj_ks(state->d.pj, "name", fcn->name);
+ 	}
+ 	pj_kn(state->d.pj, "size", rz_analysis_function_linear_size(fcn));
+-	pj_kb(state->d.pj, "is-pure", rz_analysis_function_purity(fcn));
++	pj_kb(state->d.pj, "is-pure", rz_analysis_function_purity(fcn, purity));
+ 	pj_kn(state->d.pj, "realsz", rz_analysis_function_realsize(fcn));
+ 	pj_kb(state->d.pj, "noreturn", fcn->is_noreturn);
+ 	pj_ki(state->d.pj, "stackframe", fcn->maxstack);
+@@ -3656,11 +3656,13 @@ static void function_print_to_json(RzCore *core, RzAnalysisFunction *fcn, RzCmdS
+ static void function_list_print_to_json(RzCore *core, RzList /*<RzAnalysisFunction *>*/ *list, RzCmdStateOutput *state) {
+ 	RzListIter *it;
+ 	RzAnalysisFunction *fcn;
++	HtUP *purity = ht_up_new(NULL, NULL);
+ 	pj_a(state->d.pj);
+ 	rz_list_foreach (list, it, fcn) {
+-		function_print_to_json(core, fcn, state);
++		function_print_to_json(core, fcn, purity, state);
+ 	}
+ 	pj_end(state->d.pj);
++	ht_up_free(purity);
+ }
+ 
+ static int fcn_cmp_addr(const void *a, const void *b, void *user) {
+@@ -3886,7 +3888,7 @@ static void fcn_print_trace_info(RzDebugTrace *traced, RzAnalysisFunction *fcn,
+ 	}
+ }
+ 
+-static void fcn_print_info(RzCore *core, RzAnalysisFunction *fcn, RzCmdStateOutput *state) {
++static void fcn_print_info(RzCore *core, RzAnalysisFunction *fcn, HtUP *purity, RzCmdStateOutput *state) {
+ 	RzListIter *iter;
+ 	RzAnalysisXRef *xrefi;
+ 	int ebbs = 0;
+@@ -3896,7 +3898,7 @@ static void fcn_print_info(RzCore *core, RzAnalysisFunction *fcn, RzCmdStateOutp
+ 		pal->offset, pal->num, fcn->addr,
+ 		pal->offset, pal->fname, fcn->name,
+ 		pal->offset, pal->num, rz_analysis_function_linear_size(fcn));
+-	rz_cons_printf(core->cons, "%sis-pure: %s%s\n", pal->offset, pal->push, rz_str_bool(rz_analysis_function_purity(fcn)));
++	rz_cons_printf(core->cons, "%sis-pure: %s%s\n", pal->offset, pal->push, rz_str_bool(rz_analysis_function_purity(fcn, purity)));
+ 	rz_cons_printf(core->cons, "%srealsz: %s%" PFMT64d "\n", pal->offset, pal->num, rz_analysis_function_realsize(fcn));
+ 	rz_cons_printf(core->cons, "%sstackframe: %s%d\n", pal->offset, pal->num, fcn->maxstack);
+ 	if (fcn->cc) {
+@@ -3975,14 +3977,16 @@ static void fcn_print_info(RzCore *core, RzAnalysisFunction *fcn, RzCmdStateOutp
+ static void fcn_list_print_info(RzCore *core, RzList /*<RzAnalysisFunction *>*/ *fcns, RzCmdStateOutput *state) {
+ 	RzListIter *iter;
+ 	RzAnalysisFunction *fcn;
++	HtUP *purity = ht_up_new(NULL, NULL);
+ 	bool next = false;
+ 	rz_list_foreach (fcns, iter, fcn) {
+ 		if (next) {
+ 			rz_cons_printf(core->cons, "#\n");
+ 		}
+-		fcn_print_info(core, fcn, state);
++		fcn_print_info(core, fcn, purity, state);
+ 		next = true;
+ 	}
++	ht_up_free(purity);
+ }
+ 
+ RZ_IPI RzCmdStatus rz_analysis_function_info_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state) {
+diff --git a/librz/include/rz_analysis.h b/librz/include/rz_analysis.h
+index 7cd8175..8fd6263 100644
+--- a/librz/include/rz_analysis.h
++++ b/librz/include/rz_analysis.h
+@@ -1647,7 +1647,7 @@ RZ_API ut32 rz_analysis_fcn_count(RzAnalysis *a, ut64 from, ut64 to);
+ RZ_API RzAnalysisBlock *rz_analysis_fcn_bbget_in(const RzAnalysis *analysis, RzAnalysisFunction *fcn, ut64 addr);
+ RZ_API RzAnalysisBlock *rz_analysis_fcn_bbget_at(RzAnalysis *analysis, RzAnalysisFunction *fcn, ut64 addr);
+ RZ_API int rz_analysis_function_resize(RzAnalysisFunction *fcn, int newsize);
+-RZ_API bool rz_analysis_function_purity(RzAnalysisFunction *fcn);
++RZ_API bool rz_analysis_function_purity(RZ_NONNULL RzAnalysisFunction *fcn, RZ_NONNULL HtUP *known);
+ 
+ typedef bool (*RzAnalysisRefCmp)(RzAnalysisXRef *ref, void *data);
+ RZ_API RZ_OWN RzList /*<RzAnalysisXRef *>*/ *rz_analysis_xref_list_new(void);
