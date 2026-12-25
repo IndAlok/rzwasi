@@ -1,0 +1,689 @@
+diff --git a/librz/arch/data.c b/librz/arch/data.c
+index a1d78f2..1a456c8 100644
+--- a/librz/arch/data.c
++++ b/librz/arch/data.c
+@@ -15,11 +15,7 @@ static bool get_string(const ut8 *buf, int size, RzDetectedString **dstr, RzStrE
+ 		.check_ascii_freq = false,
+ 	};
+ 
+-	if (rz_scan_strings_single_raw(buf, size, &opt, encoding, dstr) && (*dstr)->addr) {
+-		rz_detected_string_free(*dstr);
+-		*dstr = NULL;
+-	}
+-	return *dstr;
++	return rz_scan_string_at_start(buf, size, &opt, encoding, dstr);
+ }
+ 
+ static int is_number(const ut8 *buf, int size) {
+diff --git a/librz/arch/filter.c b/librz/arch/filter.c
+index 2c436c5..2442969 100644
+--- a/librz/arch/filter.c
++++ b/librz/arch/filter.c
+@@ -130,11 +130,21 @@ static void replaceWords(char *s, const char *k, const char *v) {
+  *
+  * \return Pointer into \p str there the number starts or NULL if not found or a failure occured.
+  */
+-static char *find_next_number(char *str) {
++static char *find_next_number(RzParse *p, char *str) {
+ 	rz_return_val_if_fail(str, NULL);
+ 	bool ansi = false;
+-	if (rz_regex_contains("\x1b\\[[0-9;]*m", str, RZ_REGEX_ZERO_TERMINATED, RZ_REGEX_EXTENDED, 0)) {
+-		ansi = true;
++	if (strchr(str, '\x1b')) {
++		RzRegex *color = rz_parse_regex(p, "\x1b\\[[0-9;]*m", RZ_REGEX_EXTENDED);
++		ansi = color && rz_regex_match(color, str, RZ_REGEX_ZERO_TERMINATED, 0, RZ_REGEX_DEFAULT) >= 0;
++	}
++	if (!ansi && rz_str_is_ascii(str)) {
++		// what the last pattern below finds
++		for (char *c = str; *c; c++) {
++			if (IS_DIGIT(*c) && (c == str || !(IS_ALPHANUM(c[-1]) || strchr("_.*", c[-1])))) {
++				return c;
++			}
++		}
++		return NULL;
+ 	}
+ 	const char *search = (ansi ? "(\x1b\\[[0-9;]*m)(?<number>(0x[a-fA-F0-9]+)|\\d+)" :
+ 				   // The exclusion pattern [^\w.*] excludes all numbers with a '\w', '.' and '*' prefix.
+@@ -144,17 +154,15 @@ static char *find_next_number(char *str) {
+ 				   // (e.g. case labels like: case.<switch-address>.<case-number>).
+ 			// See: https://github.com/rizinorg/rizin/issues/4238 for more details of this problem.
+ 			"(([^\\w.*]|^)(?<number>(0x[a-fA-F0-9]+)|\\d+))");
+-	RzRegex *re = rz_regex_new(search, RZ_REGEX_EXTENDED, RZ_REGEX_DEFAULT, NULL);
++	RzRegex *re = rz_parse_regex(p, search, RZ_REGEX_EXTENDED);
+ 	RzPVector *match = rz_regex_match_first(re, str, RZ_REGEX_ZERO_TERMINATED, 0, RZ_REGEX_DEFAULT);
+ 	if (rz_pvector_empty(match)) {
+ 		rz_pvector_free(match);
+-		rz_regex_free(re);
+ 		return NULL;
+ 	}
+ 	RzRegexMatch *m = rz_pvector_at(match, rz_regex_get_group_idx_by_name(re, "number"));
+ 	char *number_ptr = str + m->start;
+ 	rz_pvector_free(match);
+-	rz_regex_free(re);
+ 	return number_ptr;
+ }
+ 
+@@ -187,19 +195,14 @@ static void __replaceRegisters(RzReg *reg, char *s, bool x86) {
+  * \return true The asm string represents a "lea" instruction.
+  * \return false Otherwise.
+  */
+-static bool is_lea(const char *asm_str) {
++static bool is_lea(RzParse *p, const char *asm_str) {
+ 	rz_return_val_if_fail(asm_str, false);
+ 	bool colored = asm_str[0] == '\x1b';
+ 	if (!colored) {
+ 		return strlen(asm_str) > 4 && rz_str_startswith_icase(asm_str, "lea") && asm_str[3] == ' ';
+ 	}
+-	RzRegex *re = rz_regex_new("(^\x1b\\[\\d{1,3}mlea\x1b\\[0m.+)", RZ_REGEX_EXTENDED | RZ_REGEX_CASELESS, 0, NULL);
+-	if (!re) {
+-		return false;
+-	}
+-	bool res = rz_regex_match(re, asm_str, RZ_REGEX_ZERO_TERMINATED, 0, RZ_REGEX_DEFAULT) != RZ_REGEX_ERROR_NOMATCH;
+-	rz_regex_free(re);
+-	return res;
++	RzRegex *re = rz_parse_regex(p, "(^\x1b\\[\\d{1,3}mlea\x1b\\[0m.+)", RZ_REGEX_EXTENDED | RZ_REGEX_CASELESS);
++	return re && rz_regex_match(re, asm_str, RZ_REGEX_ZERO_TERMINATED, 0, RZ_REGEX_DEFAULT) != RZ_REGEX_ERROR_NOMATCH;
+ }
+ 
+ static bool filter(RzParse *p, ut64 addr, RzFlag *f, RzAnalysisHint *hint, char *data, char *str, int len, bool big_endian) {
+@@ -237,7 +240,7 @@ static bool filter(RzParse *p, ut64 addr, RzFlag *f, RzAnalysisHint *hint, char
+ 	// remove "dword" 2
+ 	char *nptr;
+ 	int count = 0;
+-	for (count = 0; (nptr = find_next_number(ptr)); count++) {
++	for (count = 0; (nptr = find_next_number(p, ptr)); count++) {
+ 		ptr = nptr;
+ 
+ 		// Skip floats
+@@ -285,7 +288,7 @@ static bool filter(RzParse *p, ut64 addr, RzFlag *f, RzAnalysisHint *hint, char
+ 			}
+ 			if (f) {
+ 				RzFlagItem *flag2;
+-				bool lea = x86 && is_lea(data);
++				bool lea = x86 && is_lea(p, data);
+ 				bool remove_brackets = false;
+ 				flag = p->flag_get(f, off);
+ 				if ((!flag || arm) && p->subrel_addr) {
+diff --git a/librz/arch/p/parse/parse_arm_pseudo.c b/librz/arch/p/parse/parse_arm_pseudo.c
+index 259d2f9..1704539 100644
+--- a/librz/arch/p/parse/parse_arm_pseudo.c
++++ b/librz/arch/p/parse/parse_arm_pseudo.c
+@@ -268,17 +268,15 @@ static char *subvar_stack(RzParse *p, RzAnalysisOp *op, RZ_NULLABLE RzAnalysisFu
+ 		return tstr;
+ 	}
+ 
+-	RzRegex *var_re = rz_regex_new(re_str, RZ_REGEX_EXTENDED | RZ_REGEX_CASELESS, 0, NULL);
++	RzRegex *var_re = rz_parse_regex(p, re_str, RZ_REGEX_EXTENDED | RZ_REGEX_CASELESS);
+ 	if (!var_re) {
+ 		return tstr;
+ 	}
+ 	RzPVector *matches = rz_regex_match_first(var_re, tstr, RZ_REGEX_ZERO_TERMINATED, 0, RZ_REGEX_DEFAULT);
+ 	if (!matches || rz_pvector_empty(matches)) {
+-		rz_regex_free(var_re);
+ 		rz_pvector_free(matches);
+ 		return tstr;
+ 	}
+-	rz_regex_free(var_re);
+ 
+ 	RzRegexMatch *match = rz_pvector_at(matches, 1);
+ 	char *reg_str = rz_str_ndup(tstr + match->start, match->len);
+diff --git a/librz/arch/p/parse/parse_mips_pseudo.c b/librz/arch/p/parse/parse_mips_pseudo.c
+index 68bd0b2..59210fe 100644
+--- a/librz/arch/p/parse/parse_mips_pseudo.c
++++ b/librz/arch/p/parse/parse_mips_pseudo.c
+@@ -169,17 +169,15 @@ static char *subvar_stack(RzParse *p, RzAnalysisOp *op, RZ_NULLABLE RzAnalysisFu
+ 		group_idx_addend = 3;
+ 	}
+ 
+-	RzRegex *var_re = rz_regex_new(re_str, RZ_REGEX_EXTENDED | RZ_REGEX_CASELESS, 0, NULL);
++	RzRegex *var_re = rz_parse_regex(p, re_str, RZ_REGEX_EXTENDED | RZ_REGEX_CASELESS);
+ 	if (!var_re) {
+ 		return tstr;
+ 	}
+ 	RzPVector *matches = rz_regex_match_first(var_re, tstr, RZ_REGEX_ZERO_TERMINATED, 0, RZ_REGEX_DEFAULT);
+ 	if (!matches || rz_pvector_empty(matches)) {
+-		rz_regex_free(var_re);
+ 		rz_pvector_free(matches);
+ 		return tstr;
+ 	}
+-	rz_regex_free(var_re);
+ 
+ 	rz_return_val_if_fail(rz_pvector_len(matches) > group_idx_reg, tstr);
+ 	RzRegexMatch *match = rz_pvector_at(matches, group_idx_reg);
+diff --git a/librz/arch/p/parse/parse_ppc_pseudo.c b/librz/arch/p/parse/parse_ppc_pseudo.c
+index 9ec37ae..83c1082 100644
+--- a/librz/arch/p/parse/parse_ppc_pseudo.c
++++ b/librz/arch/p/parse/parse_ppc_pseudo.c
+@@ -287,7 +287,7 @@ static int getspr_pseudo(const char *reg, char *output) {
+ 
+ static int replace(int argc, const char *argv[], char *newstr) {
+ 	int i, j, k;
+-	struct {
++	static const struct {
+ 		char *op;
+ 		char *str;
+ 		int max_operands;
+diff --git a/librz/arch/p/parse/parse_x86_pseudo_zydis.c b/librz/arch/p/parse/parse_x86_pseudo_zydis.c
+index 1d564b8..024a5ed 100644
+--- a/librz/arch/p/parse/parse_x86_pseudo_zydis.c
++++ b/librz/arch/p/parse/parse_x86_pseudo_zydis.c
+@@ -18,7 +18,7 @@ static int replace(int argc, char *argv[], char *newstr) {
+ #define MAXPSEUDOOPS 10
+ 	int i, j, k, d;
+ 	char ch;
+-	struct {
++	static const struct {
+ 		char *op;
+ 		char *str;
+ 		int args[MAXPSEUDOOPS]; // XXX can't use flex arrays, all unused will be 0
+@@ -317,18 +317,19 @@ static char *subvar_stack(RzParse *p, RzAnalysisOp *op, RZ_NULLABLE RzAnalysisFu
+ 		group_idx_sign = 2;
+ 		group_idx_addend = 3;
+ 	}
++	if (!strpbrk(tstr, att ? "(" : "+-")) {
++		return tstr;
++	}
+ 
+-	RzRegex *var_re = rz_regex_new(re_str, RZ_REGEX_EXTENDED | RZ_REGEX_CASELESS, 0, NULL);
++	RzRegex *var_re = rz_parse_regex(p, re_str, RZ_REGEX_EXTENDED | RZ_REGEX_CASELESS);
+ 	if (!var_re) {
+ 		return tstr;
+ 	}
+ 	RzPVector *matches = rz_regex_match_first(var_re, tstr, RZ_REGEX_ZERO_TERMINATED, 0, RZ_REGEX_DEFAULT);
+ 	if (!matches || rz_pvector_empty(matches)) {
+-		rz_regex_free(var_re);
+ 		rz_pvector_free(matches);
+ 		return tstr;
+ 	}
+-	rz_regex_free(var_re);
+ 
+ 	rz_return_val_if_fail(rz_pvector_len(matches) > group_idx_reg, tstr);
+ 	RzRegexMatch *match = rz_pvector_at(matches, group_idx_reg);
+diff --git a/librz/arch/parse.c b/librz/arch/parse.c
+index f5bb3ed..dbd3187 100644
+--- a/librz/arch/parse.c
++++ b/librz/arch/parse.c
+@@ -7,11 +7,24 @@
+ #include <rz_arch.h>
+ #include <rz_lib.h>
+ 
++typedef struct {
++	char *text;
++	RzRegexFlags flags;
++	RzRegex *regex;
++} CompiledPattern;
++
++static void compiled_pattern_fini(void *e, void *user) {
++	CompiledPattern *pattern = e;
++	free(pattern->text);
++	rz_regex_free(pattern->regex);
++}
++
+ RZ_API RzParse *rz_parse_new(void) {
+ 	RzParse *p = RZ_NEW0(RzParse);
+ 	if (!p) {
+ 		return NULL;
+ 	}
++	rz_vector_init(&p->patterns, sizeof(CompiledPattern), compiled_pattern_fini, NULL);
+ 	p->parsers = rz_list_new();
+ 	if (!p->parsers) {
+ 		rz_parse_free(p);
+@@ -48,9 +61,31 @@ RZ_API void rz_parse_free(RzParse *p) {
+ 		}
+ 	}
+ 	rz_list_free(p->parsers);
++	rz_vector_fini(&p->patterns);
+ 	free(p);
+ }
+ 
++/**
++ * \brief The compiled form of \p pattern. It is compiled once and belongs to \p p.
++ *
++ * For the few constant patterns that every printed instruction is matched against.
++ */
++RZ_API RZ_BORROW RzRegex *rz_parse_regex(RZ_NONNULL RzParse *p, RZ_NONNULL const char *pattern, RzRegexFlags flags) {
++	rz_return_val_if_fail(p && pattern, NULL);
++	CompiledPattern *it;
++	rz_vector_foreach (&p->patterns, it) {
++		if (it->flags == flags && !strcmp(it->text, pattern)) {
++			return it->regex;
++		}
++	}
++	CompiledPattern compiled = { rz_str_dup(pattern), flags, rz_regex_new(pattern, flags, RZ_REGEX_DEFAULT, NULL) };
++	if (!compiled.text || !compiled.regex || !rz_vector_push(&p->patterns, &compiled)) {
++		compiled_pattern_fini(&compiled, NULL);
++		return NULL;
++	}
++	return compiled.regex;
++}
++
+ RZ_API bool rz_parse_plugin_add(RzParse *p, RZ_NONNULL RzParsePlugin *plugin) {
+ 	rz_return_val_if_fail(p && plugin, false);
+ 
+diff --git a/librz/config/config_internal.h b/librz/config/config_internal.h
+index 526b4b1..8abac73 100644
+--- a/librz/config/config_internal.h
++++ b/librz/config/config_internal.h
+@@ -32,10 +32,19 @@ static int find_variable(const char *a_name, const RzConfigEntry *b, void *user)
+ 
+ static inline RzConfigEntry *config_find_entry(RzConfig *cfg, const char *name) {
+ 	size_t length = rz_vector_len(&cfg->sorted_vars);
++	// nearly every caller asks for the same few constant names. the comparison decides, the position is only a guess.
++	ut16 *found_at = &cfg->found_at[((size_t)name >> 2) % RZ_ARRAY_SIZE(cfg->found_at)];
++	if (*found_at < length) {
++		RzConfigEntry *guess = rz_vector_index_ptr(&cfg->sorted_vars, *found_at);
++		if (!find_variable(name, guess, NULL)) {
++			return guess;
++		}
++	}
+ 	size_t index = rz_vector_find_sorted(&cfg->sorted_vars, (void *)name, (RzVectorComparator)find_variable, NULL);
+ 	if (index >= length) {
+ 		return NULL;
+ 	}
++	*found_at = index;
+ 
+ 	return rz_vector_index_ptr(&cfg->sorted_vars, index);
+ }
+diff --git a/librz/config/old_config.c b/librz/config/old_config.c
+index 01b986e..f460a72 100644
+--- a/librz/config/old_config.c
++++ b/librz/config/old_config.c
+@@ -44,7 +44,7 @@ static const char *config_node_get(RzConfigNode *node) {
+ }
+ 
+ static ut64 config_node_get_i(RzConfigNode *node) {
+-	if (node->i_value || !strcmp(node->value, "false")) {
++	if (node->i_value || !strcmp(node->value, "false") || !strcmp(node->value, "0")) {
+ 		return node->i_value;
+ 	}
+ 	// TODO: Remove it once the switch to `rz_config_get_b()` is complete
+diff --git a/librz/core/canalysis.c b/librz/core/canalysis.c
+index 5c2e370..fcd6c71 100644
+--- a/librz/core/canalysis.c
++++ b/librz/core/canalysis.c
+@@ -66,15 +66,9 @@ static char *getFunctionNamePrefix(RzCore *core, ut64 off, const char *name) {
+ static bool find_string_at(RzCore *core, RzBinObject *bobj, ut64 pointer, char **string, size_t *length, RzStrEnc *encoding) {
+ 	RzBin *bin = core->bin;
+ 	ut8 buffer[512] = { 0 };
+-	bool ret = false;
+ 	RzDetectedString *detected = NULL;
+ 	bool big_endian = rz_asm_is_big_endian_set(core->rasm);
+ 
+-	RzList *strings = rz_list_newf((RzListFree)rz_detected_string_free);
+-	if (!strings) {
+-		return false;
+-	}
+-
+ 	RzStrEnc strenc = bin->str_search_cfg.string_encoding;
+ 	RzUtilStrScanOptions scan_opt = {
+ 		.max_str_length = sizeof(buffer),
+@@ -85,12 +79,8 @@ static bool find_string_at(RzCore *core, RzBinObject *bobj, ut64 pointer, char *
+ 	};
+ 
+ 	rz_io_pread_at(core->io, pointer, buffer, sizeof(buffer));
+-	if (rz_scan_strings_raw(buffer, strings, &scan_opt, 0, sizeof(buffer), strenc) < 1 ||
+-		!(detected = rz_list_first_val(strings)) ||
+-		// ignore any address that is not address 0
+-		// because we only want strings starting at 0
+-		detected->addr) {
+-		goto end;
++	if (!rz_scan_string_at_start(buffer, sizeof(buffer), &scan_opt, strenc, &detected)) {
++		return false;
+ 	}
+ 
+ 	if (string) {
+@@ -103,11 +93,8 @@ static bool find_string_at(RzCore *core, RzBinObject *bobj, ut64 pointer, char *
+ 	if (encoding) {
+ 		*encoding = detected->encoding;
+ 	}
+-	ret = true;
+-
+-end:
+-	rz_list_free(strings);
+-	return ret;
++	rz_detected_string_free(detected);
++	return true;
+ }
+ 
+ RZ_IPI bool rz_core_get_string_at(RzCore *core, ut64 address, char **string, size_t *length, RzStrEnc *encoding, bool can_search) {
+@@ -5610,6 +5597,8 @@ RZ_API RZ_OWN RzIterator *rz_core_analysis_op_chunk_iter(
+ 
+ typedef struct core_decoded_bytes_s {
+ 	RzCore *core;
++	bool listing; // only what a list of instructions prints, where nothing else can be noticed
++	bool pseudo;
+ 	bool asm_sub_var;
+ 	bool big_endian;
+ 	RzInterval itv;
+@@ -5650,14 +5639,26 @@ static void core_decoded_bytes_set_mnemonic(RzCoreDecodedBytes *cdb, bool is_x86
+ 	cdb->mnemonic = rz_str_ndup(opcode, space - opcode);
+ }
+ 
++// other targets write messages while they make the details, and thumb code keeps the state of its it blocks between two calls
++static bool details_are_silent(RzCore *core) {
++	return rz_asm_is_arch(core->rasm, "x86") || (rz_asm_is_arch(core->rasm, "arm") && rz_asm_get_bits(core->rasm) == 64);
++}
++
+ static RzCoreDecodedBytes *core_decoded_bytes_next(RzIterator *it) {
+ 	CoreDecodedBytes *ctx = it->u;
+ 	if (!core_decoded_bytes_can_continue(ctx)) {
+ 		return NULL;
+ 	}
+ 
+-	static const RzAnalysisOpMask mask = RZ_ANALYSIS_OP_MASK_ESIL | RZ_ANALYSIS_OP_MASK_IL | RZ_ANALYSIS_OP_MASK_OPEX | RZ_ANALYSIS_OP_MASK_HINT;
+ 	RzCore *core = ctx->core;
++	bool details = true;
++	if (ctx->listing) {
++		// a hint can change the target here
++		rz_core_seek_arch_bits(core, ctx->current);
++		details = !details_are_silent(core);
++	}
++	const RzAnalysisOpMask mask = RZ_ANALYSIS_OP_MASK_ESIL | RZ_ANALYSIS_OP_MASK_HINT |
++		(details ? RZ_ANALYSIS_OP_MASK_IL | RZ_ANALYSIS_OP_MASK_OPEX : 0);
+ 	RzCoreDecodedBytes *cdb = &ctx->cdb;
+ 	char disasm[512] = { 0 };
+ 
+@@ -5698,7 +5699,15 @@ static RzCoreDecodedBytes *core_decoded_bytes_next(RzIterator *it) {
+ 	char *opcode = rz_strbuf_get(&cdb->as_op.buf_asm);
+ 	size_t opcode_len = rz_strbuf_length(&cdb->as_op.buf_asm);
+ 	cdb->opcode = rz_str_ndup(opcode, opcode_len);
+-	core_decoded_bytes_set_mnemonic(cdb, is_x86);
++	if (details) {
++		core_decoded_bytes_set_mnemonic(cdb, is_x86);
++	} else if (is_x86 && RZ_STR_EQ(opcode, "xtest")) {
++		// the one instruction of x86 with a message from its lifter
++		RzAnalysisOp op;
++		rz_analysis_op_init(&op);
++		rz_analysis_op(core->analysis, &op, ctx->current, ptr, left, RZ_ANALYSIS_OP_MASK_IL);
++		rz_analysis_op_fini(&op);
++	}
+ 
+ 	if (ctx->asm_sub_var) {
+ 		RzAnalysisFunction *fcn = rz_analysis_get_fcn_in(core->analysis, ctx->current, RZ_ANALYSIS_FCN_TYPE_NULL);
+@@ -5715,19 +5724,23 @@ static RzCoreDecodedBytes *core_decoded_bytes_next(RzIterator *it) {
+ 	rz_parse_filter(core->parser, ctx->current, core->flags, cdb->hint, tmp, disasm, sizeof(disasm), ctx->big_endian);
+ 	free(tmp);
+ 
+-	// decoding past this instruction would switch to the bits of later hints.
+-	// the arm plug-in needs eight times the size and restores the bits itself, hexagon decodes whole packets.
+-	size_t mask_size = rz_asm_is_arch(core->rasm, "hexagon") ? left
+-		: rz_asm_is_arch(core->rasm, "arm")              ? RZ_MIN(left, cdb->oplen * 8)
+-								 : cdb->oplen;
+-	ut8 *amask = rz_analysis_mask(core->analysis, mask_size, ptr, ctx->current);
+-	cdb->mask = rz_hex_bin2strdup(amask, cdb->oplen);
+-	free(amask);
++	if (details) {
++		// decoding past this instruction would switch to the bits of later hints.
++		// the arm plug-in needs eight times the size and restores the bits itself, hexagon decodes whole packets.
++		size_t mask_size = rz_asm_is_arch(core->rasm, "hexagon") ? left
++			: rz_asm_is_arch(core->rasm, "arm")              ? RZ_MIN(left, cdb->oplen * 8)
++									 : cdb->oplen;
++		ut8 *amask = rz_analysis_mask(core->analysis, mask_size, ptr, ctx->current);
++		cdb->mask = rz_hex_bin2strdup(amask, cdb->oplen);
++		free(amask);
++		cdb->description = rz_asm_describe(core->rasm, cdb->mnemonic);
++	}
+ 	cdb->bytes = rz_hex_bin2strdup(ptr, cdb->oplen);
+ 
+-	// apply pseudo if needed
+-	cdb->pseudo = rz_parse_pseudocode(core->parser, disasm);
+-	cdb->description = rz_asm_describe(core->rasm, cdb->mnemonic);
++	// apply pseudo if needed. the parser of x86 remembers what `ret` returns, also for the next command
++	if (details || is_x86 || ctx->pseudo) {
++		cdb->pseudo = rz_parse_pseudocode(core->parser, disasm);
++	}
+ 	cdb->disasm = rz_str_ndup(disasm, sizeof(disasm));
+ 
+ 	// if the next op is in the middle, then we should shorten oplen.
+@@ -5757,7 +5770,7 @@ static void analysis_bytes_iter_fini(RzCoreDecodedBytes *cdb) {
+ 	memset(cdb, 0, sizeof(RzCoreDecodedBytes));
+ }
+ 
+-static bool core_decoded_bytes_init(CoreDecodedBytes *ctx, RzCore *core, ut64 start_addr, const ut8 *buf, ut64 n_bytes, ut64 max_ops) {
++static bool core_decoded_bytes_init(CoreDecodedBytes *ctx, RzCore *core, ut64 start_addr, const ut8 *buf, ut64 n_bytes, ut64 max_ops, bool listing) {
+ 	if (n_bytes < 1) {
+ 		RZ_LOG_ERROR("core: n_bytes must be > 0.");
+ 		return false;
+@@ -5770,6 +5783,8 @@ static bool core_decoded_bytes_init(CoreDecodedBytes *ctx, RzCore *core, ut64 st
+ 	ctx->max_ops = max_ops;
+ 	ctx->ops_count = 0;
+ 	ctx->bytes = buf;
++	ctx->listing = listing;
++	ctx->pseudo = rz_config_get_b(core->config, "asm.pseudo");
+ 
+ 	ctx->asm_sub_var = rz_config_get_i(core->config, "asm.sub.var");
+ 	ctx->big_endian = rz_asm_is_big_endian_set(core->rasm);
+@@ -5777,6 +5792,20 @@ static bool core_decoded_bytes_init(CoreDecodedBytes *ctx, RzCore *core, ut64 st
+ 	return true;
+ }
+ 
++static RzIterator *decoded_bytes_iter(RzCore *core, ut64 start_addr, const ut8 *buf, ut64 n_bytes, ut64 max_ops, bool listing) {
++	// TODO: this should be removed once rz_config is refactored.
++	core->parser->subrel = rz_config_get_i(core->config, "asm.sub.rel");
++	core->parser->localvar_only = rz_config_get_i(core->config, "asm.sub.varonly");
++
++	CoreDecodedBytes *ctx = RZ_NEW0(CoreDecodedBytes);
++	if (!ctx || !core_decoded_bytes_init(ctx, core, start_addr, buf, n_bytes, max_ops, listing)) {
++		free(ctx);
++		return NULL;
++	}
++
++	return rz_iterator_new((rz_iterator_next_cb)core_decoded_bytes_next, (rz_iterator_free_cb)analysis_bytes_iter_fini, free, ctx);
++}
++
+ /**
+  *
+  * Analyze and disassemble bytes use rz_analysis_op and rz_asm_disassemble
+@@ -5790,18 +5819,17 @@ static bool core_decoded_bytes_init(CoreDecodedBytes *ctx, RzCore *core, ut64 st
+ RZ_API RZ_OWN RzIterator *rz_core_analysis_bytes(
+ 	RZ_NONNULL RzCore *core, ut64 start_addr, RZ_NONNULL const ut8 *buf, ut64 n_bytes, ut64 max_ops) {
+ 	rz_return_val_if_fail(core && buf, NULL);
++	return decoded_bytes_iter(core, start_addr, buf, n_bytes, max_ops, false);
++}
+ 
+-	// TODO: this should be removed once rz_config is refactored.
+-	core->parser->subrel = rz_config_get_i(core->config, "asm.sub.rel");
+-	core->parser->localvar_only = rz_config_get_i(core->config, "asm.sub.varonly");
+-
+-	CoreDecodedBytes *ctx = RZ_NEW0(CoreDecodedBytes);
+-	if (!ctx || !core_decoded_bytes_init(ctx, core, start_addr, buf, n_bytes, max_ops)) {
+-		free(ctx);
+-		return NULL;
+-	}
+-
+-	return rz_iterator_new((rz_iterator_next_cb)core_decoded_bytes_next, (rz_iterator_free_cb)analysis_bytes_iter_fini, free, ctx);
++/**
++ * \brief The same as rz_core_analysis_bytes() for a list of instructions, which prints neither
++ * operands, intermediate form, mnemonic, description and mask, nor pseudo code without asm.pseudo.
++ */
++RZ_IPI RZ_OWN RzIterator *rz_core_listing_bytes(
++	RZ_NONNULL RzCore *core, ut64 start_addr, RZ_NONNULL const ut8 *buf, ut64 n_bytes, ut64 max_ops) {
++	rz_return_val_if_fail(core && buf, NULL);
++	return decoded_bytes_iter(core, start_addr, buf, n_bytes, max_ops, true);
+ }
+ 
+ /**
+diff --git a/librz/core/carch.c b/librz/core/carch.c
+index 6a9d4b1..124150b 100644
+--- a/librz/core/carch.c
++++ b/librz/core/carch.c
+@@ -103,6 +103,20 @@ RZ_DEPRECATE static void core_update_config_bits_options(RzCore *core, const cha
+ 	}
+ }
+ 
++// a listing sets the same target again for every block.
++static bool is_options_list(const RzList /*<char *>*/ *options, const char *list_comma_sep) {
++	RzListIter *it;
++	const char *option, *text = list_comma_sep;
++	rz_list_foreach (options, it, option) {
++		size_t length = strlen(option);
++		if (!text || strncmp(text, option, length) || (text[length] && text[length] != ',')) {
++			return false;
++		}
++		text = text[length] ? text + length + 1 : NULL;
++	}
++	return !text;
++}
++
+ RZ_DEPRECATE static void core_update_config_options(RzConfigNode *node, const char *list_comma_sep) {
+ 	if (RZ_STR_ISEMPTY(list_comma_sep)) {
+ 		node->options->free = free;
+@@ -110,6 +124,9 @@ RZ_DEPRECATE static void core_update_config_options(RzConfigNode *node, const ch
+ 		return;
+ 	}
+ 
++	if (is_options_list(node->options, list_comma_sep)) {
++		return;
++	}
+ 	rz_list_free(node->options);
+ 	node->options = rz_str_split_duplist(list_comma_sep, ",", true);
+ }
+diff --git a/librz/core/core.c b/librz/core/core.c
+index fcc976e..53a2304 100644
+--- a/librz/core/core.c
++++ b/librz/core/core.c
+@@ -1067,11 +1067,7 @@ static bool get_string(const ut8 *buf, int size, RzDetectedString **dstr, RzStrE
+ 		.check_ascii_freq = false,
+ 	};
+ 
+-	if (rz_scan_strings_single_raw(buf, size, &opt, encoding, dstr) && (*dstr)->addr) {
+-		rz_detected_string_free(*dstr);
+-		*dstr = NULL;
+-	}
+-	return *dstr;
++	return rz_scan_string_at_start(buf, size, &opt, encoding, dstr);
+ }
+ 
+ RZ_API char *rz_core_analysis_hasrefs(RzCore *core, ut64 value, RzOutputMode mode) {
+diff --git a/librz/core/core_private.h b/librz/core/core_private.h
+index 71580db..45b82a8 100644
+--- a/librz/core/core_private.h
++++ b/librz/core/core_private.h
+@@ -176,6 +176,7 @@ RZ_IPI void rz_core_flag_range_print(RzFlag *f, RzCmdStateOutput *state, ut64 ra
+ /* cdisasm.c */
+ RZ_IPI bool rz_disasm_check_end(st64 nb_opcodes, st64 i_opcodes, st64 nb_bytes, st64 i_bytes);
+ RZ_IPI void rz_core_asm_bb_middle(RZ_NONNULL RzCore *core, ut64 at, RZ_INOUT RZ_NONNULL int *oplen, RZ_NONNULL int *ret);
++RZ_IPI RZ_OWN RzIterator *rz_core_listing_bytes(RZ_NONNULL RzCore *core, ut64 start_addr, RZ_NONNULL const ut8 *buf, ut64 n_bytes, ut64 max_ops);
+ RZ_IPI ut64 rz_core_backward_offset(RZ_NONNULL RzCore *core, ut64 cur_offset, RZ_NONNULL RZ_INOUT int *pn_opcodes, RZ_NONNULL RZ_INOUT int *pn_bytes);
+ 
+ /* cprint.c */
+diff --git a/librz/core/disasm.c b/librz/core/disasm.c
+index 957b400..f8b32e6 100644
+--- a/librz/core/disasm.c
++++ b/librz/core/disasm.c
+@@ -6046,7 +6046,7 @@ RZ_API int rz_core_print_disasm_json(RzCore *core, ut64 addr, ut8 *buf, int nb_b
+ 	bool res = true;
+ 	RzIterator *iter = NULL;
+ 	ut64 offset = rz_core_backward_offset(core, addr, &nb_opcodes, &nb_bytes);
+-	iter = rz_core_analysis_bytes(core, offset, buf, nb_bytes, nb_opcodes);
++	iter = rz_core_listing_bytes(core, offset, buf, nb_bytes, nb_opcodes);
+ 	if (!iter) {
+ 		res = false;
+ 		goto clean_return;
+diff --git a/librz/include/rz_config.h b/librz/include/rz_config.h
+index ef0ae99..22373c9 100644
+--- a/librz/include/rz_config.h
++++ b/librz/include/rz_config.h
+@@ -110,6 +110,7 @@ typedef struct rz_config_entry_t {
+ typedef struct rz_config_t {
+ 	void *user; ///< DEPRECATED
+ 	RzVector /*<RzConfigEntry>*/ sorted_vars; ///< Sorted owned variables
++	ut16 found_at[512]; ///< Where in sorted_vars a name was found last, by the address of the name
+ } RzConfig;
+ 
+ typedef struct rz_config_hold_t RzConfigHold;
+diff --git a/librz/include/rz_parse.h b/librz/include/rz_parse.h
+index 34d4b9c..e6c3757 100644
+--- a/librz/include/rz_parse.h
++++ b/librz/include/rz_parse.h
+@@ -33,6 +33,7 @@ typedef struct rz_parse_t {
+ 	RzAnalysisBind analb;
+ 	RzFlagGetAtAddr flag_get; // XXX
+ 	RzAnalysisLabelAt label_get;
++	RzVector /*<CompiledPattern>*/ patterns; ///< see rz_parse_regex()
+ } RzParse;
+ 
+ typedef struct rz_parse_plugin_t {
+@@ -52,6 +53,7 @@ typedef struct rz_parse_plugin_t {
+ /* lifecycle */
+ RZ_API RzParse *rz_parse_new(void);
+ RZ_API void rz_parse_free(RzParse *p);
++RZ_API RZ_BORROW RzRegex *rz_parse_regex(RZ_NONNULL RzParse *p, RZ_NONNULL const char *pattern, RzRegexFlags flags);
+ 
+ /* plugins */
+ RZ_API void rz_parse_set_user_ptr(RzParse *p, void *user);
+diff --git a/librz/include/rz_util/rz_str_search.h b/librz/include/rz_util/rz_str_search.h
+index 048b65d..de7743e 100644
+--- a/librz/include/rz_util/rz_str_search.h
++++ b/librz/include/rz_util/rz_str_search.h
+@@ -47,6 +47,7 @@ typedef struct {
+ 
+ RZ_API void rz_detected_string_free(RzDetectedString *str);
+ 
++RZ_API bool rz_scan_string_at_start(RZ_NONNULL const ut8 *buf, ut64 size, RZ_NONNULL const RzUtilStrScanOptions *opt, RzStrEnc type, RZ_NONNULL RzDetectedString **output);
+ RZ_API bool rz_scan_strings_single_raw(RZ_NONNULL const ut8 *buf, ut64 size, RZ_NONNULL const RzUtilStrScanOptions *opt, RzStrEnc type, RZ_NONNULL RzDetectedString **output);
+ RZ_API int rz_scan_strings_raw(RZ_NONNULL const ut8 *buf, RZ_NONNULL RzList /*<RzDetectedString *>*/ *list, RZ_NONNULL const RzUtilStrScanOptions *opt,
+ 	const ut64 from, const ut64 to, RzStrEnc type);
+diff --git a/librz/util/str_search.c b/librz/util/str_search.c
+index de6e8a4..1e4837e 100644
+--- a/librz/util/str_search.c
++++ b/librz/util/str_search.c
+@@ -483,6 +483,35 @@ static inline bool can_be_ebcdic(const ut8 *buf, ut64 size) {
+ 	return buf[0] < 0x20 || buf[0] > 0x3f;
+ }
+ 
++static int scan_strings(const ut8 *buf, RzList /*<RzDetectedString *>*/ *list, const RzUtilStrScanOptions *opt,
++	const ut64 from, const ut64 to, RzStrEnc type, bool at_start);
++
++/**
++ * \brief Look for a string at the start of a byte array. Strings behind it are not searched for.
++ *
++ * \param buf     Pointer to a raw buffer to scan
++ * \param opt     Pointer to a RzUtilStrScanOptions that specifies search parameters
++ * \param type    Type of strings to search
++ * \param output  Pointer to a RzDetectedString where to store the result.
++ *
++ * \return On success returns true, otherwise false.
++ */
++RZ_API bool rz_scan_string_at_start(RZ_NONNULL const ut8 *buf, ut64 size, RZ_NONNULL const RzUtilStrScanOptions *opt, RzStrEnc type, RZ_NONNULL RzDetectedString **output) {
++	rz_return_val_if_fail(buf && opt && output, false);
++
++	RzList *list = rz_list_newf((RzListFree)rz_detected_string_free);
++	if (!list) {
++		return false;
++	}
++	*output = scan_strings(buf, list, opt, 0, size, type, true) > 0 ? rz_list_pop_head(list) : NULL;
++	rz_list_free(list);
++	if (*output && (*output)->addr) {
++		rz_detected_string_free(*output);
++		*output = NULL;
++	}
++	return *output != NULL;
++}
++
+ /**
+  * \brief Look for strings in a byte array, but returns only the first result.
+  *
+@@ -524,7 +553,11 @@ RZ_API bool rz_scan_strings_single_raw(RZ_NONNULL const ut8 *buf, ut64 size, RZ_
+ RZ_API int rz_scan_strings_raw(RZ_NONNULL const ut8 *buf, RZ_NONNULL RzList /*<RzDetectedString *>*/ *list, RZ_NONNULL const RzUtilStrScanOptions *opt,
+ 	const ut64 from, const ut64 to, RzStrEnc type) {
+ 	rz_return_val_if_fail(opt && list && buf, -1);
++	return scan_strings(buf, list, opt, from, to, type, false);
++}
+ 
++static int scan_strings(const ut8 *buf, RzList /*<RzDetectedString *>*/ *list, const RzUtilStrScanOptions *opt,
++	const ut64 from, const ut64 to, RzStrEnc type, bool at_start) {
+ 	if (from == to) {
+ 		return 0;
+ 	} else if (from > to) {
+@@ -542,6 +575,10 @@ RZ_API int rz_scan_strings_raw(RZ_NONNULL const ut8 *buf, RZ_NONNULL RzList /*<R
+ 	ut64 size = 0;
+ 	int skip_ibm037 = 0;
+ 	while (needle < to) {
++		// a byte order mark of up to 4 bytes counts as part of the string.
++		if (at_start && (count || needle - from > 4)) {
++			break;
++		}
+ 		ptr = buf + needle - from;
+ 		size = to - needle;
+ 		if (type == RZ_STRING_ENC_GUESS && opt->min_str_length) {
