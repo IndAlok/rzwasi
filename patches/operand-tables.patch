@@ -20,6 +20,32 @@ index 54a5817..bf8f9ff 100644
  	[0x1] = "psr",
  	[0x3] = "intbaseh",
  	[0x4] = "intbasel",
+diff --git a/librz/arch/isa/luac/v50/opcode_50.c b/librz/arch/isa/luac/v50/opcode_50.c
+index e176e73..070a975 100644
+--- a/librz/arch/isa/luac/v50/opcode_50.c
++++ b/librz/arch/isa/luac/v50/opcode_50.c
+@@ -45,6 +45,7 @@ LuaOpNameList get_lua50_opnames(void) {
+ 	list[OP_TFORLOOP] = "tforloop";
+ 	list[OP_TFORPREP] = "tforprep";
+ 	list[OP_SETLIST] = "setlist";
++	list[OP_SETLISTO] = "setlisto";
+ 	list[OP_CLOSE] = "close";
+ 	list[OP_CLOSURE] = "closure";
+ 	return list;
+diff --git a/librz/arch/isa/luac/v51/disassembly_51.c b/librz/arch/isa/luac/v51/disassembly_51.c
+index e692da9..bfb8780 100644
+--- a/librz/arch/isa/luac/v51/disassembly_51.c
++++ b/librz/arch/isa/luac/v51/disassembly_51.c
+@@ -85,6 +85,9 @@ bool get_asm_string51(LuaOpCode51 opcode1, const ut32 instruction, RzStrBuf *buf
+ 	case OP_TFORLOOP:
+ 		rz_strf(tmp_asm_string, "%s r%" PFMT32d " %" PFMT32d, opnames[opcode], a, c);
+ 		break;
++	case OP_CLOSE: /*     A       close all variables in the stack up to (>=) R(A)*/
++		rz_strf(tmp_asm_string, "%s r%" PFMT32d, opnames[opcode], a);
++		break;
+ 	default:
+ 		free_lua_opnames(opnames);
+ 		rz_strbuf_append(buf_asm, "invalid");
 diff --git a/librz/arch/isa/snes/snes_op_table.h b/librz/arch/isa/snes/snes_op_table.h
 index 3e56452..2b584e2 100644
 --- a/librz/arch/isa/snes/snes_op_table.h
