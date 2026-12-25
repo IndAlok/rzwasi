@@ -1,0 +1,66 @@
+diff --git a/librz/bin/format/le/le.c b/librz/bin/format/le/le.c
+index 8daba87..a932da7 100644
+--- a/librz/bin/format/le/le.c
++++ b/librz/bin/format/le/le.c
+@@ -466,7 +466,11 @@ static bool le_get_header_offset(RzBuffer *b, ut64 *mz_off, ut64 *le_off) {
+ 				!rz_buf_read_le16_at(b, pos + 4, &page_count)) {
+ 				break;
+ 			}
+-			pos += ((ut64)page_count - is_mz) * 512 + last_page_bytes;
++			if (!page_count) {
++				break;
++			}
++			// no bytes in the last page of a dos program: it is full
++			pos += ((ut64)page_count - (is_mz && last_page_bytes)) * 512 + last_page_bytes;
+ 			continue;
+ 		}
+ 		break;
+diff --git a/librz/bin/format/mz/mz.c b/librz/bin/format/mz/mz.c
+index 137006b..6175881 100644
+--- a/librz/bin/format/mz/mz.c
++++ b/librz/bin/format/mz/mz.c
+@@ -384,7 +384,7 @@ struct rz_bin_mz_obj_t *rz_bin_mz_new_buf(RzBuffer *buf) {
+ 	if (!bin) {
+ 		return NULL;
+ 	}
+-	bin->b = rz_buf_new_with_buf(buf);
++	bin->b = rz_buf_ref(buf);
+ 	if (!bin->b) {
+ 		return rz_bin_mz_free(bin);
+ 	}
+diff --git a/librz/bin/format/te/te.c b/librz/bin/format/te/te.c
+index c918099..bf1c488 100644
+--- a/librz/bin/format/te/te.c
++++ b/librz/bin/format/te/te.c
+@@ -433,7 +433,7 @@ struct rz_bin_te_obj_t *rz_bin_te_new_buf(RzBuffer *buf) {
+ 	}
+ 	bin->kv = sdb_new0();
+ 	bin->size = rz_buf_size(buf);
+-	bin->b = rz_buf_new_with_buf(buf);
++	bin->b = rz_buf_ref(buf);
+ 	if (!bin->b) {
+ 		return rz_bin_te_free(bin);
+ 	}
+diff --git a/librz/util/buf.c b/librz/util/buf.c
+index 9469458..d4b5926 100644
+--- a/librz/util/buf.c
++++ b/librz/util/buf.c
+@@ -1458,16 +1458,9 @@ RZ_API ut64 rz_buf_fwd_scan(RZ_NONNULL RzBuffer *b, ut64 start, ut64 amount, RZ_
+ 	if (!amount) {
+ 		return 0;
+ 	}
+-	if (b->methods->get_whole_buf) {
++	if (b->type == RZ_BUFFER_BYTES || b->type == RZ_BUFFER_MMAP) {
+ 		ut64 sz;
+-		ut8 *buf = NULL;
+-		if (b->type == RZ_BUFFER_BYTES) {
+-			buf = buf_bytes_get_whole_buf(b, &sz);
+-		} else if (b->type == RZ_BUFFER_MMAP) {
+-			buf = buf_mmap_get_whole_buf(b, &sz);
+-		} else {
+-			b->methods->get_whole_buf(b, &sz);
+-		}
++		ut8 *buf = b->type == RZ_BUFFER_BYTES ? buf_bytes_get_whole_buf(b, &sz) : buf_mmap_get_whole_buf(b, &sz);
+ 		if (buf && (sz <= start)) {
+ 			return 0;
+ 		}
