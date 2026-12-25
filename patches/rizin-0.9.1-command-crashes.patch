@@ -1021,3 +1021,66 @@ index 7386bba..f368864 100644
  	}
  
  	/*
+diff --git a/librz/arch/p_gnu/parse/parse_z80_gnu.c b/librz/arch/p_gnu/parse/parse_z80_gnu.c
+index 7c368ac..21393df 100644
+--- a/librz/arch/p_gnu/parse/parse_z80_gnu.c
++++ b/librz/arch/p_gnu/parse/parse_z80_gnu.c
+@@ -132,10 +132,8 @@ RzList /*<char *>*/ *z80_tokenize(const char *assembly, size_t length) {
+ 	}
+ 
+ 	if (!strcmp((char *)rz_list_first_val(tokens), "call") && rz_list_length(tokens) == 3) {
+-		void *arg1 = rz_list_get_n(tokens, 1);
+-		void *arg2 = rz_list_get_n(tokens, 2);
+-		rz_list_set_n(tokens, 1, arg2);
+-		rz_list_set_n(tokens, 2, arg1);
++		RzListIter *condition = rz_list_iterator(tokens)->next;
++		rz_list_iter_swap_data(condition, condition->next);
+ 	}
+ 
+ 	if (comma_replace) {
+diff --git a/librz/bin/p/bin_pyc.c b/librz/bin/p/bin_pyc.c
+index 133e00f..a59c19f 100644
+--- a/librz/bin/p/bin_pyc.c
++++ b/librz/bin/p/bin_pyc.c
+@@ -47,7 +47,7 @@ static bool init_pyc_cache(RzBinPycObj *pyc, RzBuffer *buf) {
+ 		return false;
+ 	}
+ 	pyc->symbols_cache = symbols;
+-	RzPVector *strings = rz_pvector_new((RzPVectorFree)free);
++	RzPVector *strings = rz_pvector_new((RzPVectorFree)rz_bin_string_free);
+ 	if (!strings) {
+ 		rz_list_free(shared);
+ 		return false;
+@@ -158,12 +158,31 @@ static RzPVector /*<RzBinSymbol *>*/ *symbols(RzBinFile *arch) {
+ 
+ static RzPVector /*<RzBinString *>*/ *strings(RzBinFile *bf) {
+ 	RzBinPycObj *pyc = bf->o->bin_obj;
+-	return pyc->strings_cache;
++	if (!pyc->strings_cache) {
++		return NULL;
++	}
++	// the caller frees its list, and asks again when a search setting changes
++	RzPVector *copies = rz_pvector_new((RzPVectorFree)rz_bin_string_free);
++	if (!copies) {
++		return NULL;
++	}
++	void **it;
++	rz_pvector_foreach (pyc->strings_cache, it) {
++		RzBinString *copy = RZ_NEWCOPY(RzBinString, *it);
++		if (!copy) {
++			rz_pvector_free(copies);
++			return NULL;
++		}
++		copy->string = rz_str_dup(copy->string);
++		rz_pvector_push(copies, copy);
++	}
++	return copies;
+ }
+ 
+ static void destroy(RzBinFile *bf) {
+ 	RzBinPycObj *pyc = bf->o->bin_obj;
+ 	rz_list_free(pyc->shared);
++	rz_pvector_free(pyc->strings_cache);
+ 	RZ_FREE(bf->o->bin_obj);
+ }
+ 
