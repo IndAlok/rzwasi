@@ -17,6 +17,8 @@ function engine(mod) {
   return {
     fs: mod.FS,
     heap: () => mod.HEAPU8.length,
+    // the memory at address 0 can be read and is zero, so reading through a null pointer goes unnoticed. 255 makes it trap.
+    null(value) { mod.HEAPU8.fill(value, 0, 16); },
     malloc: mod._malloc,
     // answers the engine's question whether to stop.
     stop(answer) { mod.breakRequested = answer; },
@@ -768,6 +770,52 @@ const checks = {
     const variables = rz.text('afvll @ dbg.area');
     rz.text('oob');
     assert.equal(rz.text('afvll @ dbg.area'), variables);
+    // a listing that is stopped has no lines to draw for its jumps.
+    rz.open('/tiny', readFileSync(sample));
+    rz.text('aaa');
+    const looped = 'pdf @ ' + JSON.parse(rz.text('aflj')).find((fn) => fn.nbbs > 2).offset, listing = rz.text(looped);
+    let asked = 0;
+    rz.stop(() => { asked += 1; return false; });
+    rz.text(looped);
+    const questions = asked;
+    assert.ok(questions > 10, 'the listing asks ' + questions + ' times');
+    for (let count = 1; count <= questions; count += 1) {
+      asked = 0;
+      rz.stop(() => ++asked === count);
+      rz.null(255);
+      rz.run(looped);
+      rz.null(0);
+      rz.stop();
+      assert.equal(rz.text(looped), listing, 'listing stopped at ' + count);
+    }
+    // the value of an int in a register is the one of the emulated registers.
+    rz.open('/tiny', readFileSync(sample));
+    rz.text('aaa');
+    rz.text('afvt arg1 int @ sym.inc');
+    rz.text('ar rdi=entry0');
+    const entry = JSON.parse(rz.text('iej'))[0].vaddr;
+    assert.equal(parseInt(rz.text('afvd arg1 @ sym.inc').match(/= 0x(\w+)/)[1], 16), entry);
+    // the space that was pushed goes by its new name, in a project too.
+    rz.text('fs one; fss+ two; fs one; fsr the_new_name_of_it');
+    assert.match(rz.text('fssl'), /^0  the_new_name_of_it$/m);
+    rz.restore('/tiny');
+    assert.match(rz.text('fssl'), /^0  the_new_name_of_it$/m);
+    // the stack of a function was measured up to the program counter, wherever that was.
+    rz.text('aei; aeim; ar rip=0xffffffff80000000; aat');
+    // the last bytes of the address space.
+    rz.raw('/last', new Uint8Array(0x1fff).fill(0x90), 'x86', 64, '0xffffffffffffe000');
+    assert.equal(JSON.parse(rz.text('aoj 2 @ 0xffffffffffffffe0')).length, 2);
+    rz.text('b 0x100');
+    rz.text('e search.in=range; e search.from=0xffffffffffffff00; e search.to=0xfffffffffffffffe');
+    let blocks = 0;
+    rz.stop(() => ++blocks > 500);
+    rz.run('/P 4');
+    rz.stop();
+    assert.ok(blocks <= 500, 'the search for similar blocks starts again at 0');
+    // a width that x86 does not have.
+    rz.raw('/width', Uint8Array.from([0x48, 0x83, 0xec, 0x08, 0x48, 0x89, 0xd8]), 'x86', 64, '0');
+    rz.text('ahb 48 @ 4');
+    assert.deepEqual(rz.text('pi 2').trim().split('\n').map((line) => line.split(' ')[0]), ['sub', 'mov']);
   },
   'table-order'(rz) {
     // the first two share a group of sixteen slots with the third. groups of eight move the first behind it.
@@ -881,6 +929,9 @@ const checks = {
     assert.match(rz.text('pi 2'), /^mov .*\ninvalid\n$/);
     rz.raw('/words', Uint8Array.from([98, 98]), 'malbolge', 32, '0');
     assert.equal(rz.text('pi 2'), 'jmp [d]\nout a\n');
+    rz.raw('/lua', Uint8Array.from([0x20, 0, 0, 1, 0x63, 0, 0, 0]), 'luac', 32, '0');
+    assert.equal(rz.text('e asm.cpu=5.0; pi 1'), 'setlisto r1 0\n');
+    assert.equal(rz.text('e asm.cpu=5.1; pi 1 @ 4'), 'close r1\n');
   },
   'target-types'(rz) {
     rz.open('/tiny', readFileSync(sample));
@@ -1303,17 +1354,23 @@ const checks = {
       rz.stop();
       return asked;
     };
-    rz.open('/tiny', readFileSync(sample));
-    const questions = stopped('aa');
-    const functions = look();
-    assert.ok(questions > 20 && functions.length > 5);
-    // what was stopped is finished by the same command.
-    for (let count = 1; count < questions; count += Math.ceil(questions / 40)) {
+    // without symbols the first function is asked for by its address alone.
+    for (const name of [join(dirname(sample), 'stripped'), sample]) {
       rz = rz.next();
-      rz.open('/tiny', readFileSync(sample));
-      stopped('aa', count);
-      rz.text('aa');
-      assert.deepEqual(look(), functions, 'stopped at ' + count);
+      rz.open('/program', readFileSync(name));
+      const questions = stopped('aa');
+      const functions = look();
+      assert.ok(questions > 20 && functions.length > 5);
+      // what was stopped is finished by the same command.
+      for (let count = 1; count < questions; count += Math.ceil(questions / 40)) {
+        rz = rz.next();
+        rz.open('/program', readFileSync(name));
+        stopped('aa', count);
+        // a project remembers it too.
+        if (count % 2) rz.restore('/program');
+        rz.text('aa');
+        assert.deepEqual(look(), functions, `${name} stopped at ${count}`);
+      }
     }
     // a stopped emulation gives back the registers that it kept for each block on the way.
     const kept = rz.text('ara').split('\n').length;
@@ -1323,6 +1380,40 @@ const checks = {
       stopped('aaef', count);
       assert.equal(rz.text('ara').split('\n').length, kept, 'emulation stopped at ' + count);
     }
+    // a function that calls itself leaves the whole depth to the others it calls.
+    const chain = Buffer.alloc(0x100, 0x90);
+    chain.set([0x55, 0xe8, 0xfa, 0xff, 0xff, 0xff, 0xe8, 0x05, 0, 0, 0, 0x5d, 0xc3]);
+    for (let at = 0x10; at < 0xa0; at += 0x10) chain.set([0xe8, 0x0b, 0, 0, 0, 0xc3], at);
+    chain[0xa0] = 0xc3;
+    const chained = () => {
+      rz = rz.next();
+      rz.raw('/chain', chain, 'x86', 64, '0x1000');
+    };
+    chained();
+    const asked = stopped('af @ 0x1000');
+    const whole = look();
+    assert.equal(whole.length, 11);
+    for (let count = 1; count < asked; count++) {
+      chained();
+      stopped('af @ 0x1000', count);
+      rz.text('af @ 0x1000');
+      assert.deepEqual(look(), whole, 'a chain of calls stopped at ' + count);
+    }
+  },
+  'search-windows'(rz) {
+    // a header can claim a terabyte that is not there.
+    rz.raw('/small', new Uint8Array(64), 'x86', 64, '0');
+    rz.text('om 3 0 0x10000000000 0 rx claimed');
+    rz.text('e search.in=io.maps');
+    for (const command of ['/x 90', '/z aaaa', '/v4 1']) rz.run(command);
+    assert.ok(rz.heap() < 512 << 20, 'the search took ' + rz.heap());
+    // hits on both sides of the windows that are made at once, and in the next map.
+    const size = 0x4000 * 0x1000 + 0x2000, large = new Uint8Array(size);
+    const places = [0, 0xffe, 0x3fffffe, 0x4000001, size - 3];
+    for (const place of places) large.set([1, 2, 3], place);
+    rz.raw('/large', large, 'x86', 64, '0');
+    rz.text('e search.in=io.maps');
+    assert.deepEqual(JSON.parse(rz.text('/xj 010203')).map((hit) => hit.address ?? hit.offset), places);
   },
   'temporary-target'(rz) {
     rz.raw('/code', Uint8Array.from([0x48, 0x89, 0xd8]), 'x86', 64, '0');
