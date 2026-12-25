@@ -10,11 +10,11 @@ from zipfile import ZipInfo, ZipFile, ZIP_DEFLATED
 TOOLS = 'rizin rz-bin rz-asm rz-ax rz-hash rz-diff rz-find'.split()
 ASSETS = {f'{tool}.{ext}' for tool in TOOLS for ext in ('js', 'wasm')}
 FILES = sorted(ASSETS | {'VERSION', 'manifest.json', LICENSES})
-# sources and tools of a published build. COMMIT names the source, for build.sh too.
-PINS = {(Path(__file__).parent / 'VERSION').read_text().strip(): {
-    'source': (Path(__file__).parent / 'COMMIT').read_text().strip(),
+# sources and tools of a published build.
+PINS = {'0.9.1': {
+    'source': 'c3a90e9226d977f58f4e9c75f78fa6b07afe13c7',
     'compiler': '3.1.50',
-    'plugins': {'jsdec': 'f10b8c1b3eafa4ce2eadbc40f9e0e3d0ddffaf7e',
+    'plugins': {'jsdec': '8180b60b9a29253590958115e4cadae271737a21',
                 'quickjs-ng': '482291286b9960c255ff8765d18a618cc87d89a2'},
 }}
 WASM_TYPES = {'i32': 0x7f, 'utf8': 0x7f, 'bytes': 0x7f, 'f64': 0x7c}
@@ -96,24 +96,22 @@ def verify_exports(module):
             raise ValueError(f'session function missing or changed: {name}')
 
 
-def split_section(module):
-    """Contents of all data sections, and the module without them."""
-    found, rest, position = [], module[:8], 8
+def custom_sections(module, wanted):
+    """Contents of all custom sections with this name."""
+    found, position = [], 8
     while position < len(module):
-        first, kind = position, module[position]
+        kind = module[position]
         size, start = leb(module, position + 1)
         position = start + size
         if kind == 0:
             length, start = leb(module, start)
-            if module[start:start + length] == DATA_SECTION.encode():
+            if module[start:start + length] == wanted.encode():
                 found.append(module[start + length:position])
-                continue
-        rest += module[first:position]
-    return found, rest
+    return found
 
 
 def read_section(module, tool):
-    found, _ = split_section(module)
+    found = custom_sections(module, DATA_SECTION)
     if len(found) != 1:
         raise ValueError(f'missing database pack: {tool}')
     data = found[0]
@@ -174,7 +172,7 @@ def verify_provenance(manifest, check_sources, pinned):
     inputs = provenance.get('inputs')
     if not isinstance(inputs, dict) or not {'build.sh', 'package_runtime.py', 'patches/rzweb_session_api.c'} <= inputs.keys():
         raise ValueError('missing build inputs')
-    if check_sources and inputs.keys() != set(build_inputs()):
+    if check_sources and inputs.keys() != set(build_inputs(manifest['version'])):
         raise ValueError('build inputs differ from this checkout')
     if check_sources or 'patches/series' in inputs:
         found = provenance.get('dependencies')

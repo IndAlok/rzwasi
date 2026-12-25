@@ -1,0 +1,159 @@
+diff --git a/librz/io/io_desc.c b/librz/io/io_desc.c
+index 4ebe324..fc7447a 100644
+--- a/librz/io/io_desc.c
++++ b/librz/io/io_desc.c
+@@ -193,13 +193,12 @@ RZ_API int rz_io_desc_write(RzIODesc *desc, const ut8 *buf, size_t len) {
+ 	return rz_io_plugin_write(desc, buf, len);
+ }
+ 
+-// returns length of read bytes
+-RZ_API int rz_io_desc_read(RzIODesc *desc, ut8 *buf, size_t len) {
+-	// check pointers and permissions
+-	if (!buf || !desc || !desc->plugin || !(desc->perm & RZ_PERM_R)) {
+-		return -1;
+-	}
+-	ut64 seek = rz_io_desc_seek(desc, 0LL, RZ_IO_SEEK_CUR);
++static bool can_read(const RzIODesc *desc, const ut8 *buf) {
++	return buf && desc && desc->plugin && (desc->perm & RZ_PERM_R);
++}
++
++// seek is the position the descriptor is at
++static int read_here(RzIODesc *desc, ut64 seek, ut8 *buf, size_t len) {
+ 	if (desc->io->cachemode) {
+ 		if (seek != UT64_MAX && rz_io_cache_at(desc->io, seek)) {
+ 			return rz_io_cache_read(desc->io, seek, buf, len, NULL);
+@@ -214,6 +213,14 @@ RZ_API int rz_io_desc_read(RzIODesc *desc, ut8 *buf, size_t len) {
+ 	return ret;
+ }
+ 
++// returns length of read bytes
++RZ_API int rz_io_desc_read(RzIODesc *desc, ut8 *buf, size_t len) {
++	if (!can_read(desc, buf)) {
++		return -1;
++	}
++	return read_here(desc, rz_io_desc_seek(desc, 0LL, RZ_IO_SEEK_CUR), buf, len);
++}
++
+ RZ_API ut64 rz_io_desc_seek(RzIODesc *desc, ut64 offset, int whence) {
+ 	if (!desc || !desc->plugin || !desc->plugin->lseek) {
+ 		return (ut64)-1;
+@@ -351,7 +358,7 @@ RZ_API bool rz_io_desc_get_base(RzIODesc *desc, ut64 *base) {
+ RZ_API int rz_io_desc_read_at(RzIODesc *desc, ut64 addr, ut8 *buf, size_t len) {
+ 	ut64 val = rz_io_desc_seek(desc, addr, RZ_IO_SEEK_SET);
+ 	if (desc && buf && val != UT64_MAX && val == addr) {
+-		return rz_io_desc_read(desc, buf, len);
++		return can_read(desc, buf) ? read_here(desc, val, buf, len) : -1;
+ 	}
+ 	return 0;
+ }
+diff --git a/librz/util/buf_file.c b/librz/util/buf_file.c
+index ac92fc6..a6925ef 100644
+--- a/librz/util/buf_file.c
++++ b/librz/util/buf_file.c
+@@ -10,9 +10,12 @@ struct buf_file_user {
+ 	int mode;
+ };
+ 
++// every descriptor that has a position can be moved to an offset below this one
++#define SEEK_ANY (1ll << 40)
++
+ struct buf_file_priv {
+ 	int fd;
+-	ut8 tmp[8];
++	st64 pos; ///< position of the buffer, negative for a descriptor without one. the position of fd itself has no meaning
+ };
+ 
+ static inline struct buf_file_priv *get_priv_file(RzBuffer *b) {
+@@ -33,6 +36,7 @@ static bool buf_file_init(RzBuffer *b, const void *user) {
+ 		return false;
+ 	}
+ 	priv->fd = fd;
++	priv->pos = lseek(fd, 0, SEEK_CUR);
+ 	b->priv = priv;
+ 	b->fd = priv->fd;
+ 	return true;
+@@ -47,33 +51,56 @@ static bool buf_file_fini(RzBuffer *b) {
+ 
+ static ut64 buf_file_get_size(RzBuffer *b) {
+ 	struct buf_file_priv *priv = get_priv_file(b);
+-	int pos = lseek(priv->fd, 0, SEEK_CUR);
+-	int res = lseek(priv->fd, 0, SEEK_END);
+-	if (pos >= 0) {
+-		lseek(priv->fd, (off_t)pos, SEEK_SET);
+-	}
+-	return (ut64)res;
++	return (ut64)lseek(priv->fd, 0, SEEK_END);
+ }
+ 
+ static st64 buf_file_read(RZ_BORROW RzBuffer *b, RZ_OUT ut8 *buf, ut64 len) {
+ 	struct buf_file_priv *priv = get_priv_file(b);
+-	ssize_t result = read(priv->fd, buf, len);
++	if (priv->pos < 0) {
++		return read(priv->fd, buf, len);
++	}
++	ssize_t result = pread(priv->fd, buf, len, priv->pos);
++	if (result > 0) {
++		priv->pos += result;
++	}
+ 	return result;
+ }
+ 
+ static st64 buf_file_write(RzBuffer *b, const ut8 *buf, ut64 len) {
+ 	struct buf_file_priv *priv = get_priv_file(b);
+-	return write(priv->fd, buf, len);
++	if (priv->pos >= 0 && lseek(priv->fd, priv->pos, SEEK_SET) < 0) {
++		return -1;
++	}
++	ssize_t result = write(priv->fd, buf, len);
++	if (priv->pos >= 0) {
++		priv->pos = lseek(priv->fd, 0, SEEK_CUR);
++	}
++	return result;
+ }
+ 
+ static st64 buf_file_seek(RzBuffer *b, st64 addr, int whence) {
+ 	struct buf_file_priv *priv = get_priv_file(b);
++	if (priv->pos >= 0) {
++		if (whence == RZ_BUF_CUR && !addr) {
++			return priv->pos;
++		}
++		if (whence == RZ_BUF_SET && addr >= 0 && addr < SEEK_ANY) {
++			return priv->pos = addr;
++		}
++	}
+ 	switch (whence) {
+-	case RZ_BUF_CUR: whence = SEEK_CUR; break;
++	case RZ_BUF_CUR:
++		lseek(priv->fd, priv->pos, SEEK_SET);
++		whence = SEEK_CUR;
++		break;
+ 	case RZ_BUF_SET: whence = SEEK_SET; break;
+ 	case RZ_BUF_END: whence = SEEK_END; break;
+ 	}
+-	return lseek(priv->fd, (off_t)addr, whence);
++	st64 result = lseek(priv->fd, (off_t)addr, whence);
++	if (result >= 0 && priv->pos >= 0) {
++		priv->pos = result;
++	}
++	return result;
+ }
+ 
+ static bool buf_file_resize(RzBuffer *b, ut64 newsize) {
+diff --git a/librz/util/file.c b/librz/util/file.c
+index 5956ed0..5ef28e8 100644
+--- a/librz/util/file.c
++++ b/librz/util/file.c
+@@ -207,8 +207,12 @@ RZ_API bool rz_file_exists(RZ_NULLABLE const char *str) {
+ 	if (RZ_STR_ISEMPTY(str)) {
+ 		return false;
+ 	}
+-	char *absfile = rz_file_abspath(str);
+ 	StructStat buf = { 0 };
++	if (*str == '/') {
++		// nothing to expand, and links are followed by stat itself
++		return file_stat(str, &buf) != -1 && S_IFREG == (S_IFREG & buf.st_mode);
++	}
++	char *absfile = rz_file_abspath(str);
+ 
+ 	if (file_stat(absfile, &buf) == -1) {
+ 		free(absfile);

@@ -2,14 +2,13 @@ import hashlib
 import base64
 import copy
 from package_runtime import (
-    DATA_SECTION, LICENSES, MOUNT, TOOL_DATA, abi_manifest, abi_table, between_releases, build_folder, build_inputs, data_section, digest, leb,
-    license_text, mounted)
+    DATA_SECTION, LICENSES, MOUNT, TOOL_DATA, abi_manifest, abi_table, build_folder, build_inputs, data_section, digest,
+    leb, license_text, mounted)
 import json
 from pathlib import Path
 import unittest
 import re
 import shutil
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from unittest import mock
@@ -79,13 +78,11 @@ class LicenseTest(unittest.TestCase):
         for name, text in {
             'COPYING': 'gpl text', 'COPYING.LESSER': 'lesser text', 'REUSE.toml': 'annotations', 'LICENSES/MIT.txt': 'mit text',
             'librz/a.c': '// SPDX-FileCopyrightText: 2020 first holder\n// SPDX-License-Identifier: MIT\n',
-            'subprojects/xz.wrap': '[wrap-file]\ndirectory = xz-5\nsource_url = x\n',
+            'subprojects/xz.wrap': '[wrap-file]\ndirectory = xz-5\n',
             'subprojects/xz-5/COPYING': 'xz text\r\n', 'subprojects/xz-5/empty/LICENSE': '',
             'subprojects/xz-5/xz.c': '// SPDX-FileCopyrightText: 2022 third holder\n',
             'subprojects/lz.wrap': '[wrap-git]\nurl = x\n', 'subprojects/lz/lib/LICENSE': 'xz text\n',
-            'subprojects/zy.wrap': '[wrap-file]\nsource_url = x\n',
-            # a folder of rizin's own repository.
-            'subprojects/own.wrap': '[wrap-file]\ndirectory = own\n',
+            'subprojects/zy.wrap': '[wrap-file]\n',
             'subprojects/zy/zy.h': '/* zy, by its author. Permission is hereby granted */ int zy; /* other */',
             'subprojects/own/own.h': '/* SPDX-FileCopyrightText: 2021 second holder */',
         }.items():
@@ -115,7 +112,7 @@ class LicenseTest(unittest.TestCase):
     def test_missing_text(self):
         (self.source / 'subprojects/zy/zy.h').write_text('int zy;')
         with self.assertRaisesRegex(SystemExit, 'zy'):
-            self.collect('xz', 'own', 'zy')
+            self.collect('xz', 'zy')
         with self.assertRaisesRegex(SystemExit, 'jsdec'):
             self.collect('xz', plugins={'jsdec': self.source / 'librz'})
 
@@ -139,20 +136,20 @@ class RuntimePackageTest(unittest.TestCase):
 
     def current(self):
         """Give the package everything a build of this checkout records."""
-        source = next(iter(PINS.values()))['source']
+        source = PINS['0.9.1']['source']
         self.data = {'types/cc-x86-64.sdb': b'\1', 'types/types-atomic.sdb': b'\2', 'magic/magic.sdb': b'\3',
                      'cons/theme': b'\4', 'gittip': source.encode()}
         for tool in TOOL_DATA:
             self.files[tool + '.js'] = MOUNT.encode() + b'var glue;'
             self.mount(tool)
-        self.files['VERSION'] = b'0.10.0\n'
+        self.files['VERSION'] = b'0.9.1\n'
         self.manifest.update(
-            schema=2, version=next(iter(PINS)), source=source, sessionAbi=abi_manifest(),
+            schema=2, version='0.9.1', source=source, sessionAbi=abi_manifest(),
             databases=sorted(self.data), dataSection=DATA_SECTION, toolData={tool: sorted(groups) for tool, groups in TOOL_DATA.items()},
             databaseHashes={k: hashlib.sha256(v).hexdigest() for k, v in self.data.items()},
             provenance={'compiler': {'id': 'emscripten', 'version': '3.1.50'}, 'meson': '1.7.0', 'plugins': {},
                         'subprojects': {'zlib': '1.3.2'}, 'dependencies': {'zlib': 'c' * 64}, 'tree': 'd' * 40,
-                        'inputs': {name: digest(ROOT / name) for name in build_inputs()}})
+                        'inputs': {name: digest(ROOT / name) for name in build_inputs('0.9.1')}})
 
     def mount(self, tool, data=None, functions=ABI['functions']):
         """Write a module of the tool with its data."""
@@ -171,7 +168,7 @@ class RuntimePackageTest(unittest.TestCase):
     def test_build_provenance(self):
         self.current()
         self.check()
-        jsdec = dict(next(iter(PINS.values()))['plugins'])
+        jsdec = dict(PINS['0.9.1']['plugins'])
         for path, value, reason in [
                 (('schema',), 3, 'schema'),
                 (('source',), 'b' * 40, 'pinned release'),
@@ -280,28 +277,18 @@ class RuntimePackageTest(unittest.TestCase):
             self.assertTrue(entry['about'] and entry['returns'] and entry['since'] in (1, 2), name)
         self.assertIn(abi_table(), (ROOT / 'README.md').read_text())
 
-    def test_date_of_a_source_without_a_release(self):
-        with TemporaryDirectory() as folder:
-            git = lambda *args: subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@localhost', *args], cwd=folder, check=True)
-            git('init', '--quiet')
-            with mock.patch.dict('os.environ', GIT_COMMITTER_DATE='2026-12-23T10:00:00Z'):
-                git('commit', '--quiet', '--allow-empty', '-m', 'state')
-            self.assertEqual(between_releases(folder), {'sourceDate': '2026-12-23'})
-            git('tag', 'v0.10.0')
-            self.assertEqual(between_releases(folder), {})
-
     def test_build_folder(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
-            for name in build_inputs():
+            for name in build_inputs('0.9.1'):
                 (root / name).parent.mkdir(exist_ok=True)
                 shutil.copyfile(ROOT / name, root / name)
             with mock.patch('package_runtime.ROOT', root):
-                names = [build_folder('0.10.0', variant, tool) for variant in ('stock', 'jsdec') for tool in ('3.1.50', '4.0.0')]
-                self.assertEqual(names[0], build_folder('0.10.0', 'stock', '3.1.50'))
-                with (root / 'patches/wasm32.patch').open('a') as patch:
+                names = [build_folder('0.9.1', variant, tool) for variant in ('stock', 'jsdec') for tool in ('3.1.50', '4.0.0')]
+                self.assertEqual(names[0], build_folder('0.9.1', 'stock', '3.1.50'))
+                with (root / 'patches/rizin-0.9.1-wasm32.patch').open('a') as patch:
                     patch.write('\n')
-                names.append(build_folder('0.10.0', 'stock', '3.1.50'))
+                names.append(build_folder('0.9.1', 'stock', '3.1.50'))
         self.assertEqual(len(set(names)), 5)
 
     def test_troubleshooting(self):
@@ -330,13 +317,11 @@ class RuntimePackageTest(unittest.TestCase):
     def test_patch_inventory(self):
         listed = (ROOT / 'patches/series').read_text().split()
         self.assertEqual(len(listed), len(set(listed)))
-        reference = (ROOT / 'patches/reference').read_text().split()
-        self.assertEqual(listed[:len(reference)], reference)
         for name in listed:
             self.assertTrue((ROOT / 'patches' / name).is_file(), name)
         notes = (ROOT / 'patches/README.md').read_text()
         for path in (ROOT / 'patches').iterdir():
-            if path.is_file() and path.name not in ('README.md', 'series', 'reference'):
+            if path.is_file() and path.name not in ('README.md', 'series'):
                 self.assertIn(f'`{path.name}`', notes)
                 if path.name.endswith('.patch'):
                     self.assertIn(path.name, listed)
