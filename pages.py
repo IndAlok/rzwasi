@@ -1,15 +1,16 @@
 """publish a verified distribution on the gh-pages branch.
 
-the root always holds the latest build. every engine also gets a directory that never changes,
+the root holds the latest build of the release in VERSION, nightly/ the latest one of any other version. every engine also gets a directory that never changes,
 and the branch keeps all of them because deployed sites pin one.
 """
+import json
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from package_runtime import LICENSES, digest
+from package_runtime import LICENSES, ROOT, digest
 from verify_runtime import FILES, verify
 
 ENGINE = ('rizin.js', 'rizin.wasm', 'manifest.json', LICENSES)
@@ -18,12 +19,18 @@ BRANCH = 'refs/heads/gh-pages'
 LIMIT = 1_000_000_000
 
 
+def is_release(dist):
+    return json.loads((dist / 'manifest.json').read_bytes())['version'] == (ROOT / 'VERSION').read_text().strip()
+
+
 def stage(dist, site, limit):
     """add a distribution to an unpacked site."""
     verify(lambda name: (dist / name).read_bytes())
     engine = site / 'engine' / digest(dist / 'manifest.json')[:16]
+    channel = site if is_release(dist) else site / 'nightly'
+    channel.mkdir(exist_ok=True)
     for name in FILES:
-        shutil.copyfile(dist / name, site / name)
+        shutil.copyfile(dist / name, channel / name)
     new = not engine.exists()
     engine.mkdir(parents=True, exist_ok=True)
     for name in ENGINE:
@@ -47,8 +54,10 @@ def publish(dist, remote, limit=LIMIT):
         previous = git('ls-remote', remote, BRANCH).partition('\t')[0]
         if previous:
             git('fetch', '--quiet', '--depth', '1', remote, BRANCH)
-            if git('ls-tree', 'FETCH_HEAD', 'engine'):
-                git('checkout', '--quiet', 'FETCH_HEAD', '--', 'engine')
+            replaced = '' if is_release(dist) else 'nightly'
+            for name in git('ls-tree', '--name-only', 'FETCH_HEAD').split('\n'):
+                if name in ('engine', 'nightly') if not replaced else name not in ('', replaced):
+                    git('checkout', '--quiet', 'FETCH_HEAD', '--', name)
         stage(dist, Path(folder), limit)
         git('add', '.')
         git('-c', 'user.name=GitHub Actions', '-c', 'user.email=actions@github.com',
