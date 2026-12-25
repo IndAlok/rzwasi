@@ -49,8 +49,9 @@ def count(rows):
 
 
 def write_tables(rows, samples, folder):
-    """one table for each suite, with a line for each sample and stage and a column for each report."""
-    for suite in {key[0] for key in rows}:
+    """one table for each suite, with a line for each sample and stage and a column for each report. the one of targets has a line
+    for each combination that was decoded."""
+    for suite in {key[0] for key in rows} - {'targets'}:
         columns = dict.fromkeys(cmd for name, _, cmd in rows if name == suite)
         lines = defaultdict(dict)
         for (name, stage, cmd), cells in rows.items():
@@ -62,6 +63,11 @@ def write_tables(rows, samples, folder):
             writer.writerow(['name', 'sha256', 'stage', *columns])
             for (sample, stage), line in lines.items():
                 writer.writerow([sample, samples[sample]['sha256'], stage, *(line.get(cmd, '') for cmd in columns)])
+    if targets := [(cmd, row['status']) for (suite, _, cmd), cells in rows.items() if suite == 'targets' for row in cells.values()]:
+        with open(folder / 'targets.csv', 'w', newline='') as output:
+            writer = csv.writer(output, lineterminator='\n')
+            writer.writerow(['architecture', 'bits', 'byte order', 'processor', 'status'])
+            writer.writerows([*(cmd.split(' ', 3) + [''])[:4], status] for cmd, status in targets)
 
 
 def answered(rows):
@@ -149,13 +155,99 @@ def accept(rows, manifest, reason, pattern, path):
     """record the answers that differ now. a sample that depends on a compiler has other answers on another machine."""
     fixed = {f['name'] for f in manifest['fixtures'] if not f['madeBy']}
     known = json.loads(path.read_text())
+    if reason not in known:
+        raise ValueError(f'Write an entry with owner, review and answers for "{reason}" first')
     for (suite, stage, cmd), cells in rows.items():
         for name, row in cells.items():
             chosen = re.search(pattern, f'{name}, {suite}, {stage}, {cmd}')
             if chosen and row['status'] == 'different' and row.get('answer') is not None and name in fixed:
-                job = 'reports' if suite in ENGINES else suite
-                known.setdefault(reason, {}).setdefault(job, {}).setdefault(name, {}).setdefault(stage, {})[cmd] = row['answer']
+                job = 'reports' if suite in (*ENGINES, 'targets', 'facts') else suite
+                known[reason]['answers'].setdefault(job, {}).setdefault(name, {}).setdefault(stage, {})[cmd] = row['answer']
     path.write_text(json.dumps(known, indent=1, ensure_ascii=False) + '\n')
+
+
+def number(version):
+    return [int(part) for part in version.split('.')]
+
+
+def stale(rows, register, version):
+    """accepted differences to look at again: this release was their review point, or a complete run has none of their rows."""
+    used = {row['reason'] for cells in rows.values() for row in cells.values() if row['status'] == 'expected'}
+    for reason, entry in register.items():
+        if number(entry['review']) <= number(version):
+            yield f"due for review since {entry['review']}, {entry['owner']}: {reason}"
+        # saved projects are compared without these settings, and the answers of the decompiler belong to another package.
+        elif reason not in used and 'settings' not in entry and not all('jsdec' in suite for suite in entry['answers'] or ['none']):
+            yield f"no report differs any more, {entry['owner']}: {reason}"
+
+
+def cause(row, patched):
+    """what makes an accepted difference: a patch, when a native program with the patches answers like the package, else the browser."""
+    # stated facts are compared with each engine alone.
+    if row['suite'] == 'facts':
+        return 'release'
+    if other := patched.get((row['suite'], row['stage'], row['cmd']), {}).get(row['name']):
+        return 'browser' if other['status'] == 'different' else 'patch'
+    # only a program that refuses the project has this row.
+    if row['cmd'] == 'Poo' and any(row['name'] in cells for (suite, *_), cells in patched.items() if suite == row['suite']):
+        return 'patch'
+    return ''
+
+
+def strays(rows, patched):
+    """answers like the ones of the release that the patches change natively, but not in the package."""
+    for (suite, stage, cmd), cells in patched.items():
+        for name, row in cells.items():
+            released = rows.get((suite, stage, cmd), {}).get(name)
+            if row['status'] == 'different' and released and released['status'] not in ('expected', 'different'):
+                yield f"{name}, {suite}, {stage}, {cmd}: only the native program with the patches differs, {row.get('first')}"
+
+
+def owners(rows, register, patched):
+    """accepted differences that have another cause than their owner says."""
+    for reason, found in sorted({(row['reason'], cause(row, patched)) for cells in rows.values() for row in cells.values() if row['status'] == 'expected'}):
+        owner = register[reason]['owner']
+        if found and found != (owner if owner in ('browser', 'release') else 'patch'):
+            yield f'the cause is not {owner} but {found}: {reason}'
+
+
+def side_by_side(rows, bare):
+    """how the package answers the reports that hold data, with its databases and without them. first a line for each suite,
+    after it one for each command that is not the same everywhere."""
+    totals = defaultdict(lambda: (Counter(), Counter()))
+    for side, engine in enumerate((rows, bare)):
+        for (suite, _, cmd), cells in engine.items():
+            # these are answers of a native program.
+            if suite != 'adapter':
+                found = Counter(row['status'] for row in cells.values() if row['status'] in ANSWERED)
+                totals[suite, ''][side].update(found)
+                totals[suite, cmd][side].update(found)
+    # suites that ran only once say nothing here.
+    both = {suite for suite, *_ in rows} & {suite for suite, *_ in bare}
+    order = list(dict.fromkeys(suite for suite, _ in totals))
+    for (suite, cmd), sides in sorted(totals.items(), key=lambda item: (order.index(item[0][0]), item[0][1] != '')):
+        if suite in both and (not cmd or any(side['equal'] != side.total() for side in sides)):
+            yield [suite, cmd or 'all', *(side[status] for side in sides for status in ANSWERED)]
+
+
+def write_side_by_side(rows, bare, build, path):
+    with open(path, 'w', newline='') as output:
+        writer = csv.writer(output, lineterminator='\n')
+        writer.writerow(['suite', 'command', *(f'{side} {status}' for side in ('package', 'without databases') for status in ('same', 'on purpose', 'different')), 'manifest'])
+        writer.writerows([*line, build] for line in side_by_side(rows, bare))
+
+
+def write_differences(rows, register, path, patched={}):
+    """every accepted difference with its cause, the place and the value of both sides there."""
+    with open(path, 'w', newline='') as output:
+        writer = csv.writer(output, lineterminator='\n')
+        writer.writerow(['reason', 'owner', 'review', 'cause', 'sample', 'suite', 'stage', 'command', 'place', 'native', 'package'])
+        for (suite, stage, cmd), cells in rows.items():
+            for name, row in cells.items():
+                if row['status'] == 'expected':
+                    entry = register[row['reason']]
+                    *place, native, package = row.get('first') or [None, None]
+                    writer.writerow([row['reason'], entry['owner'], entry['review'], cause(row, patched), name, suite, stage, cmd, ' '.join(map(str, place)), native, package])
 
 
 if __name__ == '__main__':
@@ -164,25 +256,38 @@ if __name__ == '__main__':
     parser.add_argument('--manifest', type=Path, help='fixtures.json of the compared samples')
     parser.add_argument('--baseline', type=Path, help='fail if an answer of this file is gone')
     parser.add_argument('--write-baseline', type=Path)
-    parser.add_argument('--tables', type=Path, help='write a csv file for each suite to this folder')
+    parser.add_argument('--tables', type=Path, help='write a csv file for each suite and one with the accepted differences to this folder')
+    parser.add_argument('--patched', type=Path, nargs='+', help='rows of compare.py --patched and commands.py --patched, which show what a patch causes')
+    parser.add_argument('--bare', type=Path, nargs='+', help='rows of compare.py --bare and commands.py --bare, for side-by-side.csv in the folder of --tables')
     parser.add_argument('--accept', nargs=2, metavar=('REASON', 'PATTERN'),
                         help='record differences of the written samples in expected.json. the pattern selects from "sample, suite, stage, command"')
     args = parser.parse_args()
     if not args.manifest and (args.baseline or args.write_baseline or args.accept):
         parser.error('This needs --manifest')
     manifest = args.manifest and json.loads(args.manifest.read_text())
-    rows, samples = load((line for path in args.rows for line in path.read_text().splitlines()),
-                         manifest and {f['name']: f['sha256'] for f in manifest['fixtures']})
+    digests = manifest and {f['name']: f['sha256'] for f in manifest['fixtures']}
+    read = lambda paths: load((line for path in paths for line in path.read_text().splitlines()), digests)
+    rows, samples = read(args.rows)
+    patched, others = read(args.patched) if args.patched else ({}, {})
+    bare, reduced = read(args.bare) if args.bare else ({}, {})
+    if other := {head['build'] for head in [*others.values(), *reduced.values()]} - {head['build'] for head in samples.values()}:
+        raise ValueError('Rows of another package: ' + ' '.join(other))
+    register = json.loads((HERE / 'expected.json').read_text())
     if args.tables:
         write_tables(rows, samples, args.tables)
+        write_differences(rows, register, args.tables / 'differences.csv', patched)
+        if bare:
+            write_side_by_side(rows, bare, next(iter(samples.values()))['build'], args.tables / 'side-by-side.csv')
     if args.accept:
         accept(rows, manifest, *args.accept, HERE / 'expected.json')
     if args.write_baseline:
         args.write_baseline.write_text(json.dumps(summary(rows, manifest), indent=1) + '\n')
-    problems = list(gaps(rows))
+    problems = [*gaps(rows), *strays(rows, patched), *owners(rows, register, patched)]
     if args.baseline:
         lost, gained = changes(rows, manifest, json.loads(args.baseline.read_text()))
         problems += lost
+        for line in stale(rows, register, (HERE / 'VERSION').read_text().strip()):
+            print(line)
         for line in gained:
             print('new data: ' + line)
     totals = count(rows)
