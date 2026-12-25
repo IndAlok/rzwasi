@@ -70,19 +70,14 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Pack it again, with the same bytes
-        run: |
-          python3 verify_runtime.py dist "$RUNNER_TEMP/repacked.zip"
-          cmp "$PACKAGE.zip" "$RUNNER_TEMP/repacked.zip"
-
-      # the comparison below runs them too.
       - name: Check the package on small programs
-        if: env.RIZIN_VERSION != '0.9.1'
         run: |
           python3 fixtures.py samples
           node smoke.cjs dist samples/tiny
           node test-tools.cjs dist samples/tiny
           node test-patches.cjs dist samples/tiny
+          python3 verify_runtime.py dist "$RUNNER_TEMP/repacked.zip"
+          cmp "$PACKAGE.zip" "$RUNNER_TEMP/repacked.zip"
 
       - name: Compare with the native release
         if: env.RIZIN_VERSION == '0.9.1'
@@ -105,7 +100,6 @@ jobs:
             reports/*.json
             reports/*.csv
             reports/*.log
-            reports/patches.txt
           retention-days: 14
 
       - uses: actions/upload-artifact@v7
