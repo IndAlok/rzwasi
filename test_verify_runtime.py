@@ -1,4 +1,3 @@
-import gzip
 import hashlib
 import base64
 import copy
@@ -17,7 +16,7 @@ from unittest import mock
 from zipfile import ZipFile
 
 from verify_runtime import (
-    ASSETS, FILES, INVENTORY, PACK_START, PINS, WASM_TYPES, add_inventory, archive, compare_builds, exported_functions, read_section, verify,
+    ASSETS, FILES, PACK_START, PINS, WASM_TYPES, archive, compare_builds, exported_functions, read_section, verify,
     verify_archive)
 
 ROOT = Path(__file__).resolve().parent
@@ -351,11 +350,12 @@ class RuntimePackageTest(unittest.TestCase):
         self.assertEqual(len(listed), len(set(listed)))
         reference = (ROOT / 'patches/reference').read_text().split()
         self.assertEqual(listed[:len(reference)], reference)
+        listed += (ROOT / 'patches/jsdec').read_text().split()
         for name in listed:
             self.assertTrue((ROOT / 'patches' / name).is_file(), name)
         notes = (ROOT / 'patches/README.md').read_text()
         for path in (ROOT / 'patches').iterdir():
-            if path.is_file() and path.name not in ('README.md', 'series', 'reference'):
+            if path.is_file() and path.name not in ('README.md', 'series', 'reference', 'jsdec'):
                 self.assertIn(f'`{path.name}`', notes)
                 if path.name.endswith('.patch'):
                     self.assertIn(path.name, listed)
@@ -427,33 +427,6 @@ class RuntimePackageTest(unittest.TestCase):
                 output.writestr('stale', b'x')
             with self.assertRaisesRegex(ValueError, 'unexpected'):
                 verify_archive(path)
-
-    def test_native_comparison(self):
-        with TemporaryDirectory() as folder:
-            root, target = Path(folder, 'dist'), Path(folder, 'release.zip')
-            root.mkdir()
-            for name, content in self.files.items():
-                (root / name).write_bytes(content)
-            report = dict(schema=1, version='1', source='a' * 40, variant='stock', build=digest(root / 'manifest.json'),
-                          items={'command/ij': dict(status='verified')})
-            path = Path(folder, 'inventory.json')
-            for change in (dict(build='b' * 64), dict(variant='jsdec'), dict(items={'command/ij': dict(status='regression')})):
-                path.write_text(json.dumps({**report, **change}))
-                with self.assertRaisesRegex(ValueError, 'native comparison'):
-                    add_inventory(root, path)
-                self.assertFalse((root / INVENTORY).exists())
-            path.write_text(json.dumps(report))
-            add_inventory(root, path)
-            packed = (root / INVENTORY).read_bytes()
-            self.assertEqual(json.loads(gzip.decompress(packed)), report)
-            archive(root, target)
-            with ZipFile(target) as release:
-                self.assertEqual(release.read(INVENTORY), packed)
-            # it stays behind when the package beside it changes.
-            self.manifest['source'] = 'b' * 40
-            (root / 'manifest.json').write_text(json.dumps(self.manifest))
-            with self.assertRaisesRegex(ValueError, 'another package'):
-                verify(lambda name: (root / name).read_bytes())
 
     def test_independent_builds(self):
         with TemporaryDirectory() as folder:
