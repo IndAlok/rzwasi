@@ -11,8 +11,8 @@ import unittest
 from unittest.mock import patch
 
 from commands import BYTES, GIVEN, LATE, MARKS, SETUP, SKIP, SKIPPED, calls, compare, leftover, plan
-from compare import JSDEC, SETTINGS, Answer, Engines, Step, compare_projects, complete, debug, digest, expected, frames, hollow, judge
-from compare import opened, renamed, rows, run, settings, settle, through_project, untyped, widened, written
+from compare import JSDEC, SETTINGS, STAGES, Answer, Engines, Step, compare_projects, complete, debug, digest, expected, frames, hollow, judge
+from compare import opened, renamed, rows, run, schedule, settings, settle, through_project, untyped, widened, written
 from fixtures import MADE_BY, NAMES
 from matrix import accept, answered, changes, count, gaps, load, resolve, summary, write_tables
 
@@ -194,7 +194,7 @@ const mod = module.exports = {
             engines.adapter(HERE / 'VERSION', ['a', 'fail'])
 
     def test_a_project_that_is_not_saved_fails(self):
-        engines = SimpleNamespace(official=official, browser=lambda *_: [Answer(0, b'')],
+        engines = SimpleNamespace(official=official, refusal=lambda *_: None, browser=lambda *_: [Answer(0, b'')],
                                   with_status=lambda answers, _, commands: answers[:len(commands)])
         with self.assertRaisesRegex(ValueError, 'did not save'):
             list(through_project(engines, 'resume', HERE / 'VERSION', [Step('aa', 'aa', 'aa')], [], {}))
@@ -344,11 +344,27 @@ class ProjectTests(unittest.TestCase):
         marked = SAVED.replace('"main",', '"main","manual_name":true,')
         for again, status in [(marked, 'equal'), (SAVED, 'different')]:
             projects = [Answer(0, text.encode()) for text in (marked, again)]
-            engines = SimpleNamespace(official=official, project=lambda answer: answer.text.decode(),
+            engines = SimpleNamespace(official=official, refusal=lambda *_: None, project=lambda answer: answer.text.decode(),
                                       browser=lambda _, commands: [projects.pop(0) if cmd.startswith('@project') else Answer(0, b'') for cmd in commands],
                                       with_status=lambda answers, _, commands, *options: answers[:len(commands)])
             found = list(through_project(engines, 'edits', HERE / 'VERSION', [Step('aa', 'aa', 'aa')], [], {}, [('main', 'manual_name')]))
             self.assertEqual([row['status'] for row in found if row['cmd'] == 'Ps'], ['equal', status])
+
+    def test_a_project_the_release_refuses_is_compared_with_the_answers_before(self):
+        for shown, status in [(b'one', 'equal'), (b'two', 'different')]:
+            engines = SimpleNamespace(official=lambda *args: [answer._replace(text=answer.text or b'one') for answer in official(*args)],
+                                      project=lambda answer: answer.text.decode(), refusal=lambda *_: b'exit status -11',
+                                      browser=lambda _, commands: [Answer(0, SAVED.encode() if cmd.startswith('@project') else shown) for cmd in commands],
+                                      with_status=lambda answers, _, commands, *options: answers[:len(commands)])
+            found = list(through_project(engines, 'resume', HERE / 'VERSION', [Step('aa', 'aa', 'aa')], [Step('restored', 'afl', 'afl')],
+                                         {('restored', 'Poo'): ('exit status -11', 'The release crashes')}))
+            self.assertEqual([(row['cmd'], row['status']) for row in found if row['stage'] == 'restored'],
+                             [('Poo', 'expected'), ('Ps', 'equal'), ('afl', status)])
+
+    def test_imports_are_no_functions_without_an_answer(self):
+        functions = [dict(offset=1, nbbs=0), dict(offset=2, nbbs=1)]
+        steps = [step for step in schedule('tiny', dict.fromkeys(STAGES, functions)) if step.command.startswith('pdfj @') and step.stage == 'aa']
+        self.assertEqual([step[1:] for step in steps], [('pdfj @ functions', 'pdfj @ 0x2'), ('pdfj @ imports', 'pdfj @ 0x1')])
 
     def test_a_renamed_function_keeps_its_debug_information(self):
         steps = [Step('renamed', 'afl', 'afl'), Step('linked', 'pdf', 'pdf')]

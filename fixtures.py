@@ -301,7 +301,7 @@ def write_manifest(dest, path):
         if name in triples:
             record['target'] = triples[name]
         fixtures.append(record)
-    source_paths = [Path(__file__), Path(__file__).with_name('formats.py')]
+    source_paths = [Path(__file__).with_name(name) for name in ('fixtures.py', 'formats.py', 'images.py')]
     bundle = dict(schema=1, generator='fixtures.py', fixtureUse='Self-authored tests', tools=tools(),
                   sources={p.name: sha256(p.read_bytes()).hexdigest() for p in source_paths}, fixtures=fixtures)
     path.write_text(json.dumps(bundle, indent=2) + '\n')
