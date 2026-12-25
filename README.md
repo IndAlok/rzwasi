@@ -77,7 +77,7 @@ node smoke.cjs dist "$sample"
 rm "$sample"
 ```
 
-to compare your own files with the [native reference](#native-reference), build the [session adapter](#native-session-adapter) and run `python3 compare.py /path/to/native/bin/rizin dist sample1 sample2`. it prints one JSON line for each report, then the counts of each file and every difference. a difference or an engine that stops makes it fail. a program with debug information is best compared where its sources are missing: native shows their lines, a package cannot see them. the output says when that happened.
+to compare your own files with the [native reference](#native-reference), build the [session adapter](#native-session-adapter) and run `python3 compare.py /path/to/native/bin/rizin dist sample1 sample2`. it prints one JSON line for each report, then the counts of each file and every difference. a difference or an engine that stops makes it fail.
 
 The session opens at the CLI entry point. Files without architecture metadata start with the Linux reference default of x86-64. Check the target settings for raw inputs.
 
@@ -308,7 +308,7 @@ the resource check requires the same filenames and bytes under arch, asm, cons, 
 
 `fixtures.py` makes small programs, objects and data files. some are written byte by byte and are the same everywhere. the others depend on a compiler, so the manifest records the versions that made them.
 
-`python3 programs.py DIR` builds the samples that the tests of RzWeb share: C++ classes and templates, C data layouts, variables with debug information and a Windows program with version strings. a project of the C++ samples is not compared, because the pinned release ends or loses their types when it opens one.
+`python3 programs.py DIR` builds the samples that the tests of RzWeb share: C++ classes and templates, C data layouts, variables with debug information and a Windows program with version strings. the pinned release loses types of C++ when it opens a project, and ends at `aflj` on `templates`. there each record has to be what it showed before saving or after opening, and the saved project has to come back unchanged.
 
 the manifest has the source, the license and the facts of each sample. the facts are the architecture, bits, byte order, entry and function names that the source states. they are written down in `fixtures.py` before an engine reads the file.
 
@@ -408,11 +408,7 @@ Build the matching native session adapter first. Use the optional jsdec adapter 
 python3 verify_runtime.py dist --native-data "$native_bin/../share/rizin" --check-sources
 ```
 
-the report directory has the fixtures, a log of each part, the rows of `compare.py` and `commands.py`, a CSV table for each suite and an inventory bound to the SHA-256 of the runtime manifest. it ends with an error when an item is less than in the last release: gone, no longer verified or no longer partial. `changes.txt` and `changes` in the inventory list every difference. a loss that is meant, like a command that a new Rizin renamed, needs its key under `items` of a reason in `expected.json`, and a name there that is no longer needed is an error too.
-
-`released.json` has the state of the last release of each variant. after a release, write it with `python3 released.py reports/inventory.json jsdec-reports/inventory.json`. it begins with the last packages of Rizin 0.9.1. set `RZWEB_PREVIOUS_INVENTORY` to another inventory to compare with that one.
-
-`python3 verify_runtime.py dist package.zip --inventory reports/inventory.json` puts the inventory into the package as `inventory.bin`, packed with gzip, about 200 KB. it is refused when it is about another manifest or has a regression. RzWeb and its servers read it from there. a package without it works, and they say that it has none.
+the report directory has the fixtures, a log of each part, the rows of `compare.py` and `commands.py`, a CSV table for each suite and an inventory bound to the SHA-256 of the runtime manifest. set `RZWEB_PREVIOUS_INVENTORY` to an earlier report to fail on anything that is no longer verified.
 
 the package with the decompiler is compared with the official program too. an answer that names the plug-in or its settings has to be the one of the jsdec adapter. four lists also name the user and folders of the browser, so they are in `expected.json` under `commands with jsdec`.
 
