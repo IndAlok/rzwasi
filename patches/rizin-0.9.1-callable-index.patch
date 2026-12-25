@@ -1,0 +1,13 @@
+diff --git a/librz/type/serialize_functions.c b/librz/type/serialize_functions.c
+index 3a9534d..b9575b3 100644
+--- a/librz/type/serialize_functions.c
++++ b/librz/type/serialize_functions.c
+@@ -212,7 +212,7 @@ static void save_callable(const RzTypeDB *typedb, Sdb *sdb, const RzCallable *ca
+ 		char *arg_name = rz_str_sanitize_sdb_key(arg->name);
+ 		char *arg_type = rz_type_as_string(typedb, arg->type);
+ 		sdb_set(sdb,
+-			rz_strbuf_setf(&param_key, "func.%s.arg.%zu", cname, i),
++			rz_strbuf_setf(&param_key, "func.%s.arg.%zu", cname, i++),
+ 			rz_strbuf_setf(&param_val, "%s,%s", arg_type, arg_name));
+ 		free(arg_name);
+ 		free(arg_type);

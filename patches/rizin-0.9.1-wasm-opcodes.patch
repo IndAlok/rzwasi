@@ -1,0 +1,745 @@
+diff --git a/librz/arch/isa/wasm/wasm.c b/librz/arch/isa/wasm/wasm.c
+index d015474..9f00598 100644
+--- a/librz/arch/isa/wasm/wasm.c
++++ b/librz/arch/isa/wasm/wasm.c
+@@ -18,6 +18,11 @@ static WasmOpDef opcodes[256] = {
+ 	[WASM_OP_LOOP] = { "loop", 2, 2 },
+ 	[WASM_OP_IF] = { "if", 2, 2 },
+ 	[WASM_OP_ELSE] = { "else", 1, 1 },
++	[WASM_OP_TRY] = { "try", 2, 2 },
++	[WASM_OP_CATCH] = { "catch", 2, 2 },
++	[WASM_OP_THROW] = { "throw", 2, 2 },
++	[WASM_OP_RETHROW] = { "rethrow", 2, 2 },
++	[WASM_OP_THROWREF] = { "throw_ref", 1, 1 },
+ 	[WASM_OP_END] = { "end", 1, 1 },
+ 	[WASM_OP_BR] = { "br", 2, 2 },
+ 	[WASM_OP_BRIF] = { "br_if", 2, 2 },
+@@ -25,8 +30,16 @@ static WasmOpDef opcodes[256] = {
+ 	[WASM_OP_RETURN] = { "return", 1, 1 },
+ 	[WASM_OP_CALL] = { "call", 2, 2 },
+ 	[WASM_OP_CALLINDIRECT] = { "call_indirect", 3, 3 },
++	[WASM_OP_RETURNCALL] = { "return_call", 2, 2 },
++	[WASM_OP_RETURNCALLINDIRECT] = { "return_call_indirect", 3, 3 },
++	[WASM_OP_CALLREF] = { "call_ref", 2, 2 },
++	[WASM_OP_RETURNCALLREF] = { "return_call_ref", 2, 2 },
++	[WASM_OP_DELEGATE] = { "delegate", 2, 2 },
++	[WASM_OP_CATCHALL] = { "catch_all", 1, 1 },
++	[WASM_OP_TRYTABLE] = { "try_table", 3, 0 },
+ 	[WASM_OP_DROP] = { "drop", 1, 1 },
+ 	[WASM_OP_SELECT] = { "select", 1, 1 },
++	[WASM_OP_SELECTTYPED] = { "select", 3, 3 },
+ 	[WASM_OP_GETLOCAL] = { "get_local", 2, 2 },
+ 	[WASM_OP_SETLOCAL] = { "set_local", 2, 2 },
+ 	[WASM_OP_TEELOCAL] = { "tee_local", 2, 2 },
+@@ -187,11 +200,13 @@ static WasmOpDef opcodes[256] = {
+ };
+ 
+ static WasmOpDef opcodes_threads[256] = {
+-	[WASM_OP_ATOMICNOTIFY] = { "atomic.notify", 1, 1 },
+-	[WASM_OP_I32ATOMICWAIT] = { "i32.atomic.wait", 1, 1 },
+-	[WASM_OP_I64ATOMICWAIT] = { "i64.atomic.wait", 1, 1 },
++	[WASM_OP_ATOMICNOTIFY] = { "atomic.notify", 3, 3 },
++	[WASM_OP_I32ATOMICWAIT] = { "i32.atomic.wait", 3, 3 },
++	[WASM_OP_I64ATOMICWAIT] = { "i64.atomic.wait", 3, 3 },
++	[WASM_OP_ATOMICFENCE] = { "atomic.fence", 2, 2 },
+ 	[WASM_OP_I32ATOMICLOAD] = { "i32.atomic.load", 3, 3 },
+ 	[WASM_OP_I64ATOMICLOAD] = { "i64.atomic.load", 3, 3 },
++	[WASM_OP_I32ATOMICLOAD8U] = { "i32.atomic.load8_u", 3, 3 },
+ 	[WASM_OP_I32ATOMICLOAD16U] = { "i32.atomic.load16_u", 3, 3 },
+ 	[WASM_OP_I64ATOMICLOAD8U] = { "i64.atomic.load8_u", 3, 3 },
+ 	[WASM_OP_I64ATOMICLOAD16U] = { "i64.atomic.load16_u", 3, 3 },
+@@ -557,7 +572,121 @@ err:
+ }
+ #endif
+ 
++// the s33 number of a value type, negative as it is stored.
++static const char *value_type_name(st64 type) {
++	switch (-type) {
++	case RZ_BIN_WASM_VALUETYPE_i32: return "i32";
++	case RZ_BIN_WASM_VALUETYPE_i64: return "i64";
++	case RZ_BIN_WASM_VALUETYPE_f32: return "f32";
++	case RZ_BIN_WASM_VALUETYPE_f64: return "f64";
++	case RZ_BIN_WASM_VALUETYPE_v128: return "v128";
++	case RZ_BIN_WASM_VALUETYPE_ANYFUNC: return "funcref";
++	case 0x11: return "externref";
++	case 0x17: return "exnref";
++	default: return "?";
++	}
++}
++
++// writes the name and the type of a block, returns the size of the type.
++static size_t dis_block(RzStrBuf *sb, const char *name, const ut8 *type, const ut8 *end) {
++	st32 val = 0;
++	const size_t n = read_i32_leb128(type, end, &val);
++	if (val >= 0) {
++		rz_strbuf_setf(sb, "%s (type %" PFMT32d ")", name, val);
++	} else if (val == -RZ_BIN_WASM_VALUETYPE_EMPTY) {
++		rz_strbuf_set(sb, name);
++	} else {
++		rz_strbuf_setf(sb, "%s (result %s)", name, value_type_name(val));
++	}
++	return n;
++}
++
+ // disassemble an instruction from the given buffer.
++// sign extension, saturating conversions, bulk memory and table access.
++static bool dis_newer_op(WasmOp *op, RzStrBuf *sb, const ut8 *buf, int buf_len) {
++	static const char *extend[] = { "i32.extend8_s", "i32.extend16_s", "i64.extend8_s", "i64.extend16_s", "i64.extend32_s" };
++	static const struct {
++		const char *name;
++		int n_args;
++	} prefixed[] = {
++		{ "i32.trunc_sat_f32_s", 0 },
++		{ "i32.trunc_sat_f32_u", 0 },
++		{ "i32.trunc_sat_f64_s", 0 },
++		{ "i32.trunc_sat_f64_u", 0 },
++		{ "i64.trunc_sat_f32_s", 0 },
++		{ "i64.trunc_sat_f32_u", 0 },
++		{ "i64.trunc_sat_f64_s", 0 },
++		{ "i64.trunc_sat_f64_u", 0 },
++		{ "memory.init", 2 },
++		{ "data.drop", 1 },
++		{ "memory.copy", 2 },
++		{ "memory.fill", 1 },
++		{ "table.init", 2 },
++		{ "elem.drop", 1 },
++		{ "table.copy", 2 },
++		{ "table.grow", 1 },
++		{ "table.size", 1 },
++		{ "table.fill", 1 },
++	};
++	const char *name = NULL;
++	int n_args = 0;
++	int len = 1;
++	ut32 val = 0;
++	switch (buf[0]) {
++	case 0x25:
++		name = "table.get";
++		n_args = 1;
++		break;
++	case 0x26:
++		name = "table.set";
++		n_args = 1;
++		break;
++	case 0xc0:
++	case 0xc1:
++	case 0xc2:
++	case 0xc3:
++	case 0xc4:
++		name = extend[buf[0] - 0xc0];
++		break;
++	case 0xd0:
++		name = "ref.null";
++		n_args = 1;
++		break;
++	case 0xd1:
++		name = "ref.is_null";
++		break;
++	case 0xd2:
++		name = "ref.func";
++		n_args = 1;
++		break;
++	case 0xfc: {
++		size_t n = read_u32_leb128(buf + 1, buf + buf_len, &val);
++		if (!n || val >= RZ_ARRAY_SIZE(prefixed)) {
++			return false;
++		}
++		len += n;
++		name = prefixed[val].name;
++		n_args = prefixed[val].n_args;
++		break;
++	}
++	default:
++		return false;
++	}
++	rz_strbuf_set(sb, name);
++	for (int i = 0; i < n_args; i++) {
++		size_t n = read_u32_leb128(buf + len, buf + buf_len, &val);
++		if (!n) {
++			return false;
++		}
++		rz_strbuf_appendf(sb, " %" PFMT32u, val);
++		len += n;
++	}
++	op->type = WASM_TYPE_OP_CORE;
++	op->op.core = buf[0];
++	op->len = len;
++	return true;
++}
++
+ RZ_IPI int wasm_dis(WasmOp *op, const unsigned char *buf, int buf_len) {
+ 	RzStrBuf *sb = rz_strbuf_new("");
+ 	if (!op) {
+@@ -576,8 +705,11 @@ RZ_IPI int wasm_dis(WasmOp *op, const unsigned char *buf, int buf_len) {
+ 		goto err;
+ 	}
+ 	op->failed = false;
++	op->handler = UT32_MAX;
+ 	int id = buf[0];
+-	if (id < 0xc0) {
++	if (dis_newer_op(op, sb, buf, buf_len)) {
++		// decoded
++	} else if (id < 0xc0) {
+ 		op->type = WASM_TYPE_OP_CORE;
+ 		op->op.core = id;
+ 		op->len = 1;
+@@ -586,6 +718,8 @@ RZ_IPI int wasm_dis(WasmOp *op, const unsigned char *buf, int buf_len) {
+ 		case WASM_OP_TRAP:
+ 		case WASM_OP_NOP:
+ 		case WASM_OP_ELSE:
++		case WASM_OP_CATCHALL:
++		case WASM_OP_THROWREF:
+ 		case WASM_OP_RETURN:
+ 		case WASM_OP_DROP:
+ 		case WASM_OP_SELECT:
+@@ -717,39 +851,81 @@ RZ_IPI int wasm_dis(WasmOp *op, const unsigned char *buf, int buf_len) {
+ 		} break;
+ 		case WASM_OP_BLOCK:
+ 		case WASM_OP_LOOP:
+-		case WASM_OP_IF: {
+-			st32 val = 0;
+-			size_t n = read_i32_leb128(buf + 1, buf + buf_len, &val);
++		case WASM_OP_IF:
++		case WASM_OP_TRY: {
++			size_t n = dis_block(sb, opdef->txt, buf + 1, buf + buf_len);
+ 			if (!(n > 0 && n < buf_len)) {
+ 				goto err;
+ 			}
+-			switch (0x80 - val) {
+-			case RZ_BIN_WASM_VALUETYPE_EMPTY:
+-				rz_strbuf_set(sb, opdef->txt);
+-				break;
+-			case RZ_BIN_WASM_VALUETYPE_i32:
+-				rz_strbuf_setf(sb, "%s (result i32)", opdef->txt);
+-				break;
+-			case RZ_BIN_WASM_VALUETYPE_i64:
+-				rz_strbuf_setf(sb, "%s (result i64)", opdef->txt);
+-				break;
+-			case RZ_BIN_WASM_VALUETYPE_f32:
+-				rz_strbuf_setf(sb, "%s (result f32)", opdef->txt);
+-				break;
+-			case RZ_BIN_WASM_VALUETYPE_f64:
+-				rz_strbuf_setf(sb, "%s (result f64)", opdef->txt);
+-				break;
+-			case RZ_BIN_WASM_VALUETYPE_v128:
+-				rz_strbuf_setf(sb, "%s (result v128)", opdef->txt);
+-				break;
+-			default:
+-				rz_strbuf_setf(sb, "%s (result ?)", opdef->txt);
+-				break;
++			op->len += n;
++		} break;
++		case WASM_OP_TRYTABLE: {
++			static const char *kinds[] = { "catch", "catch_ref", "catch_all", "catch_all_ref" };
++			ut32 count = 0;
++			size_t n = dis_block(sb, opdef->txt, buf + 1, buf + buf_len);
++			if (!(n > 0 && n < buf_len)) {
++				goto err;
++			}
++			op->len += n;
++			n = read_u32_leb128(buf + op->len, buf + buf_len, &count);
++			if (!n || count > 0xffff) {
++				goto err;
+ 			}
+ 			op->len += n;
++			for (ut32 i = 0; i < count; i++) {
++				ut32 tag = 0, label = 0;
++				const ut8 kind = op->len < buf_len ? buf[op->len] : UT8_MAX;
++				if (kind >= RZ_ARRAY_SIZE(kinds)) {
++					goto err;
++				}
++				op->len++;
++				if (kind < 2) {
++					if (!(n = read_u32_leb128(buf + op->len, buf + buf_len, &tag))) {
++						goto err;
++					}
++					op->len += n;
++				}
++				if (!(n = read_u32_leb128(buf + op->len, buf + buf_len, &label))) {
++					goto err;
++				}
++				op->len += n;
++				if (!i) {
++					op->handler = label;
++				}
++				if (kind < 2) {
++					rz_strbuf_appendf(sb, " (%s %" PFMT32u " %" PFMT32u ")", kinds[kind], tag, label);
++				} else {
++					rz_strbuf_appendf(sb, " (%s %" PFMT32u ")", kinds[kind], label);
++				}
++			}
++		} break;
++		case WASM_OP_SELECTTYPED: {
++			ut32 count = 0;
++			size_t n = read_u32_leb128(buf + 1, buf + buf_len, &count);
++			// more than one type is reserved.
++			if (!n || count > 0xff) {
++				goto err;
++			}
++			op->len += n;
++			rz_strbuf_set(sb, opdef->txt);
++			for (ut32 i = 0; i < count; i++) {
++				st32 val = 0;
++				if (!(n = read_i32_leb128(buf + op->len, buf + buf_len, &val))) {
++					goto err;
++				}
++				op->len += n;
++				rz_strbuf_appendf(sb, " (result %s)", value_type_name(val));
++			}
+ 		} break;
+ 		case WASM_OP_BR:
+ 		case WASM_OP_BRIF:
++		case WASM_OP_CATCH:
++		case WASM_OP_THROW:
++		case WASM_OP_RETHROW:
++		case WASM_OP_DELEGATE:
++		case WASM_OP_RETURNCALL:
++		case WASM_OP_CALLREF:
++		case WASM_OP_RETURNCALLREF:
+ 		case WASM_OP_CALL: {
+ 			ut32 val = 0;
+ 			size_t n = read_u32_leb128(buf + 1, buf + buf_len, &val);
+@@ -796,6 +972,7 @@ RZ_IPI int wasm_dis(WasmOp *op, const unsigned char *buf, int buf_len) {
+ 			free(table);
+ 			goto err;
+ 		} break;
++		case WASM_OP_RETURNCALLINDIRECT:
+ 		case WASM_OP_CALLINDIRECT: {
+ 			ut32 val = 0, reserved = 0;
+ 			size_t n = read_u32_leb128(buf + 1, buf + buf_len, &val);
+@@ -804,10 +981,10 @@ RZ_IPI int wasm_dis(WasmOp *op, const unsigned char *buf, int buf_len) {
+ 			}
+ 			op->len += n;
+ 			n = read_u32_leb128(buf + op->len, buf + buf_len, &reserved);
+-			if (!(n == 1 && op->len + n <= buf_len)) {
++			// linkers pad this number to five bytes.
++			if (!(n > 0 && op->len + n <= buf_len)) {
+ 				goto err;
+ 			}
+-			reserved &= 0x1;
+ 			rz_strbuf_setf(sb, "%s %d %d", opdef->txt, val, reserved);
+ 			op->len += n;
+ 		} break;
+@@ -927,6 +1104,16 @@ RZ_IPI int wasm_dis(WasmOp *op, const unsigned char *buf, int buf_len) {
+ 		op->op.atomic = id;
+ 		WasmOpDef *opdef = &opcodes_threads[id];
+ 		switch (id) {
++		case WASM_OP_ATOMICFENCE:
++			if (buf_len < 3) {
++				goto err;
++			}
++			op->len = 3;
++			rz_strbuf_set(sb, opdef->txt);
++			break;
++		case WASM_OP_ATOMICNOTIFY:
++		case WASM_OP_I32ATOMICWAIT:
++		case WASM_OP_I64ATOMICWAIT:
+ 		case WASM_OP_I32ATOMICLOAD:
+ 		case WASM_OP_I64ATOMICLOAD:
+ 		case WASM_OP_I32ATOMICLOAD8U:
+@@ -982,7 +1169,14 @@ RZ_IPI int wasm_dis(WasmOp *op, const unsigned char *buf, int buf_len) {
+ 		case WASM_OP_I32ATOMICRMW16UXCHG:
+ 		case WASM_OP_I64ATOMICRMW8UXCHG:
+ 		case WASM_OP_I64ATOMICRMW16UXCHG:
+-		case WASM_OP_I64ATOMICRMW32UXCHG: {
++		case WASM_OP_I64ATOMICRMW32UXCHG:
++		case WASM_OP_I32ATOMICRMWCMPXCHG:
++		case WASM_OP_I64ATOMICRMWCMPXCHG:
++		case WASM_OP_I32ATOMICRMW8UCMPXCHG:
++		case WASM_OP_I32ATOMICRMW16UCMPXCHG:
++		case WASM_OP_I64ATOMICRMW8UCMPXCHG:
++		case WASM_OP_I64ATOMICRMW16UCMPXCHG:
++		case WASM_OP_I64ATOMICRMW32UCMPXCHG: {
+ 			ut32 flag = 0, offset = 0;
+ 			size_t n = read_u32_leb128(buf + 2, buf + buf_len, &flag);
+ 			if (!(n > 0 && op->len + n <= (size_t)buf_len)) {
+@@ -1298,14 +1492,20 @@ RZ_IPI void wasm_context_clear_cache(WasmContext *ctx) {
+ typedef struct {
+ 	ut32 start;
+ 	ut32 end;
+-	ut32 else_at;
++	ut32 other; ///< where a false condition or an exception goes on, UT32_MAX for the end
+ 	st32 parent;
+-	bool is_if;
+-	bool is_loop;
++	ut32 handler; ///< index of the last exception handler plus one
++	ut8 opener; ///< 0 for the body itself
+ } WasmScope;
+ 
++typedef struct {
++	ut32 start;
++	ut32 next; ///< the handler behind this one or the end of the scope
++} WasmHandler;
++
+ struct wasm_scope_index_t {
+ 	RzVector /*<WasmScope>*/ scopes;
++	RzVector /*<WasmHandler>*/ handlers;
+ 	ut32 len;
+ };
+ 
+@@ -1314,7 +1514,13 @@ static WasmScope *scope_at(const WasmScopeIndex *idx, ut32 i) {
+ }
+ 
+ static bool scope_contains(const WasmScope *s, ut32 from) {
+-	return s->end != UT32_MAX && s->start < from && from <= s->end;
++	return s->end != UT32_MAX && (s->parent < 0 || s->start < from) && from <= s->end;
++}
++
++static void end_handler(WasmScopeIndex *idx, const WasmScope *s, ut32 off) {
++	if (s->handler) {
++		((WasmHandler *)rz_vector_index_ptr(&idx->handlers, s->handler - 1))->next = off;
++	}
+ }
+ 
+ /** \brief index one function body, tolerating trailing malformation.
+@@ -1338,9 +1544,10 @@ RZ_IPI WasmScopeIndex *wasm_scope_index_new(const ut8 *buf, int len) {
+ 		return NULL;
+ 	}
+ 	rz_vector_init(&idx->scopes, sizeof(WasmScope), NULL, NULL);
++	rz_vector_init(&idx->handlers, sizeof(WasmHandler), NULL, NULL);
+ 	rz_vector_init(&stack, sizeof(ut32), NULL, NULL);
+ 	root.end = UT32_MAX;
+-	root.else_at = UT32_MAX;
++	root.other = UT32_MAX;
+ 	root.parent = -1;
+ 	if (!rz_vector_push(&idx->scopes, &root) || !rz_vector_push(&stack, &root_id)) {
+ 		rz_vector_fini(&idx->scopes);
+@@ -1363,16 +1570,15 @@ RZ_IPI WasmScopeIndex *wasm_scope_index_new(const ut8 *buf, int len) {
+ 			control = true;
+ 		}
+ 		free(wop.txt);
+-		if (control && (core == WASM_OP_BLOCK || core == WASM_OP_LOOP || core == WASM_OP_IF)) {
++		if (control && wasm_opens_scope(core)) {
+ 			WasmScope sc = { 0 };
+ 			ut32 parent = *(ut32 *)rz_vector_tail(&stack);
+ 			ut32 id;
+ 			sc.start = off;
+ 			sc.end = UT32_MAX;
+-			sc.else_at = UT32_MAX;
++			sc.other = UT32_MAX;
+ 			sc.parent = (st32)parent;
+-			sc.is_if = core == WASM_OP_IF;
+-			sc.is_loop = core == WASM_OP_LOOP;
++			sc.opener = core;
+ 			if (!rz_vector_push(&idx->scopes, &sc)) {
+ 				break;
+ 			}
+@@ -1380,7 +1586,7 @@ RZ_IPI WasmScopeIndex *wasm_scope_index_new(const ut8 *buf, int len) {
+ 			if (!rz_vector_push(&stack, &id)) {
+ 				break;
+ 			}
+-		} else if (control && core == WASM_OP_ELSE) {
++		} else if (control && (core == WASM_OP_ELSE || core == WASM_OP_CATCH || core == WASM_OP_CATCHALL)) {
+ 			ut32 top;
+ 			WasmScope *sc;
+ 			if (rz_vector_empty(&stack)) {
+@@ -1388,17 +1594,26 @@ RZ_IPI WasmScopeIndex *wasm_scope_index_new(const ut8 *buf, int len) {
+ 			}
+ 			top = *(ut32 *)rz_vector_tail(&stack);
+ 			sc = scope_at(idx, top);
++			if (core != WASM_OP_ELSE && sc->opener == WASM_OP_TRY) {
++				WasmHandler handler = { off, UT32_MAX };
++				end_handler(idx, sc, off);
++				if (!rz_vector_push(&idx->handlers, &handler)) {
++					break;
++				}
++				sc->handler = (ut32)rz_vector_len(&idx->handlers);
++			}
+ 			// skip recording a stray else, consuming it keeps earlier scopes valid.
+-			if (sc->is_if && sc->else_at == UT32_MAX) {
+-				sc->else_at = off;
++			if (sc->opener == (core == WASM_OP_ELSE ? WASM_OP_IF : WASM_OP_TRY) && sc->other == UT32_MAX) {
++				sc->other = core == WASM_OP_ELSE ? off + n : off;
+ 			}
+-		} else if (control && core == WASM_OP_END) {
++		} else if (control && (core == WASM_OP_END || core == WASM_OP_DELEGATE)) {
+ 			ut32 top;
+ 			if (rz_vector_empty(&stack)) {
+ 				break;
+ 			}
+ 			rz_vector_pop(&stack, &top);
+ 			scope_at(idx, top)->end = off;
++			end_handler(idx, scope_at(idx, top), off);
+ 		}
+ 		off += (ut32)n;
+ 	}
+@@ -1413,11 +1628,12 @@ RZ_IPI void wasm_scope_index_free(WasmScopeIndex *idx) {
+ 		return;
+ 	}
+ 	rz_vector_fini(&idx->scopes);
++	rz_vector_fini(&idx->handlers);
+ 	free(idx);
+ }
+ 
+ /** \brief resolve a branch. \p from is the byte after it, depth 0 is innermost. */
+-RZ_IPI bool wasm_scope_index_query(const WasmScopeIndex *idx, ut32 from, ut32 depth, bool use_else, ut32 *jump_off) {
++RZ_IPI bool wasm_scope_index_query(const WasmScopeIndex *idx, ut32 from, ut32 depth, bool use_other, ut32 *jump_off) {
+ 	const WasmScope *s;
+ 	st32 lo, hi, best;
+ 	ut32 n, d;
+@@ -1432,7 +1648,7 @@ RZ_IPI bool wasm_scope_index_query(const WasmScopeIndex *idx, ut32 from, ut32 de
+ 	n = (ut32)len;
+ 	lo = 0;
+ 	hi = (st32)n - 1;
+-	best = -1;
++	best = 0;
+ 	while (lo <= hi) {
+ 		st32 mid = lo + (hi - lo) / 2;
+ 		if (scope_at(idx, (ut32)mid)->start < from) {
+@@ -1458,16 +1674,34 @@ RZ_IPI bool wasm_scope_index_query(const WasmScopeIndex *idx, ut32 from, ut32 de
+ 	if (s->end == UT32_MAX) {
+ 		return false;
+ 	}
+-	if (s->is_loop) {
++	if (s->opener == WASM_OP_LOOP) {
+ 		*jump_off = s->start;
+-	} else if (use_else && s->else_at != UT32_MAX && s->else_at >= from) {
+-		*jump_off = s->else_at + 1;
++	} else if (use_other && s->other != UT32_MAX) {
++		*jump_off = s->other;
+ 	} else {
+ 		*jump_off = s->end;
+ 	}
+ 	return true;
+ }
+ 
++/** \brief where an exception goes on that the handler at \p start does not take, UT32_MAX if unknown. */
++RZ_IPI ut32 wasm_scope_index_next_handler(const WasmScopeIndex *idx, ut32 start) {
++	size_t lo = 0, hi = rz_vector_len(&idx->handlers);
++	while (lo < hi) {
++		const size_t mid = lo + (hi - lo) / 2;
++		const WasmHandler *handler = rz_vector_index_ptr(&idx->handlers, mid);
++		if (handler->start == start) {
++			return handler->next;
++		}
++		if (handler->start < start) {
++			lo = mid + 1;
++		} else {
++			hi = mid;
++		}
++	}
++	return UT32_MAX;
++}
++
+ /** \brief body end offset, UT32_MAX if none. */
+ RZ_IPI ut32 wasm_scope_index_root_end(const WasmScopeIndex *idx) {
+ 	if (!idx || !rz_vector_len(&idx->scopes)) {
+diff --git a/librz/arch/isa/wasm/wasm.h b/librz/arch/isa/wasm/wasm.h
+index 9c4d417..425fc2e 100644
+--- a/librz/arch/isa/wasm/wasm.h
++++ b/librz/arch/isa/wasm/wasm.h
+@@ -17,7 +17,12 @@ typedef enum {
+ 	WASM_OP_LOOP,
+ 	WASM_OP_IF,
+ 	WASM_OP_ELSE,
+-	WASM_OP_END = 0x0b,
++	WASM_OP_TRY,
++	WASM_OP_CATCH,
++	WASM_OP_THROW,
++	WASM_OP_RETHROW,
++	WASM_OP_THROWREF,
++	WASM_OP_END,
+ 	WASM_OP_BR,
+ 	WASM_OP_BRIF,
+ 	WASM_OP_BRTABLE,
+@@ -26,10 +31,20 @@ typedef enum {
+ 	// Call operators
+ 	WASM_OP_CALL = 0x10,
+ 	WASM_OP_CALLINDIRECT,
++	WASM_OP_RETURNCALL,
++	WASM_OP_RETURNCALLINDIRECT,
++	WASM_OP_CALLREF,
++	WASM_OP_RETURNCALLREF,
++
++	// exceptions, the rest
++	WASM_OP_DELEGATE = 0x18,
++	WASM_OP_CATCHALL,
++	WASM_OP_TRYTABLE = 0x1f,
+ 
+ 	// Parametric operators
+ 	WASM_OP_DROP = 0x1a,
+ 	WASM_OP_SELECT,
++	WASM_OP_SELECTTYPED,
+ 
+ 	// Variable access
+ 	WASM_OP_GETLOCAL = 0x20,
+@@ -213,6 +228,7 @@ typedef enum {
+ 	WASM_OP_ATOMICNOTIFY = 0x00,
+ 	WASM_OP_I32ATOMICWAIT,
+ 	WASM_OP_I64ATOMICWAIT,
++	WASM_OP_ATOMICFENCE,
+ 
+ 	// Load/Store
+ 	WASM_OP_I32ATOMICLOAD = 0x10,
+@@ -494,6 +510,7 @@ typedef struct {
+ 	int len;
+ 	char *txt;
+ 	bool failed; ///< true when decoding this opcode failed
++	ut32 handler; ///< label of the first handler of a try_table, UT32_MAX if none
+ } WasmOp;
+ 
+ typedef struct {
+@@ -530,9 +547,14 @@ RZ_IPI bool wasm_fini(void *user); ///< free WasmContext*
+ RZ_IPI int wasm_asm(const char *str, unsigned char *buf, int buf_len);
+ RZ_IPI int wasm_dis(WasmOp *op, const unsigned char *buf, int buf_len);
+ 
++static inline bool wasm_opens_scope(int op) {
++	return op == WASM_OP_BLOCK || op == WASM_OP_LOOP || op == WASM_OP_IF || op == WASM_OP_TRY || op == WASM_OP_TRYTABLE;
++}
++
+ RZ_IPI WasmScopeIndex *wasm_scope_index_new(const ut8 *buf, int len);
+ RZ_IPI void wasm_scope_index_free(WasmScopeIndex *idx);
+-RZ_IPI bool wasm_scope_index_query(const WasmScopeIndex *idx, ut32 from, ut32 depth, bool use_else, ut32 *jump_off);
++RZ_IPI bool wasm_scope_index_query(const WasmScopeIndex *idx, ut32 from, ut32 depth, bool use_other, ut32 *jump_off);
++RZ_IPI ut32 wasm_scope_index_next_handler(const WasmScopeIndex *idx, ut32 start);
+ RZ_IPI ut32 wasm_scope_index_root_end(const WasmScopeIndex *idx); ///< function-body end offset, UT32_MAX if none.
+ RZ_IPI ut32 wasm_scope_index_len(const WasmScopeIndex *idx); ///< bytes up to the first that is no instruction.
+ RZ_IPI void wasm_context_clear_cache(WasmContext *ctx);
+diff --git a/librz/arch/p/analysis/analysis_wasm.c b/librz/arch/p/analysis/analysis_wasm.c
+index c6de30d..d45ef3d 100644
+--- a/librz/arch/p/analysis/analysis_wasm.c
++++ b/librz/arch/p/analysis/analysis_wasm.c
+@@ -314,9 +314,9 @@ static void wasm_index_loose(RzAnalysis *analysis, WasmContext *ctx, ut64 addr)
+ 		analysis->iob.read_at(analysis->iob.io, addr, buf, (int)size);
+ 		code->idx = wasm_scope_index_new(buf, (int)size);
+ 		len = wasm_scope_index_len(code->idx);
+-		// only this one can be longer than 32 bytes.
++		// only these can be longer than 32 bytes.
+ 		if (wasm_scope_index_root_end(code->idx) != UT32_MAX ||
+-			(len + 32 < size && buf[len] != WASM_OP_BRTABLE)) {
++			(len + 32 < size && buf[len] != WASM_OP_BRTABLE && buf[len] != WASM_OP_TRYTABLE && buf[len] != WASM_OP_SELECTTYPED)) {
+ 			break;
+ 		}
+ 	}
+@@ -369,10 +369,10 @@ static ut64 get_cf_offset(RzAnalysis *analysis, const ut8 *data, int len) {
+ }
+ 
+ // set the target of op to that of a branch in front of from which leaves depth scopes.
+-static bool wasm_branch(RzAnalysis *analysis, RzAnalysisOp *op, ut64 from, ut32 type, ut32 depth, bool use_else) {
++static bool wasm_branch(RzAnalysis *analysis, RzAnalysisOp *op, ut64 from, ut32 type, ut32 depth, bool use_other) {
+ 	const WasmFuncScope *code = wasm_code_at(analysis, op->addr);
+ 	ut32 target = 0;
+-	if (!code || !wasm_scope_index_query(code->idx, (ut32)(from - code->addr), depth, use_else, &target)) {
++	if (!code || !wasm_scope_index_query(code->idx, (ut32)(from - code->addr), depth, use_other, &target)) {
+ 		return false;
+ 	}
+ 	op->type = type;
+@@ -387,6 +387,13 @@ static ut64 wasm_body_end(RzAnalysis *analysis, ut64 addr) {
+ 	return end == UT32_MAX ? UT64_MAX : code->addr + end;
+ }
+ 
++// address of the next handler of the same scope or of its end, UT64_MAX if unknown.
++static ut64 wasm_next_handler(RzAnalysis *analysis, ut64 addr) {
++	const WasmFuncScope *code = wasm_code_at(analysis, addr);
++	const ut32 next = code ? wasm_scope_index_next_handler(code->idx, (ut32)(addr - code->addr)) : UT32_MAX;
++	return next == UT32_MAX ? UT64_MAX : code->addr + next;
++}
++
+ // leading nops and traps are skipped as padding, but a body starts with its first opcode.
+ static bool wasm_starts_body(RzAnalysis *analysis, WasmContext *ctx, ut64 addr) {
+ 	WasmFuncScope *fn = wasm_prepare(analysis, ctx) ? wasm_find_func(ctx, addr) : NULL;
+@@ -442,6 +449,26 @@ static int wasm_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8
+ 				op->fail = addr + op->size;
+ 			}
+ 			break;
++		case WASM_OP_TRY:
++		case WASM_OP_TRYTABLE:
++			// an exception goes to the first handler, the labels of a table are counted from outside.
++			if (wop.op.core == WASM_OP_TRY
++					? wasm_branch(analysis, op, addr + op->size, RZ_ANALYSIS_OP_TYPE_CJMP, 0, true)
++					: wop.handler != UT32_MAX && wasm_branch(analysis, op, addr, RZ_ANALYSIS_OP_TYPE_CJMP, wop.handler, false)) {
++				op->fail = addr + op->size;
++			}
++			break;
++		case WASM_OP_CATCH:
++		case WASM_OP_CATCHALL:
++			// other exceptions go to the next handler, code that gets here from above skips them all.
++			op->jump = wasm_next_handler(analysis, addr);
++			if (op->jump != UT64_MAX) {
++				op->type = RZ_ANALYSIS_OP_TYPE_CJMP;
++				op->fail = addr + op->size;
++			} else if (wasm_branch(analysis, op, addr + op->size, RZ_ANALYSIS_OP_TYPE_CJMP, 0, false)) {
++				op->fail = addr + op->size;
++			}
++			break;
+ 		case WASM_OP_ELSE:
+ 			wasm_branch(analysis, op, addr + op->size, RZ_ANALYSIS_OP_TYPE_JMP, 0, false);
+ 			break;
+@@ -457,6 +484,7 @@ static int wasm_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8
+ 			}
+ 			break;
+ 		}
++		case WASM_OP_DELEGATE:
+ 		case WASM_OP_END:
+ 			op->eob = wasm_body_end(analysis, addr) == addr;
+ 			op->type = op->eob ? RZ_ANALYSIS_OP_TYPE_RET : RZ_ANALYSIS_OP_TYPE_NOP;
+@@ -558,6 +586,7 @@ static int wasm_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8
+ 				op->type = RZ_ANALYSIS_OP_TYPE_TRAP;
+ 			}
+ 			break;
++		case WASM_OP_RETURNCALL:
+ 		case WASM_OP_CALL:
+ 			op->type = RZ_ANALYSIS_OP_TYPE_CALL;
+ 			op->jump = get_cf_offset(analysis, data, len);
+@@ -566,6 +595,9 @@ static int wasm_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8
+ 				op->ptr = op->jump;
+ 			}
+ 			break;
++		case WASM_OP_RETURNCALLINDIRECT:
++		case WASM_OP_CALLREF:
++		case WASM_OP_RETURNCALLREF:
+ 		case WASM_OP_CALLINDIRECT:
+ 			// the immediate is a type index and the table is resolved at
+ 			// runtime so no static target exists
+@@ -651,6 +683,13 @@ static int wasm_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8
+ 		case WASM_OP_I64ATOMICRMW8UXCHG:
+ 		case WASM_OP_I64ATOMICRMW16UXCHG:
+ 		case WASM_OP_I64ATOMICRMW32UXCHG:
++		case WASM_OP_I32ATOMICRMWCMPXCHG:
++		case WASM_OP_I64ATOMICRMWCMPXCHG:
++		case WASM_OP_I32ATOMICRMW8UCMPXCHG:
++		case WASM_OP_I32ATOMICRMW16UCMPXCHG:
++		case WASM_OP_I64ATOMICRMW8UCMPXCHG:
++		case WASM_OP_I64ATOMICRMW16UCMPXCHG:
++		case WASM_OP_I64ATOMICRMW32UCMPXCHG:
+ 			op->type = RZ_ANALYSIS_OP_TYPE_XCHG;
+ 			break;
+ 		default:
+diff --git a/librz/bin/format/wasm/wasm.c b/librz/bin/format/wasm/wasm.c
+index dbb4e62..9f64561 100644
+--- a/librz/bin/format/wasm/wasm.c
++++ b/librz/bin/format/wasm/wasm.c
+@@ -961,9 +961,19 @@ RzList /*<RzBinWasmSection *>*/ *rz_bin_wasm_get_sections(RzBinWasmObj *bin) {
+ 			ptr->name = rz_str_dup("data");
+ 			ptr->name_len = strlen("data");
+ 			break;
++		case RZ_BIN_WASM_SECTION_COUNT:
++			ptr->name = rz_str_dup("datacount");
++			ptr->name_len = strlen("datacount");
++			break;
++		case RZ_BIN_WASM_SECTION_TAG:
++			ptr->name = rz_str_dup("tag");
++			ptr->name_len = strlen("tag");
++			break;
+ 		default:
+ 			RZ_LOG_ERROR("wasm: unkown section id: %d\n", ptr->id);
+-			rz_buf_seek(b, ptr->size - 1, RZ_BUF_CUR);
++			rz_buf_seek(b, ptr->size, RZ_BUF_CUR);
++			bin_wasm_section_free(ptr);
++			ptr = NULL;
+ 			continue;
+ 		}
+ 		if (ptr->id != RZ_BIN_WASM_SECTION_START && ptr->id != RZ_BIN_WASM_SECTION_CUSTOM) {
+diff --git a/librz/bin/format/wasm/wasm.h b/librz/bin/format/wasm/wasm.h
+index 09a7c23..ae95ec1 100644
+--- a/librz/bin/format/wasm/wasm.h
++++ b/librz/bin/format/wasm/wasm.h
+@@ -29,6 +29,8 @@
+ #define RZ_BIN_WASM_SECTION_ELEMENT  0x9
+ #define RZ_BIN_WASM_SECTION_CODE     0xa
+ #define RZ_BIN_WASM_SECTION_DATA     0xb
++#define RZ_BIN_WASM_SECTION_COUNT    0xc
++#define RZ_BIN_WASM_SECTION_TAG      0xd
+ 
+ typedef enum {
+ 	RZ_BIN_WASM_VALUETYPE_i32 = 0x1,
