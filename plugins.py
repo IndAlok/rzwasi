@@ -1,0 +1,258 @@
+"""what the hash, cipher, parser, demangler and file plug-ins are asked in both engines, and what the standards say about it."""
+from collections import namedtuple
+import gzip
+import hashlib
+import io
+import zipfile
+import zlib
+
+Case = namedtuple('Case', 'family name about command')
+
+# the whole sample, one byte, a part that starts and ends between two blocks, and more than the file has. a block never gets empty,
+# so `@! 0` is one byte too.
+RANGES = {'of the file': '@! 1024 @ 0', 'of one byte': '@! 1 @ 5', 'of nothing': '@! 0 @ 5', 'across blocks': '@! 307 @ 250',
+          'behind the end': '@! 512 @ 900'}
+
+
+def digests(data):
+    """checksums that python knows as well, by the name of the plug-in."""
+    known = {name: hashlib.new(name.replace('sha3-', 'sha3_'), data).hexdigest() for name in
+             ('md5', 'sha1', 'sha256', 'sha384', 'sha512', 'sha3-224', 'sha3-256', 'sha3-384', 'sha3-512', 'blake2b', 'blake2s')}
+    return known | dict(crc32=f'{zlib.crc32(data):08x}', adler32=f'{zlib.adler32(data):08x}')
+
+
+def key_size(key):
+    return len(key[2:]) if key.startswith('s:') else len(key) // 2
+
+
+def text(words):
+    return words.encode().hex()
+
+
+# name, key, start value, plain bytes, encrypted bytes. the last are those of the standard, none where it has no example of this form.
+CIPHERS = [
+    # fips 197, appendix c
+    ('aes-ecb', '000102030405060708090a0b0c0d0e0f', '', '00112233445566778899aabbccddeeff', '69c4e0d86a7b0430d8cdb78070b4c55a'),
+    ('aes-ecb', '000102030405060708090a0b0c0d0e0f1011121314151617', '', '00112233445566778899aabbccddeeff', 'dda97ca4864cdfe06eaf70a0ec0d7191'),
+    ('aes-ecb', '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f', '', '00112233445566778899aabbccddeeff',
+     '8ea2b7ca516745bfeafc49904b496089'),
+    # nist sp 800-38a, f.2.1
+    ('aes-cbc', '2b7e151628aed2a6abf7158809cf4f3c', '000102030405060708090a0b0c0d0e0f',
+     '6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51', '7649abac8119b246cee98e9b12e9197d5086cb9b507219ee95db113a917678b2'),
+    ('des-ecb', '133457799bbcdff1', '', '0123456789abcdef', '85e813540f0ab405'),
+    ('blowfish', '0123456789abcdef', '', '1111111111111111', '61f9c3802281b096'),
+    # the examples of rfc 2268 use fewer bits of the key than the plug-in.
+    ('rc2', '88bca90e90875a7f0f79c384627bafb2', '', '0000000000000000', None),
+    ('rc4', text('Key'), '', text('Plaintext'), 'bbf316e8d940af0ad3'),
+    ('rc6', '00' * 16, '', '00' * 16, '8fc3a53656b1f778c129df4e9848a41e'),
+    # the first key of the submission to nist, which nessie writes with its bytes the other way around. libgcrypt says the same
+    ('serpent-ecb', '80' + '00' * 15, '', '00' * 16, '264e5481eff42a4606abda06c0bfda3d'),
+    # gb/t 32907, a.1
+    ('sm4-ecb', '0123456789abcdeffedcba9876543210', '', '0123456789abcdeffedcba9876543210', '681edf34d206965e86b3e94f536e4246'),
+    ('cps2', '0123456789abcdef', '', '00112233445566778899aabbccddeeff', None),
+    ('xor', '0ff0', '', '00112233445566', '0fe12dc34ba569'),
+    ('rol', '01', '', '8001ff40', '0102ff80'),
+    ('ror', '01', '', '8001ff40', '4080ff20'),
+    ('rot', 's:13', '', text('Hello'), text('Uryyb')),
+    # rfc 4648, 10
+    ('base16', '00', '', text('foobar'), text('666f6f626172')),
+    ('base32', '00', '', text('foobar'), text('MZXW6YTBOI======')),
+    ('base64', '00', '', text('foobar'), text('Zm9vYmFy')),
+    ('base36', '00', '', text('123456'), None),
+    ('base85', '00', '', text('foobar!!'), None),
+    ('base91', '00', '', text('foobar'), None),
+    ('punycode', '00', '', text('bücher'), text('bcher-kva')),
+]
+
+NAMES = {
+    'c++': ['_ZN3foo3barEv', '_ZNSt6vectorIiSaIiEE9push_backEOi', '_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE4sizeEv',
+            '_ZN5ShapeC2ERKS_', '_ZN5ShapeD0Ev', '_ZTV5Shape', '_ZTI5Shape', '_ZTS5Shape', '_ZThn16_N7Drawing4areaEv', '_ZGVZ4mainE5cache',
+            '_ZplRK5PointS1_', '_ZN5PointcvdEv', '_Z3sumIJiifEEDaDpT_', '_ZZ4mainENKUlvE_clEv', '_ZN12_GLOBAL__N_16hiddenEv',
+            '_Z4loopIXadL_Z4stepiEEEvv', '_Z1fPFivEPA10_iRKcz', '_ZNO3Box4takeEv', '_ZdlPvm', '_Znwm', '__ZN3foo3barEv',
+            '_ZN3foo3barEv.part.0', '_ZN3foo3barEv@@V1.2', '_Z3addDv4_fS_', '_ZN3fooB5cxx113barEv', '_ZNSsC1Ev', 'main'],
+    'rust': ['_ZN4core3fmt9Formatter9write_str17h0123456789abcdefE', '_ZN71_$LT$alloc..vec..Vec$LT$T$GT$$u20$as$u20$core..ops..drop..Drop$GT$4drop17h8c5a1f0e2d3b4a69E',
+             '_ZN3std2rt10lang_start28_$u7b$$u7b$closure$u7d$$u7d$17h00112233445566ffE', '_RNvC6_123foo3bar', '_RNvCs1234_7mycrate4main',
+             '_RNvMs_C7mycrateNtB4_5Point3new', '_RINvNtC4core3mem4swapjEC7mycrate', '_RNCNvC7mycrate4main0B3_',
+             '_RNvXs_C7mycrateNtB4_5PointNtNtC4core3fmt7Display3fmt', '_RNvC7mycrateu8gdel_5qa', '__RNvC6_123foo3bar'],
+    'swift': ['$s4main3fooyyF', '$s4main5PointV1xSivg', '$s4main5PointV1x1yACSi_SitcfC', '$s4main5ShapeC4areaSdyF', '$s4main5ShapeCMa',
+              '$s4main5ShapeCfD', '$sSS5countSivg', '$s4main4swapyyxz_xztlF', '_$s4main3fooyyF', '_TFC4main5Shape4areafT_Sd',
+              '_T04main3fooyyF', '_TtC4main5Shape', '_TMaC4main5Shape', '_TWVC4main5Shape', '_TF4main3addFTSi1bSi_Si', '_TtGSaSi_'],
+    'dlang': ['_D3std5stdio8writelnFZv', '_D4test3fooFiZi', '_D4test3Foo3barMFAyaZv', '_D4test3Foo6__ctorMFiZC4test3Foo', '_D4test1xi',
+              '_D4test__T3addTiTiZQjFNaNbNiNfiiZi', '_D4test3Foo6__vtblZ', '_D4test3Foo7__ClassZ', '_D4test12__ModuleInfoZ',
+              '_D4test3funFNaNbNiNeKxAaJiZPv', '_D4test3mapFHAyaiZv', '_D4test8callbackFDFiZvZv', '_Dmain'],
+    'java': ['Fake([BCDFIJSZ)Ltest/class/name;', 'Ljava/lang/String;', '[[I', '[Ljava/lang/Object;', 'main([Ljava/lang/String;)V',
+             'java/util/Map.put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;', '<init>()V', '<clinit>()V', 'count:J',
+             'Lcom/example/Outer$Inner;->run()V', 'Lkotlin/jvm/functions/Function1;', '([[[DZ)[B'],
+    'msvc': ['?foo@@YAHXZ', '?bar@Foo@@QEAAXH@Z', '??0Foo@@QEAA@XZ', '??1Foo@@UEAA@XZ', '??_7Foo@@6B@', '??_GFoo@@UEAAPEAXI@Z',
+             '??4Foo@@QEAAAEAV0@AEBV0@@Z', '??HPoint@@QEBA?AV0@AEBV0@@Z', '?count@Foo@@2HA', '?get@?$Box@H@@QEBAHXZ',
+             '??$max@N@std@@YAAEBNAEBN0@Z', '?name@ns@@3PEBDEB', '??_C@_05CJBACGMB@hello?$AA@', '??_R0?AVFoo@@@8', '??2@YAPEAX_K@Z',
+             '?run@@YGXP6AHH@Z@Z', '.?AVFoo@@', '.?AUPoint@geo@@', '?f@@YAXPAPAY09D@Z', '?pick@@YA?AW4Color@@W41@@Z', '_foo@8', '@fast@8'],
+    'objc': ['-[NSString length]', '+[NSObject alloc]', '_OBJC_CLASS_$_NSObject', '_OBJC_METACLASS_$_Shape', '_OBJC_IVAR_$_Shape._area',
+             '_i_NSString__initWithFormat_arguments_', '_c_NSObject__alloc', '__OBJC_$_INSTANCE_METHODS_Shape', '-[Shape(Extra) drawIn:at:]',
+             '_i_Shape_Extra_drawIn_at_', '_objc_msgSend'],
+    'pascal': ['EXAMPLE$_$SUMOFSQUARES$LONGINT$$LONGINT', 'SYSTEM_$$_WRITELN', 'P$PROGRAM_$$_ADD$LONGINT$LONGINT$$LONGINT',
+               'UNIT1$_$TFORM1_$__$$_CREATE$TCOMPONENT$$TFORM1', 'VMT_$SYSTEM_$$_TOBJECT', 'SYSUTILS_$$_INTTOSTR$INT64$$ANSISTRING',
+               'U_$P$PROGRAM_$$_COUNT', 'FPC_INITIALIZEUNITS', 'MATH$_$TSTACK_$__$$_PUSH$SMALLINT'],
+}
+PLAIN = ['zzz', '_', '_Z', '_R', '_D', '$s', '_T', '?', '??', 'größe', '日本語']
+
+
+def broken(name):
+    """a name that ends too early, has a wrong length or goes on behind its end."""
+    return [name[:len(name) // 2], name[:-1], name + 'Zz9', name[:3] + '99999999' + name[3:]]
+
+
+def long(language):
+    """names of some thousand letters, most of them nested."""
+    many = 700
+    return {
+        'c++': ['_Z1f' + 'P' * many + 'i', '_ZN' + '3abc' * many + 'Ev', '_Z1fI' + 'St6vectorI' * 100 + 'i' + 'E' * 100 + 'EvT_', '_Z' + '9' * many],
+        'rust': ['_ZN' + '3abc' * many + '17h0123456789abcdefE', '_RNvC' + str(4 * many) + 'abcd' * many + '3bar', '_RINvC1a1b' + 'S' * 200 + 'jE'],
+        'swift': ['$s4main' + str(4 * many) + 'abcd' * many + 'yyF', '_TtGSa' * 100 + 'Si' + '_' * 100],
+        'dlang': ['_D' + '3abc' * many + 'FZv', '_D1fF' + 'P' * many + 'iZv'],
+        'java': ['f(' + '[' * many + 'I)V', 'L' + 'abc/' * many + 'Name;'],
+        'msvc': ['?f@' + 'abc@' * many + '@YAHXZ', '?f@@YAX' + 'PEA' * many + 'H@Z', '?g@' + '?$Box@V' * 60 + 'A@@' + '@@' * 60 + '@YAXXZ'],
+        'objc': ['-[' + 'Name' * many + ' length]', '_i_' + 'Name_' * many],
+        'pascal': ['UNIT$_$' + 'NAME' * many + '$LONGINT$$LONGINT', 'UNIT$_$F' + '$LONGINT' * many],
+    }[language]
+
+
+def names():
+    for language, known in NAMES.items():
+        others = [name for own in NAMES if own != language for name in NAMES[own][:3]]
+        for about, group in (('known names', known), ('names of other languages', others + PLAIN), ('long names', long(language)),
+                             ('broken names', [part for name in known for part in broken(name)])):
+            for name in dict.fromkeys(group):
+                yield Case('demangler', language, about, f'iD {language} "{name}"')
+
+
+def hashes(algorithms):
+    for name in algorithms:
+        yield from (Case('hash', name, about, f'ph {name} {span}') for about, span in RANGES.items())
+
+
+def ciphers():
+    """encrypt a block, look at it and at what is behind it, and take it back. an encoded text is longer than its bytes."""
+    yield Case('crypto', 'aes-ecb', 'with a key of 16 bytes', 'e io.cache=true')
+    for name, key, start, plain, secret in CIPHERS:
+        about = f'with a key of {key_size(key)} bytes'
+        size, end = len(plain) // 2, len(secret or plain) // 2
+        for command in (f'wx {plain}', f'woE {name} {key} {start} @! {size}', f'p8 {end}', 'p8 64', f'woD {name} {key} {start} @! {end}', 'p8 64',
+                        f'woE {name} 01020304050607080900 @! 24', 'p8 64'):
+            yield Case('crypto', name, about, command + ' @ 0')
+    yield Case('crypto', 'punycode', 'with a key of 1 bytes', 'e io.cache=false')
+
+
+def stated():
+    """what python and the standards say, by command."""
+    for name, key, start, plain, secret in CIPHERS:
+        size = len(plain) // 2
+        if secret:
+            write = [f'wx {plain} @ 0', f'woE {name} {key} {start} @! {size} @ 0', f'p8 {len(secret) // 2} @ 0']
+            about = f'with a key of {key_size(key)} bytes'
+            yield f'{name} {about}', write, secret
+            # these two only turn in one direction, each takes back what the other did.
+            undo = {'rol': 'woE ror', 'ror': 'woE rol'}.get(name, 'woD ' + name)
+            yield f'{name} back, {about}', [f'{undo} {key} {start} @! {len(secret) // 2} @ 0', f'p8 {size} @ 0'], plain
+
+
+def parsers(readers, catalog):
+    """random bytes as pseudo code, with every width and byte order of the architecture that a parser belongs to."""
+    for reader in readers:
+        arch = reader.split('.')[0]
+        for bits, order in ((bits, order) for bits in catalog[arch]['bits'] for order in ('little', 'big')):
+            chosen = f"e asm.arch={arch}; e asm.parser={reader}; e asm.bits={bits}; e cfg.bigendian={'true' if order == 'big' else 'false'}"
+            for command in (f'{chosen}; e asm.pseudo=true', 'pd 240 @! 1024 @ 0', 'pdj 240 @! 1024 @ 0', 'e asm.pseudo=false'):
+                yield Case('parser', reader, f'{bits} {order}', command)
+
+
+# the first functions of a program as pseudo code, with their variables.
+PSEUDO = ('aa', 'e asm.pseudo=true', 'pd 300', 'pdj 100')
+
+
+# the bytes inside of each written file.
+INSIDE = bytes(range(16)) + b'hello from a file'
+
+
+def records(data, lead, first, kind):
+    """lines of 16 bytes with their count, address and checksum, as intel and motorola write them."""
+    for at in range(0, len(data), 16):
+        line = data[at:at + 16]
+        yield kind(first + at, line, lead)
+
+
+def intel(at, line, lead):
+    row = bytes([len(line), *at.to_bytes(2, 'big'), 0]) + line
+    return f'{lead}{row.hex()}{-sum(row) & 255:02x}'.upper()
+
+
+def motorola(at, line, lead):
+    row = bytes([len(line) + 3, *at.to_bytes(2, 'big')]) + line
+    return f'{lead}{row.hex()}{~sum(row) & 255:02x}'.upper()
+
+
+def packed(names):
+    """an archive that is the same in every run."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as archive:
+        for name, data in names.items():
+            archive.writestr(zipfile.ZipInfo(name, (2020, 1, 1, 0, 0, 0)), data, zipfile.ZIP_DEFLATED)
+    return out.getvalue()
+
+
+def library(names):
+    head = lambda name, data: f'{name + "/":16}{0:<12}{0:<6}{0:<6}{644:<8}{len(data):<10}`\n'.encode()
+    return b'!<arch>\n' + b''.join(head(name, data) + data + b'\n' * (len(data) % 2) for name, data in names.items())
+
+
+def files():
+    """what the file plug-ins read, by name. some are broken."""
+    two = {'one.bin': INSIDE, 'two.bin': INSIDE[::-1]}
+    return {
+        'plain.bin': INSIDE,
+        'intel.hex': '\n'.join([*records(INSIDE, ':', 0x100, intel), ':00000001FF', '']).encode(),
+        'motorola.srec': '\n'.join(['S0030000FC', *records(INSIDE, 'S1', 0x100, motorola), 'S9030000FC', '']).encode(),
+        'ti.txt': ('@0100\n' + '\n'.join(INSIDE[at:at + 16].hex(' ').upper() for at in range(0, len(INSIDE), 16)) + '\nq\n').encode(),
+        'packed.gz': gzip.compress(INSIDE, mtime=0),
+        'two.zip': packed(two),
+        'two.a': library(two),
+        'broken.hex': b':10010000zz\n', 'broken.zip': packed(two)[:40], 'broken.gz': gzip.compress(INSIDE, mtime=0)[:20], 'broken.a': b'!<arch>\nshort',
+    }
+
+
+# name of the plug-in and what it opens.
+SOURCES = [
+    ('malloc', 'malloc://32'), ('malloc', 'hex://90c3'), ('malloc', 'hex://9'), ('null', 'null://64'), ('sparse', 'sparse://64'),
+    ('default', 'file://plain.bin'), ('default', 'missing.bin'),
+    ('ihex', 'ihex://intel.hex'), ('ihex', 'ihex://broken.hex'), ('srec', 'srec://motorola.srec'), ('srec', 'srec://broken.hex'),
+    ('titxt', 'titxt://ti.txt'), ('titxt', 'titxt://broken.hex'), ('gzip', 'gzip://packed.gz'), ('gzip', 'gzip://broken.gz'),
+    ('zip', 'zip://two.zip'), ('zip', 'zip://two.zip//two.bin'), ('zip', 'zip://two.zip//three.bin'), ('zip', 'zipall://two.zip'),
+    ('zip', 'apk://two.zip//one.bin'), ('zip', 'zip://broken.zip'), ('ar', 'ar://two.a//one.bin'), ('ar', 'ar://two.a//three.bin'),
+    ('ar', 'lib://two.a'), ('ar', 'ar://broken.a//one.bin'), ('vfile', 'vfile://7/none'),
+]
+
+# what a browser has not got.
+NETWORK = 'It needs a connection to another program or computer, which the engine in a browser does not have'
+PROCESS = 'It reads the memory of a process, which a browser does not show'
+REFUSED = {
+    'http://127.0.0.1:9/x': NETWORK, 'tcp://127.0.0.1:9': NETWORK, 'gdb://127.0.0.1:9': NETWORK, 'qnx://127.0.0.1:9': NETWORK,
+    'winkd://127.0.0.1:9': NETWORK, 'bochs://none#none': PROCESS, 'winedbg://none': PROCESS, 'self://': PROCESS, 'shm://1': PROCESS,
+    'mach://1': PROCESS,
+}
+
+
+def sources():
+    """each file is opened, read, changed, closed and read again. the last answer shows what the change left in the file."""
+    for name, url in SOURCES:
+        yield [Case('io', name, url, command) for command in (
+            'e io.cache=false', 'o+ ' + url, 'olj', 'omj', 'px 64 @ 0', 'px 32 @ 0x100', 'wx 4142 @ 1', 'wx 4344 @ 0x102', 'p8 8 @ 0', 'p8 8 @ 0x100',
+            'o--', 'o ' + url, 'olj', 'p8 64 @ 0', 'p8 64 @ 0x100')]
+    # nobody opened this descriptor. on one core the release looks for strings in it until the memory is full.
+    yield [Case('io', 'fd', 'fd://99', command) for command in ('e bin.strings=false', 'o fd://99', 'olj', 'px 64 @ 0', 'o--')]
+    # the release crashes when it closes this one.
+    yield [Case('io', 'dmp', 'dmp://plain.bin', command) for command in ('o dmp://plain.bin', 'olj', 'px 64 @ 0')]
+
+
+# the parts of an object file that the reader makes up.
+MADE_UP = [Case('io', 'vfile', name, command) for name in ('vfile://0/patched', 'vfile://0/reloc-targets')
+           for command in ('o ' + name, 'olj', 'px 64 @ 0', 'p8 16 @ 0x40')]

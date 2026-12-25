@@ -25,4 +25,4 @@ upstream to [rizinorg/rizin](https://github.com/rizinorg/rizin/security).
 
 ## Supported versions
 
-Fixes target the Rizin version pinned in [`VERSION`](VERSION) and `main`.
+Fixes target the Rizin commit pinned in [`COMMIT`](COMMIT) and `main`.
