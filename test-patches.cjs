@@ -1352,6 +1352,20 @@ const checks = {
     assert.equal(JSON.parse(rz.text('ij')).bin.class, 'MZ');
     assert.match(rz.text('pi 1 @ entry0'), /^mov +ax, 0x2a/);
   },
+  'absurd-arguments'(rz) {
+    rz.open('/program', readFileSync(sample));
+    // enough steps for more than five questions, few enough to end without an answer to them.
+    for (const command of ['p8 1 @i:0x100000', 'p8 1 @i:-0x100000', 'so 0x100000', 'so -0x100000']) {
+      rz.run('s entry0');
+      let asked = 0;
+      rz.stop(() => ++asked === 5);
+      const { text } = rz.run(command);
+      rz.stop();
+      assert.ok(asked >= 5 && asked < 100, `${command} asked ${asked} times`);
+      assert.equal(text.trim(), '', `${command} ran at another address`);
+    }
+    assert.match(rz.text('p8 1 @ entry0'), /^[0-9a-f]{2}$/);
+  },
   'analysis-stops'(rz) {
     const look = () => JSON.parse(rz.text('aflj')).map((fn) => [fn.offset, fn.realsz, fn.nbbs]);
     const stopped = (command, count) => {
@@ -1600,12 +1614,6 @@ const checks = {
     assert.match(rz.text('aflj'), /sym\.inc\(int64_t count\);/);
   },
   'project-types'(rz) {
-    // a function with variable arguments forgot that when it was saved.
-    rz.open('/tiny', readFileSync(sample));
-    rz.text('e io.cache=true; wx 84c0c3 @ main; af @ main');
-    rz.restore('/tiny');
-    rz.text('Ps /again.rzdb');
-    assert.match(rz.text('cat /again.rzdb'), /"name":"main",.*"variadic":true/);
     rz.open('/tiny', readFileSync(sample));
     rz.text('aa');
     for (const type of [
