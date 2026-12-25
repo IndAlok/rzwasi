@@ -1,0 +1,58 @@
+diff --git a/librz/include/rz_types.h b/librz/include/rz_types.h
+index 8ea6002..78536ba 100644
+--- a/librz/include/rz_types.h
++++ b/librz/include/rz_types.h
+@@ -216,7 +216,8 @@ extern "C" {
+ 	#define RZ_SYS_BITS   RZ_SYS_BITS_32
+ 	#define RZ_SYS_ENDIAN RZ_SYS_ENDIAN_LITTLE
+ #elif __EMSCRIPTEN__
+-	#define RZ_SYS_ARCH   "wasm"
++	/* read files of unknown format like the native release does */
++	#define RZ_SYS_ARCH   "x86"
+ 	#define RZ_SYS_BITS   (RZ_SYS_BITS_32 | RZ_SYS_BITS_64)
+ 	#define RZ_SYS_ENDIAN RZ_SYS_ENDIAN_LITTLE
+ #elif __x86_64__
+diff --git a/librz/main/rz-ax.c b/librz/main/rz-ax.c
+index faaec3f..c498fb5 100644
+--- a/librz/main/rz-ax.c
++++ b/librz/main/rz-ax.c
+@@ -580,13 +580,9 @@ dotherax:
+ 			if (n > 0) {
+ 				fwrite(buf, n, 1, stdout);
+ 			}
+-#if __EMSCRIPTEN__
+-			puts("");
+-#else
+ 			if (nl && *nl) {
+ 				puts("");
+ 			}
+-#endif
+ 			fflush(stdout);
+ 			free(buf);
+ 		}
+diff --git a/librz/util/version.c b/librz/util/version.c
+index fc95a44..6834b13 100644
+--- a/librz/util/version.c
++++ b/librz/util/version.c
+@@ -14,6 +14,12 @@
+ #define RZ_STR_PKG_VERSION_STRING ""
+ #endif
+ 
++#if __EMSCRIPTEN__
++#define RZ_STR_ARCH "wasm"
++#else
++#define RZ_STR_ARCH RZ_SYS_ARCH
++#endif
++
+ /**
+  * \brief Returns the saved git commit hash of the build.
+  *
+@@ -55,7 +61,7 @@ RZ_API RZ_OWN char *rz_version_str(RZ_BORROW RZ_NONNULL RzPath *sys_path, RZ_NUL
+ 	if (program) {
+ 		rz_strbuf_appendf(sb, "%s ", program);
+ 	}
+-	rz_strbuf_appendf(sb, RZ_VERSION " @ " RZ_SYS_OS "-" RZ_SYS_ARCH "-%d",
++	rz_strbuf_appendf(sb, RZ_VERSION " @ " RZ_SYS_OS "-" RZ_STR_ARCH "-%d",
+ 		(RZ_SYS_BITS & 8) ? 64 : 32);
+ 	if (RZ_STR_ISNOTEMPTY(RZ_STR_PKG_VERSION_STRING)) {
+ 		rz_strbuf_append(sb, RZ_STR_PKG_VERSION_STRING);
