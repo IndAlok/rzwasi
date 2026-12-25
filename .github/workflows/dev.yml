@@ -27,7 +27,7 @@ jobs:
           sudo apt-get install -y python3-pip ninja-build libllvm19 musl-tools
           pip3 install meson==1.7.0
 
-      - uses: mymindstorm/setup-emsdk@v16
+      - uses: mymindstorm/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16
         with:
           version: '3.1.50'
           actions-cache-folder: emsdk-cache
