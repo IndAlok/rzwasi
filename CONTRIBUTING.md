@@ -51,11 +51,12 @@ Then point RzWeb at your local `dist/rizin.js` to test end-to-end.
 ## Before you open a PR
 
 - Shell scripts pass `shellcheck --severity=error build.sh setup.sh`.
-- Python patch scripts compile: `python -m py_compile patches/*.py`.
+- Python patch scripts compile: `python -m py_compile patches/*.py`, and `python -m unittest` passes.
 - A full `./build.sh` completes and the artifact loads in RzWeb.
 - New C exports are registered in `RZWEB_EXPORTED_FUNCTIONS`.
 
-CI runs the build on every PR, so a green check means the WASM still compiles.
+CI builds the stock and the jsdec package on every PR, checks both and compares every answer with the native
+release. The reports of a run are in its artifacts for 14 days. Only a push to `main` or a tag publishes.
 
 ## Reporting security issues
 

@@ -487,6 +487,13 @@ def renamed(name, signature, steps, official, project):
     return shown, {key: (answer, 'A renamed function keeps the signature from its debug information') for key, answer in known.items()}
 
 
+def widened(steps, official):
+    """hue_e has a value that needs 64 bits. the pinned release counts 32 for every enum."""
+    size = b'"type":"hue_e","kind":"enum","size":%d'
+    return {step[:2]: (written([theirs.text.replace(size % 32, size % 64)]), 'An enum with a value above 32 bits has 64')
+            for step, theirs in zip(steps, official) if size % 32 in theirs.text}
+
+
 def through_project(engines, suite, sample, before, after, recorded, marks=[], debugged=None):
     """run steps and save. then both programs open the project of the browser, save it again and run more steps. debugged is
     the name and signature of a function with debug information that is renamed."""
@@ -504,7 +511,7 @@ def through_project(engines, suite, sample, before, after, recorded, marks=[], d
             shown, known = renamed(*debugged, before, official, native)
             recorded = {**known, **recorded}
         browser = engines.browser(sample, [*first, f'@project {path}'])
-        yield from rows(suite, before, engines.with_status(official, sample, first), browser[:len(first)], recorded)
+        yield from rows(suite, before, engines.with_status(official, sample, first), browser[:len(first)], {**widened(before, official), **recorded})
         if len(browser) <= len(first):
             raise ValueError('The browser engine did not save the project')
         yield saved(before[-1].stage, native, browser[-1])
@@ -517,7 +524,7 @@ def through_project(engines, suite, sample, before, after, recorded, marks=[], d
         if browser:
             yield saved('restored', native, browser.pop(0))
         kept = opened(names, after, official, shown[len(first) + 1:], browser)
-        yield from rows(suite, after, engines.with_status(official, sample, second, '--resume', path), browser, {**kept, **recorded})
+        yield from rows(suite, after, engines.with_status(official, sample, second, '--resume', path), browser, {**kept, **widened(after, official), **recorded})
 
 
 def edits(engines, sample, recorded):
