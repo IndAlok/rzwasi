@@ -19,8 +19,8 @@ const file = (name, content) => {
 };
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 
-// the tool, its input files, its arguments, what the case covers and, where the native release fails, the answer.
-// % is the first input and %1 the second.
+// the tool, its input files, its arguments, what the case covers and, where the native release cannot be compared, the answer.
+// % is the first input and %1 the second. a refusal ends with a status other than zero, an error or the usage.
 function cases(text, other, program, changed) {
   return [
     ['rizin', [sample], ['-N', '-qq', '-c', 'ij', '%'], 'elf metadata as json'],
@@ -47,6 +47,19 @@ function cases(text, other, program, changed) {
     ['rz-diff', [text, other], ['-t', 'bytes', '%', '%1'], 'different files'],
     ['rz-diff', [program, changed], ['-t', 'functions', '-j', '%', '%1'], 'functions of two programs'],
     ['rz-diff', [program, changed], ['-t', 'graphs', '-0', 'main', '-j', '%', '%1'], 'a function that calls one without a return'],
+    ...[
+      ['rizin', [], ['-N', '-qq', '/input/none'], 'a missing file'],
+      ['rizin', [sample], ['-N', '-qq', '-c', 'nosuchcommand', '%'], 'an unknown command'],
+      ['rz-bin', [], ['-I', '/input/none'], 'a missing file'],
+      ['rz-ax', [], ['-z'], 'an unknown option'],
+      ['rz-asm', [], ['-a', 'nosuch', 'nop'], 'an unknown processor'],
+      ['rz-asm', [], ['-a', 'x86', 'nosuchword'], 'an unknown instruction'],
+      ['rz-hash', [text], ['-a', 'nosuch', '%'], 'an unknown algorithm'],
+      ['rz-hash', [], ['-a', 'md5', '/input/none'], 'a missing file'],
+      ['rz-find', [], ['-s', 'hello', '/input/none'], 'a missing file'],
+      ['rz-diff', [text], ['-t', 'bytes', '%', '/input/none'], 'a missing file'],
+      ['rz-diff', [text, other], ['-t', 'nosuch', '%', '%1'], 'an unknown kind'],
+    ].map(([tool, files, args, covers]) => [tool, files, args, covers + ' is refused', undefined, true]),
   ];
 }
 
@@ -60,13 +73,20 @@ const run = (command, args) => new Promise((done, fail) => {
 
 const places = (args, names) => args.map((arg) => (arg === '%' ? names[0] : arg === '%1' ? names[1] : arg));
 
-async function check([tool, files, args, covers, answer]) {
+async function check([tool, files, args, covers, answer, refused]) {
   const label = [tool, ...args].join(' ');
   const inputs = files.map((_, i) => '/input/' + i);
-  const result = await run(process.execPath, [runner, dist, tool, ...files, '--', ...places(args, inputs)]);
-  assert.equal(result.status, 0, `${label}: ${result.stderr.toString().slice(-500)}`);
-  assert.ok(result.stdout.length, label + ' returned no output');
-  assert.doesNotMatch(result.stderr.toString(), /^ERROR/m, label);
+  const start = () => run(process.execPath, [runner, dist, tool, ...files, '--', ...places(args, inputs)]);
+  const result = await start();
+  // a second process starts as clean as the first one.
+  assert.deepEqual(await start(), result, label + ' (second run)');
+  if (refused) {
+    assert.ok(result.status || result.stderr.length || /usage/i.test(result.stdout.toString()), `${label}: ended with ${result.status} and no reason`);
+  } else {
+    assert.equal(result.status, 0, `${label}: ${result.stderr.toString().slice(-500)}`);
+    assert.ok(result.stdout.length, label + ' returned no output');
+    assert.doesNotMatch(result.stderr.toString(), /^ERROR/m, label);
+  }
   if (answer) assert.match(result.stdout.toString(), answer, label);
   else if (reference) {
     // copies keep two equal inputs apart in the diff header.
@@ -78,7 +98,7 @@ async function check([tool, files, args, covers, answer]) {
     assert.equal(text(result.stdout), text(expected.stdout), label);
     assert.equal(text(result.stderr), text(expected.stderr), label + ' (stderr)');
   }
-  return { tool, args, covers, sha256: sha256(result.stdout) };
+  return { tool, args, covers, status: result.status, sha256: sha256(result.stdout) };
 }
 check.copies = 0;
 
@@ -134,7 +154,7 @@ async function main() {
   for (const error of failed) console.error(error.message);
   assert.equal(failed.length, 0, `${failed.length} of ${total} tool runs failed`);
   assert.deepEqual(readFileSync(sample), before);
-  console.log(`Passed ${total} runs of seven tools` + (reference ? `, ${compared} byte for byte like native Rizin` : ''));
+  console.log(`Passed ${total} cases of seven tools, each run twice` + (reference ? `, ${compared} byte for byte like native Rizin` : ''));
   if (evidence) {
     const tools = {};
     for (const { tool, ...row } of checks) (tools[tool] ??= []).push(row);
