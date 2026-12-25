@@ -258,10 +258,10 @@ index 44e31c5..a4b1be1 100644
  	}
  
 diff --git a/librz/arch/fcn.c b/librz/arch/fcn.c
-index 3018852..e0a1983 100644
+index 336eaa8..939e095 100644
 --- a/librz/arch/fcn.c
 +++ b/librz/arch/fcn.c
-@@ -2421,6 +2421,7 @@ RZ_API RZ_OWN char *rz_analysis_function_get_signature_with_location(RZ_NONNULL
+@@ -2422,6 +2422,7 @@ RZ_API RZ_OWN char *rz_analysis_function_get_signature_with_location(RZ_NONNULL
   * Overwrites all arguments, the return type, calling convention and noreturn property of \p f to
   * match the contents of \p callable. This is done according to the calling convention in
   * \p callable, or \p f if it is not defined in \p callable.
@@ -269,7 +269,7 @@ index 3018852..e0a1983 100644
   *
   * \param a RzAnalysis instance
   * \param f Function to update
-@@ -2454,7 +2455,11 @@ RZ_API void rz_analysis_function_set_type(RzAnalysis *a, RZ_NONNULL RzAnalysisFu
+@@ -2455,7 +2456,11 @@ RZ_API void rz_analysis_function_set_type(RzAnalysis *a, RZ_NONNULL RzAnalysisFu
  			stor.type = RZ_ANALYSIS_VAR_STORAGE_REG;
  			stor.reg = rz_str_constpool_get(&a->constpool, loc);
  		}
@@ -429,7 +429,7 @@ index 18bbb5b..dee39e3 100644
  	rz_key_parser_add(ctx.parser, "imports", FUNCTION_FIELD_IMPORTS);
  	rz_key_parser_add(ctx.parser, "vars", FUNCTION_FIELD_VARS);
 diff --git a/librz/arch/var.c b/librz/arch/var.c
-index c42cd91..eabf4c6 100644
+index 08ae43e..f627fb1 100644
 --- a/librz/arch/var.c
 +++ b/librz/arch/var.c
 @@ -290,6 +290,10 @@ static RZ_OWN RzType *var_type_default(RzAnalysis *analysis, int size) {
@@ -576,7 +576,7 @@ index 3644132..df860d4 100644
  		return;
  	}
 diff --git a/librz/core/canalysis.c b/librz/core/canalysis.c
-index d3c0484..bbd076c 100644
+index 948a3b1..5aaa5e4 100644
 --- a/librz/core/canalysis.c
 +++ b/librz/core/canalysis.c
 @@ -2411,7 +2411,10 @@ RZ_API int rz_core_analysis_all(RzCore *core) {
@@ -668,7 +668,7 @@ index d3c0484..bbd076c 100644
  	ret = true;
  beach:
  	rz_analysis_op_free(op);
-@@ -5314,11 +5367,12 @@ RZ_IPI bool rz_core_analysis_function_set_signature(RzCore *core, RzAnalysisFunc
+@@ -5312,11 +5365,12 @@ RZ_IPI bool rz_core_analysis_function_set_signature(RzCore *core, RzAnalysisFunc
  	}
  	// TODO: move this into rz_analysis_function_set_type_str()
  	if (strcmp(fcn->name, fcnname)) {
@@ -682,7 +682,7 @@ index d3c0484..bbd076c 100644
  	}
  err:
  	free(fcnname);
-@@ -6398,11 +6452,12 @@ RZ_API bool rz_core_analysis_rename(RZ_NONNULL RzCore *core, RZ_NONNULL const ch
+@@ -6401,11 +6455,12 @@ RZ_API bool rz_core_analysis_rename(RZ_NONNULL RzCore *core, RZ_NONNULL const ch
  	bool result = false;
  	if (var) {
  		result = rz_analysis_var_rename(var, name, true);
@@ -743,7 +743,7 @@ index 84ea992..670d330 100644
  
  RZ_IPI RzCmdStatus rz_analysis_function_autoname_handler(RzCore *core, int argc, const char **argv) {
 diff --git a/librz/core/ctypes.c b/librz/core/ctypes.c
-index 2201949..51910ff 100644
+index 23befc9..9cb12d0 100644
 --- a/librz/core/ctypes.c
 +++ b/librz/core/ctypes.c
 @@ -759,12 +759,14 @@ static void resolve_global_var_types(RzCore *core, ut64 at, struct GVTAnalysisCo
