@@ -44,7 +44,6 @@ speed-text.patch
 speed-listing.patch
 speed-emulation.patch
 speed-reads.patch
-limit-file-size.patch
 limit-strings.patch
 speed-strings.patch
 speed-flags.patch
@@ -60,3 +59,4 @@ empty-sections.patch
 dos-last-page.patch
 temporary-target.patch
 analysis-stops.patch
+search-windows.patch
