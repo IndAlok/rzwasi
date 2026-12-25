@@ -61,3 +61,6 @@ dos-last-page.patch
 temporary-target.patch
 analysis-stops.patch
 search-windows.patch
+string-offsets.patch
+refused-files.patch
+reopened-slice.patch
