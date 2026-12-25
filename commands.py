@@ -13,6 +13,7 @@ from shutil import copyfile
 import sys
 from tempfile import TemporaryDirectory
 
+import scenes
 from compare import Answer, Engines, as_released, expected, first_line, judge, marked, run, same_status, settle, too_slow, unlike, whole, written
 
 BYTES = 'p8 0x100 @ entry0'
@@ -238,6 +239,7 @@ if __name__ == '__main__':
     # calls, but not the ones that only leave marks.
     known = {cmd for (_, cmd), (_, why) in expected('commands', Path('functions.elf'), engines.jsdec).items() if why != MARKS}
     jobs = [('commands', partial(refused, records), samples[0])]
+    jobs += [('commands', partial(scenes.compare, at, records), samples[0].with_name(name)) for at, (name, _) in enumerate(scenes.SCENES)]
     for sample in samples:
         skip = lambda call: too_slow(sample.name, call) or sample.name != 'functions.elf' and call in known
         jobs += [('commands', partial(compare, group, sample == samples[0]), sample) for group in plan(records, skip)]
