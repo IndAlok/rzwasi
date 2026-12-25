@@ -2,7 +2,8 @@ import hashlib
 import base64
 import copy
 from package_runtime import (
-    LICENSES, PACK_START, TOOL_DATA, abi_manifest, abi_table, build_folder, build_inputs, digest, license_text)
+    DATA_SECTION, LICENSES, MOUNT, TOOL_DATA, abi_manifest, abi_table, build_folder, build_inputs, data_section, digest,
+    leb, license_text, mounted)
 import json
 from pathlib import Path
 import unittest
@@ -14,20 +15,13 @@ from unittest import mock
 from zipfile import ZipFile
 
 from verify_runtime import (
-    ASSETS, FILES, PINS, WASM_TYPES, archive, compare_builds, exported_functions, verify, verify_archive)
+    ASSETS, FILES, PACK_START, PINS, WASM_TYPES, archive, compare_builds, exported_functions, read_section, verify,
+    verify_archive)
 
 ROOT = Path(__file__).resolve().parent
 sys.path.append(str(ROOT / 'patches'))
 import edit_sources  # noqa: E402
 ABI = json.loads((ROOT / 'session-abi.json').read_text())
-
-
-def leb(value):
-    out = bytearray()
-    while value > 127:
-        out.append(value & 127 | 128)
-        value >>= 7
-    return bytes([*out, value])
 
 
 def vector(items):
@@ -50,6 +44,7 @@ def wasm_module(functions):
     return b'\0asm\1\0\0\0' + b''.join(bytes([kind]) + leb(len(body)) + body for kind, body in sections.items())
 
 
+# as older packages have it.
 def data_pack(files):
     return (PACK_START + '\n})(Module, ' + json.dumps(files, separators=(',', ':')) + ');\n').encode() + b'var glue;'
 
@@ -142,26 +137,33 @@ class RuntimePackageTest(unittest.TestCase):
     def current(self):
         """Give the package everything a build of this checkout records."""
         source = PINS['0.9.1']['source']
-        databases = {**self.databases, 'magic/magic.sdb': 'Aw==', 'cons/theme': 'BA==',
-                     'gittip': base64.b64encode(source.encode()).decode()}
-        for tool, groups in TOOL_DATA.items():
-            self.files[tool + '.js'] = data_pack({k: v for k, v in databases.items() if k.split('/')[0] in groups})
-        self.files['rizin.wasm'] = wasm_module(ABI['functions'])
+        self.data = {'types/cc-x86-64.sdb': b'\1', 'types/types-atomic.sdb': b'\2', 'magic/magic.sdb': b'\3',
+                     'cons/theme': b'\4', 'gittip': source.encode()}
+        for tool in TOOL_DATA:
+            self.files[tool + '.js'] = MOUNT.encode() + b'var glue;'
+            self.mount(tool)
         self.files['VERSION'] = b'0.9.1\n'
         self.manifest.update(
             schema=2, version='0.9.1', source=source, sessionAbi=abi_manifest(),
-            databases=sorted(databases), toolData={tool: sorted(groups) for tool, groups in TOOL_DATA.items()},
-            databaseHashes={k: hashlib.sha256(base64.b64decode(v)).hexdigest() for k, v in databases.items()},
+            databases=sorted(self.data), dataSection=DATA_SECTION, toolData={tool: sorted(groups) for tool, groups in TOOL_DATA.items()},
+            databaseHashes={k: hashlib.sha256(v).hexdigest() for k, v in self.data.items()},
             provenance={'compiler': {'id': 'emscripten', 'version': '3.1.50'}, 'meson': '1.7.0', 'plugins': {},
                         'subprojects': {'zlib': '1.3.2'}, 'dependencies': {'zlib': 'c' * 64}, 'tree': 'd' * 40,
                         'inputs': {name: digest(ROOT / name) for name in build_inputs('0.9.1')}})
 
-    def check(self, manifest=None, **options):
+    def mount(self, tool, data=None, functions=ABI['functions']):
+        """Write a module of the tool with its data."""
+        if data is None:
+            data = {name: content for name, content in self.data.items() if name.split('/')[0] in TOOL_DATA[tool]}
+        module = wasm_module(functions) if tool == 'rizin' else b'\0asm\1\0\0\0'
+        self.files[tool + '.wasm'] = module + data_section(data)
+
+    def check(self, manifest=None, check_sources=True, **options):
         manifest = copy.deepcopy(manifest or self.manifest)
         manifest['assets'] = {name: {'sha256': hashlib.sha256(self.files[name]).hexdigest(), 'bytes': len(self.files[name])}
                               for name in ASSETS}
         self.files['manifest.json'] = json.dumps(manifest).encode()
-        verify(self.files.__getitem__, check_sources=True, **options)
+        verify(self.files.__getitem__, check_sources=check_sources, **options)
 
     def test_build_provenance(self):
         self.current()
@@ -181,6 +183,7 @@ class RuntimePackageTest(unittest.TestCase):
                 (('variant',), 'jsdec', 'plugin'),
                 (('licenses',), None, 'licenses'),
                 (('toolData', 'rz-find'), [], 'tool data'),
+                (('dataSection',), None, 'data section'),
                 (('databaseHashes',), {}, 'database hashes'),
                 (('databaseHashes', 'types/types-atomic.sdb'), 'a' * 64, 'hash mismatch')]:
             with self.subTest(path=path):
@@ -215,20 +218,55 @@ class RuntimePackageTest(unittest.TestCase):
         changed = {**ABI['functions'], 'rzweb_open_file': {**ABI['functions']['rzweb_open_file'], 'result': 'f64'}}
         for functions, name in ((missing, 'rzweb_file_changed'), (changed, 'rzweb_open_file')):
             with self.subTest(name=name):
-                self.files['rizin.wasm'] = wasm_module(functions)
+                self.mount('rizin', functions=functions)
                 with self.assertRaisesRegex(ValueError, name):
                     self.check()
 
     def test_tool_data(self):
         self.current()
-        for pack in ({}, {'magic/magic.sdb': 'BQ=='}, {'magic/magic.sdb': 'Aw==', 'cons/theme': 'BA=='}):
+        for pack in ({}, {'magic/magic.sdb': b'\5'}, {'magic/magic.sdb': b'\3', 'cons/theme': b'\4'}):
             with self.subTest(pack=pack):
-                self.files['rz-find.js'] = data_pack(pack)
+                self.mount('rz-find', pack)
                 with self.assertRaisesRegex(ValueError, 'inventory mismatch: rz-find'):
                     self.check()
+        self.mount('rz-find')
+        complete = self.files['rz-find.wasm']
+        for module, reason in [(complete[:8], 'missing'), (complete + complete[8:], 'missing'),
+                               (complete[:8] + b'\0' + leb(complete[9] + 1) + complete[10:] + b'x', 'damaged')]:
+            self.files['rz-find.wasm'] = module
+            with self.assertRaisesRegex(ValueError, reason + ' database pack: rz-find'):
+                self.check()
+        self.files['rz-find.wasm'] = complete
+        self.files['rz-find.js'] = b'var glue;'
+        with self.assertRaisesRegex(ValueError, 'does not mount its data: rz-find'):
+            self.check()
+
+    def test_data_section(self):
+        files = {'types/a.sdb': b'a' * 300, 'cons/empty': b'', 'magic/é': bytes(range(256)) * 80}
+        module = wasm_module(ABI['functions']) + data_section(files)
+        self.assertEqual(read_section(module, 'rizin'), files)
+        self.assertEqual(exported_functions(module).keys(), ABI['functions'].keys())
+        glue = "function receiveInstance(instance, module) {}\nreceiveInstance(result['instance']);"
+        for script in (glue, glue.replace("'", '"')):
+            script = mounted(script)
+            self.assertTrue(script.startswith(MOUNT))
+            self.assertIn("receiveInstance(result['instance'], result['module']);", script)
+        with self.assertRaisesRegex(SystemExit, 'glue'):
+            mounted(glue + glue)
+
+    def test_older_tool_data(self):
+        self.current()
+        for tool, groups in TOOL_DATA.items():
+            self.files[tool + '.js'] = data_pack({
+                name: base64.b64encode(content).decode() for name, content in self.data.items() if name.split('/')[0] in groups})
+            self.files[tool + '.wasm'] = wasm_module(ABI['functions'])
+        del self.manifest['dataSection']
+        with self.assertRaisesRegex(ValueError, 'data section'):
+            self.check()
+        self.check(check_sources=False)
         self.files['rz-find.js'] = b'var glue;'
         with self.assertRaisesRegex(ValueError, 'missing database pack: rz-find'):
-            self.check()
+            self.check(check_sources=False)
 
     def test_contract(self):
         contract = ABI['contract']

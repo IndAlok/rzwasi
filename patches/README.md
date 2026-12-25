@@ -8,6 +8,17 @@
 node test-patches.cjs dist tiny
 ```
 
+the `speed-` patches change no answer, so they have no check there. `test-format.c` compares the short way for common text formats with the printf of the c library, `test-project-text.c` the text of a project with a plain writer. both need a finished build.
+
+```sh
+r=$(ls -td .rizin-build-*-stock-* | head -1) b=$r/build-wasm
+for name in format project-text; do
+  emcc -O1 -w -D_GNU_SOURCE -I$b -I$b/librz/include -I$r/librz/include -I$r/librz/util/sdb/src test-$name.c \
+    $b/librz/util/librz_util.a $b/subprojects/pcre2-*/libpcre2_8.a -sALLOW_MEMORY_GROWTH=1 -sERROR_ON_UNDEFINED_SYMBOLS=0 -o test-$name.js
+  node test-$name.js
+done
+```
+
 ## applied
 
 `open` means that rizin dev c59f102f of 2026-12-23 still needs the patch, and that it was not reported from here. a commit in this column is one of rizin.
@@ -49,6 +60,23 @@ node test-patches.cjs dist tiny
 | `rizin-0.9.1-search-cancel.patch` | each search in memory (`/x`, `/z`, `/v`) ends with a pause of 100 ms, and ctrl-c stops neither a search nor `B`, because the thread that asks for it only starts afterwards. a stopped search shows the hits so far. native 0.9.1 stops `B`, but no search: its thread waits for a queue that stays empty | open |
 | `rizin-0.9.1-cached-edits.patch` | an edit made in the write cache is saved at another place of the file, or refused, when `io.va` has changed since. taking back an edit saves the unsaved bytes under it, and `e-` turns the cache off | open |
 | `rizin-0.9.1-operand-tables.patch` | the snes instruction `mvn` is decoded as two bytes instead of three, so its second operand is a number from somewhere in memory. two name tables of the cr16 processor are shorter than the fields that choose from them, so some opcodes show words of other instructions, and an opcode that the propeller processor does not have shows what was in memory. instructions of malbolge have no text | open |
+| `rizin-0.9.1-limit-file-size.patch` | a file above 2 gib opens with a negative size or one cut to 32 bits in the list of files, and text functions of the engine can't read behind 2 gib. inserting, removing or adding bytes allocates all that moves and ends the session. such a move happens in pieces now, and is refused above 1 gib while the write cache is on, because the cache keeps the old and the new bytes | open |
+| `rizin-0.9.1-limit-strings.patch` | a file or section above the limit in `search.str.max_region_size` is held in memory as a whole to look for strings, and its strings can fill the memory. the search reads 16 mib at a time now and ends with a warning when the strings of a region take 64 mib, 1 gib for `izz`. ctrl-c stops it | open |
+| `rizin-0.9.1-speed-variables.patch` | every argument of every instruction looks up the calling convention, its registers and the guessed type of the function again | open |
+| `rizin-0.9.1-speed-text.patch` | each number and name of a listing goes through the printf of the c library, and each line clears a buffer as large as the longest answer so far. the common formats are written directly, `test-format.c` compares them | open |
+| `rizin-0.9.1-speed-listing.patch` | each printed instruction compiles the same patterns again, options are found by searching the whole list, the lists of processors are split again whenever one is chosen, and the json listing makes operands, masks and pseudo code that it never prints | open |
+| `rizin-0.9.1-speed-emulation.patch` | emulated code keeps a trace that can go back, although nobody goes back, and registers are read bit by bit | open |
+| `rizin-0.9.1-speed-reads.patch` | each read of a file takes four calls into javascript, three of them for its position, and each check for a file resolves every folder of its path | open |
+| `rizin-0.9.1-speed-strings.patch` | the search for strings decodes every byte of a file, also where no string can start | open |
+| `rizin-0.9.1-speed-flags.patch` | the names at an address are searched in a sorted list for each operand, and every instruction walks through the classes, which are named at no address at all | open |
+| `rizin-0.9.1-speed-targets.patch` | code with hints for its bits, like arm mixed with thumb, sets up the whole target again for every instruction | open |
+| `rizin-0.9.1-speed-decoders.patch` | the mips decoder is opened, closed and matched against 30 processor names for every instruction, the powerpc one builds an intermediate form that nobody asked for, and each decoded instruction clears a kilobyte twice | open |
+| `rizin-0.9.1-speed-type-names.patch` | the type libraries are read through the c grammar one name at a time, which takes most of the time to open a small file | open |
+| `rizin-0.9.1-speed-projects.patch` | a project is written with a call into javascript for every piece of a line, all its entries are copied to be sorted, and loading asks for the state of the reader again at every character | open |
+| `rizin-0.9.1-emulation-hooks.patch` | a listing with emulation (`pds`, `asm.emu`) leaves its hook in the emulator. the next analysis with `aae` or `aaa` hands it other data, which can end the session | fixed by 4cee6507 |
+| `rizin-0.9.1-speed-regex.patch` | without a compiler for patterns, pcre2 checks the rest of a text for valid utf-8 at every match. `izz` on a file with one long run of text takes half a minute. the bundled library keeps the answer in its match data, and the engine uses one for all matches of a text | open |
+| `rizin-0.9.1-speed-graphs.patch` | the text form of `agf` counts the crossings of every pair of nodes in a layer again after each change, looks distances up in a list and measures each line of the picture from its start, so a function with a thousand blocks takes minutes | open |
+| `rizin-0.9.1-speed-patterns.patch` | `/p` compares the whole pattern at every byte of the file | open |
 
 ## other inputs
 
