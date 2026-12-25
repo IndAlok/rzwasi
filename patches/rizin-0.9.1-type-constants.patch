@@ -1,0 +1,1067 @@
+diff --git a/librz/arch/dwarf_process.c b/librz/arch/dwarf_process.c
+index ef3c4e1..98f2d19 100644
+--- a/librz/arch/dwarf_process.c
++++ b/librz/arch/dwarf_process.c
+@@ -659,6 +659,27 @@ err:
+ 	return NULL;
+ }
+ 
++/**
++ * \brief The number in an attribute, or \p unknown if only the running program can tell
++ */
++static ut64 attr_number(const RzBinDwarfAttr *attr, ut64 unknown) {
++	const RzBinDwarfBlock *block = &attr->value.block;
++	ut64 number = unknown;
++	switch (attr->value.kind) {
++	case RzBinDwarfAttr_Constant:
++	case RzBinDwarfAttr_UConstant:
++		return rz_bin_dwarf_attr_udata(attr);
++	case RzBinDwarfAttr_Block:
++		// the offset of a member in dwarf 2
++		if (block->length > 1 && block->data[0] == DW_OP_plus_uconst) {
++			rz_uleb128(block->data + 1, block->length - 1, &number, NULL);
++		}
++		return number;
++	default:
++		return unknown;
++	}
++}
++
+ /**
+  * \brief Get the DIE size in bits
+  * \return ut64 size in bits or 0 if not found
+@@ -666,12 +687,12 @@ err:
+ static ut64 die_bits_size(const RzBinDwarfDie *die) {
+ 	RzBinDwarfAttr *attr = rz_bin_dwarf_die_get_attr(die, DW_AT_byte_size);
+ 	if (attr) {
+-		return rz_bin_dwarf_attr_udata(attr) * CHAR_BIT;
++		return attr_number(attr, 0) * CHAR_BIT;
+ 	}
+ 
+ 	attr = rz_bin_dwarf_die_get_attr(die, DW_AT_bit_size);
+ 	if (attr) {
+-		return rz_bin_dwarf_attr_udata(attr);
++		return attr_number(attr, 0);
+ 	}
+ 
+ 	return 0;
+@@ -742,10 +763,10 @@ static RzBaseType *RzBaseType_from_die(DwContext *ctx, const RzBinDwarfDie *die)
+ 			btype->name = at_string_escaped(attr, ctx);
+ 			break;
+ 		case DW_AT_byte_size:
+-			btype->size = rz_bin_dwarf_attr_udata(attr) * CHAR_BIT;
++			btype->size = attr_number(attr, 0) * CHAR_BIT;
+ 			break;
+ 		case DW_AT_bit_size:
+-			btype->size = rz_bin_dwarf_attr_udata(attr);
++			btype->size = attr_number(attr, 0);
+ 			break;
+ 		case DW_AT_type:
+ 			btype->type = type_parse_from_offset(ctx, rz_bin_dwarf_attr_udata(attr), &btype->size);
+@@ -797,37 +818,31 @@ err:
+ }
+ 
+ /**
+- * \brief Parse and return the count of an array or 0 if not found/not defined
++ * \brief Make \p type the element of the array that \p die describes, every dimension with its length or 0 if that is not known
+  */
+-static ut64 array_count_parse(DwContext *ctx, RzBinDwarfDie *die) {
+-	if (!die->has_children) {
+-		return 0;
+-	}
+-	RzPVector *children = die_children(die, ctx->dw);
+-	if (!children) {
+-		return 0;
+-	}
+-
+-	void **it;
+-	rz_pvector_foreach (children, it) {
+-		RzBinDwarfDie *child_die = *it;
+-		if (child_die->tag != DW_TAG_subrange_type) {
++static RzType *array_parse(DwContext *ctx, const RzBinDwarfDie *die, RZ_OWN RzType *type) {
++	const RzTypeDB *typedb = ctx->analysis->typedb;
++	const RzType *element = type;
++	RzPVector *children = die->has_children ? die_children(die, ctx->dw) : NULL;
++	for (size_t i = children ? rz_pvector_len(children) : 0; i > 0; i--) {
++		const RzBinDwarfDie *child = rz_pvector_at(children, i - 1);
++		if (child->tag != DW_TAG_subrange_type) {
+ 			continue;
+ 		}
+-		RzBinDwarfAttr *attr;
+-		rz_vector_foreach (&child_die->attrs, attr) {
+-			switch (attr->at) {
+-			case DW_AT_upper_bound:
+-			case DW_AT_count:
+-				rz_pvector_free(children);
+-				return rz_bin_dwarf_attr_udata(attr) + 1;
+-			default:
+-				break;
+-			}
++		const RzBinDwarfAttr *count = rz_bin_dwarf_die_get_attr(child, DW_AT_count);
++		const RzBinDwarfAttr *last = rz_bin_dwarf_die_get_attr(child, DW_AT_upper_bound);
++		RzType *array = rz_type_array_of_type(typedb, type, count ? attr_number(count, 0) : last ? attr_number(last, UT64_MAX) + 1 : 0);
++		if (!array) {
++			break;
+ 		}
++		type = array;
+ 	}
+ 	rz_pvector_free(children);
+-	return 0;
++	RzType *array = type == element ? rz_type_array_of_type(typedb, type, 0) : type;
++	if (!array) {
++		rz_type_free(type);
++	}
++	return array;
+ }
+ 
+ /**
+@@ -993,11 +1008,7 @@ static RZ_OWN RzType *type_parse_from_offset_internal(
+ 		if (!subtype) {
+ 			goto end;
+ 		}
+-		ut64 count = array_count_parse(ctx, die);
+-		type = rz_type_array_of_type(ctx->analysis->typedb, subtype, count);
+-		if (!type) {
+-			rz_type_free(subtype);
+-		}
++		type = array_parse(ctx, die, subtype);
+ 		break;
+ 	}
+ 	case DW_TAG_const_type: {
+@@ -1133,7 +1144,7 @@ static RzTypeStructMember *struct_member_parse(
+ 				2.: value is a location description
+ 				https://www.dwarfstd.org/doc/DWARF4.pdf#page=39
+ 			*/
+-			offset = rz_bin_dwarf_attr_udata(attr);
++			offset = attr_number(attr, 0);
+ 			break;
+ 		// A bitfield member carries DW_AT_bit_size, whose value is the width in
+ 		// bits and is recorded as the member size. DW_AT_byte_size is the storage
+@@ -1141,7 +1152,7 @@ static RzTypeStructMember *struct_member_parse(
+ 		case DW_AT_byte_size:
+ 			break;
+ 		case DW_AT_bit_size:
+-			size = rz_bin_dwarf_attr_udata(attr);
++			size = attr_number(attr, 0);
+ 			break;
+ 		case DW_AT_accessibility: // private, public etc.
+ 		case DW_AT_mutable: // flag is it is mutable
+@@ -1229,9 +1240,7 @@ static RzTypeEnumCase *enumerator_parse(DwContext *ctx, RzBinDwarfDie *die, RzTy
+ 	if (!val_attr) {
+ 		return NULL;
+ 	}
+-	st64 val = rz_bin_dwarf_attr_sdata(val_attr);
+-	// ?? can be block, sdata, data, string w/e
+-	// TODO solve the encoding, I don't know in which union member is it store
++	const st64 val = attr_number(val_attr, 0);
+ 
+ 	result->name = die_name(die, ctx);
+ 	if (!result->name) {
+diff --git a/librz/arch/pdb_process.c b/librz/arch/pdb_process.c
+index 1f1c219..b736853 100644
+--- a/librz/arch/pdb_process.c
++++ b/librz/arch/pdb_process.c
+@@ -26,6 +26,7 @@ static RzTypeStructMember *class_member_parse(const RzTypeDB *typedb, RzPdbTpiSt
+ static RzType *enum_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type);
+ static RzTypeEnumCase *enumerate_parse(RzPdbTpiType *type);
+ static RzType *pdb_simple_type_parse(const RzTypeDB *typedb, const RzPdbTpiType *type);
++static RzBaseType *get_tpitype_basetype(const RzTypeDB *typedb, RzPdbTpiType *type, const char *name);
+ 
+ static bool is_parsable_type(const RzPdbTpiType *t) {
+ 	const RzPDBTpiKind k = t->kind;
+@@ -60,6 +61,36 @@ static RzType *pdb_simple_type_parse(const RzTypeDB *typedb, const RzPdbTpiType
+ 	return typ;
+ }
+ 
++// bytes of a type, 0 if they are not known
++static ut64 type_bytes(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type) {
++	for (int i = 0; type && type->data && i < 100; i++) {
++		switch (type->kind) {
++		case TpiKind_SIMPLE_TYPE:
++			return ((Tpi_LF_SimpleType *)type->data)->size;
++		case TpiKind_POINTER:
++			return ((Tpi_LF_Pointer *)type->data)->ptr_attr.size;
++		case TpiKind_MODIFIER:
++			type = rz_bin_pdb_get_type_by_index(stream, ((Tpi_LF_Modifier *)type->data)->modified_type);
++			break;
++		case TpiKind_ENUM:
++			type = rz_bin_pdb_get_type_by_index(stream, ((Tpi_LF_Enum *)type->data)->utype);
++			break;
++		case TpiKind_CLASS:
++		case TpiKind_UNION:
++			if (rz_bin_pdb_type_is_fwdref(type)) {
++				const RzBaseType *known = get_tpitype_basetype(typedb, type, rz_bin_pdb_get_type_name(type));
++				return known ? known->size : 0;
++			}
++			return rz_bin_pdb_get_type_val(type);
++		case TpiKind_ARRAY:
++			return rz_bin_pdb_get_type_val(type);
++		default:
++			return 0;
++		}
++	}
++	return 0;
++}
++
+ static RzType *array_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type) {
+ 	rz_return_val_if_fail(type && stream && typedb, NULL);
+ 	Tpi_LF_Array *lf_array = type->data;
+@@ -77,7 +108,9 @@ static RzType *array_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdb
+ 	}
+ 	typ->kind = RZ_TYPE_KIND_ARRAY;
+ 	typ->array.type = element_type;
+-	typ->array.count = rz_bin_pdb_get_type_val(type);
++	// the file has the size of the whole array
++	const ut64 bytes = type_bytes(typedb, stream, element);
++	typ->array.count = bytes ? rz_bin_pdb_get_type_val(type) / bytes : 0;
+ 	return typ;
+ }
+ 
+@@ -425,7 +458,7 @@ static inline bool is_tpitype_unnamed(const char *name) {
+ 	return !name || !strcmp(name, "<unnamed-tag>") || !strcmp(name, "<anonymous-tag>");
+ }
+ 
+-static inline RzBaseType *get_tpitype_basetype(const RzTypeDB *typedb, RzPdbTpiType *type, const char *name) {
++static RzBaseType *get_tpitype_basetype(const RzTypeDB *typedb, RzPdbTpiType *type, const char *name) {
+ 	RzBaseType *base_type;
+ 	if (is_tpitype_unnamed(name)) {
+ 		char *tmp_name = create_type_name_from_offset(type->index);
+diff --git a/librz/type/format.c b/librz/type/format.c
+index 3077170..71da951 100644
+--- a/librz/type/format.c
++++ b/librz/type/format.c
+@@ -61,6 +61,17 @@ static const char *type_to_identifier(const RzTypeDB *typedb, RzType *type) {
+ 	return NULL;
+ }
+ 
++// a print format has one length per field, so all dimensions of an array are read as one
++static RzType *array_to_format(RzStrBuf *format, const RzType *type) {
++	ut64 count = type->array.count;
++	while (type->array.type->kind == RZ_TYPE_KIND_ARRAY) {
++		type = type->array.type;
++		count *= type->array.count;
++	}
++	rz_strbuf_appendf(format, "[%" PFMT64d "]", count);
++	return type->array.type;
++}
++
+ static bool type_to_format_pair(const RzTypeDB *typedb, RzStrBuf *format, RzStrBuf *fields, RZ_NULLABLE const char *identifier, RZ_NONNULL RzType *type);
+ 
+ // This logic applies only to the structure/union members, not the toplevel types
+@@ -522,8 +533,7 @@ static void type_to_format(const RzTypeDB *typedb, RzStrBuf *buf, RzType *type)
+ 			}
+ 		}
+ 	} else if (type->kind == RZ_TYPE_KIND_ARRAY) {
+-		rz_strbuf_appendf(buf, "[%" PFMT64d "]", type->array.count);
+-		type_to_format(typedb, buf, type->array.type);
++		type_to_format(typedb, buf, array_to_format(buf, type));
+ 	} else if (type->kind == RZ_TYPE_KIND_POINTER) {
+ 		// Pointer-to-void via a typedef chain (PVOID -> VOID -> void,
+ 		// LPVOID -> PVOID -> VOID -> void, HANDLE -> ... -> void) must
+@@ -592,8 +602,7 @@ static bool type_to_format_pair(const RzTypeDB *typedb, RzStrBuf *format, RzStrB
+ 		}
+ 		base_type_to_format_unfold(typedb, btype, format, fields, identifier);
+ 	} else if (type->kind == RZ_TYPE_KIND_ARRAY) {
+-		rz_strbuf_appendf(format, "[%" PFMT64d "]", type->array.count);
+-		return type_to_format_pair(typedb, format, fields, identifier, type->array.type);
++		return type_to_format_pair(typedb, format, fields, identifier, array_to_format(format, type));
+ 	} else if (type->kind == RZ_TYPE_KIND_POINTER) {
+ 		// We can't print anything useful for function type pointer
+ 		if (rz_type_is_callable_ptr_nested(type)) {
+diff --git a/librz/type/parser/c_cpp_parser.c b/librz/type/parser/c_cpp_parser.c
+index 35ea7a6..a7e219d 100644
+--- a/librz/type/parser/c_cpp_parser.c
++++ b/librz/type/parser/c_cpp_parser.c
+@@ -87,6 +87,10 @@ struct rz_type_parser_t {
+ 	CParserState *state;
+ };
+ 
++void c_parser_use_db(RzTypeParser *parser, const RzTypeDB *typedb) {
++	parser->state->typedb = typedb;
++}
++
+ /**
+  * \brief Creates a new instance of the C type parser
+  *
+@@ -138,6 +142,41 @@ RZ_API void rz_type_parser_free_purge(RZ_NONNULL RzTypeParser *parser) {
+ 	free(parser);
+ }
+ 
++// replaces comments with spaces, so that byte offsets and lines stay the same.
++static char *blank_comments(const char *code) {
++	char *out = rz_str_dup(code);
++	char quote = 0;
++	for (char *p = out; p && *p; p++) {
++		if (quote) {
++			if (*p == '\\' && p[1]) {
++				p++;
++			} else if (*p == quote || *p == '\n') {
++				quote = 0;
++			}
++		} else if (*p == '"' || *p == '\'') {
++			quote = *p;
++		} else if (*p == '/' && (p[1] == '/' || p[1] == '*')) {
++			bool line = p[1] == '/';
++			char *end = line ? strchr(p, '\n') : strstr(p + 2, "*/");
++			// a backslash at its end continues the line
++			while (line && end && (end[-1] == '\\' || (end[-1] == '\r' && end[-2] == '\\'))) {
++				end = strchr(end + 1, '\n');
++			}
++			if (!end && !line) {
++				break;
++			}
++			end = !end ? p + strlen(p) : line ? end : end + 2;
++			for (; p < end; p++) {
++				if (*p != '\n') {
++					*p = ' ';
++				}
++			}
++			p--;
++		}
++	}
++	return out;
++}
++
+ static ut32 first_error_row(TSNode node) {
+ 	const ut32 count = ts_node_child_count(node);
+ 	for (ut32 i = 0; i < count; i++) {
+@@ -149,7 +188,11 @@ static ut32 first_error_row(TSNode node) {
+ 	return ts_node_start_point(node).row;
+ }
+ 
+-static int type_parse_string(CParserState *state, const char *code, char **error_msg, bool strict) {
++static int type_parse_string(CParserState *state, const char *source, char **error_msg, bool strict) {
++	char *code = blank_comments(source);
++	if (!code) {
++		return -1;
++	}
+ 	// Create a parser.
+ 	TSParser *parser = ts_parser_new();
+ 	// Set the parser's language (C in this case)
+@@ -165,6 +208,7 @@ static int type_parse_string(CParserState *state, const char *code, char **error
+ 		parser_warning(state, "Root node is empty!\n");
+ 		ts_tree_delete(tree);
+ 		ts_parser_delete(parser);
++		free(code);
+ 		return 0;
+ 	}
+ 
+@@ -231,6 +275,7 @@ static int type_parse_string(CParserState *state, const char *code, char **error
+ 	// And the state of the parser - anonymous structs, forward declarations, etc
+ 	ts_tree_delete(tree);
+ 	ts_parser_delete(parser);
++	free(code);
+ 	return result;
+ }
+ 
+@@ -303,6 +348,7 @@ RZ_API int rz_type_parse_string(RzTypeDB *typedb, const char *code, char **error
+ 		return -1;
+ 	}
+ 	state->verbose = verbose;
++	state->typedb = typedb;
+ 	int ret = type_parse_string(state, code, error_msg, false);
+ 	c_parser_state_free_keep_ht(state);
+ 	return ret;
+@@ -316,6 +362,7 @@ RZ_API int rz_type_parse_string(RzTypeDB *typedb, const char *code, char **error
+ RZ_API void rz_type_parse_reset(RzTypeDB *typedb) {
+ 	rz_type_parser_free(typedb->parser);
+ 	typedb->parser = rz_type_parser_new();
++	c_parser_use_db(typedb->parser, typedb);
+ }
+ 
+ /**
+diff --git a/librz/type/parser/types_parser.c b/librz/type/parser/types_parser.c
+index 8a5e2a2..cc3aa53 100644
+--- a/librz/type/parser/types_parser.c
++++ b/librz/type/parser/types_parser.c
+@@ -24,6 +24,455 @@ static char *ts_node_sub_string(TSNode node, const char *cstr) {
+ 	return rz_str_newf("%.*s", end - start, cstr + start);
+ }
+ 
++typedef struct {
++	ut64 value;
++	bool is_wide; // wider than int
++	bool is_unsigned;
++} Constant;
++
++typedef struct {
++	const char *name;
++	Constant value;
++} EnumConstant;
++
++typedef struct {
++	const char *name;
++	const RzBaseType *btype;
++	st64 value;
++} EnumCaseSearch;
++
++static bool enum_case_match(void *user, const char *key, const void *value) {
++	EnumCaseSearch *search = user;
++	const RzBaseType *btype = value;
++	if (btype->kind == RZ_BASE_TYPE_KIND_ENUM) {
++		RzTypeEnumCase *cas;
++		rz_vector_foreach (&btype->enum_data.cases, cas) {
++			if (!strcmp(cas->name, search->name)) {
++				search->btype = btype;
++				search->value = cas->val;
++				return false;
++			}
++		}
++	}
++	return true;
++}
++
++static ut64 constant_wrap(const Constant *c, ut64 value) {
++	return c->is_wide ? value : c->is_unsigned ? (ut32)value
++						   : (ut64)(st64)(st32)value;
++}
++
++static Constant constant_of(st64 value) {
++	return (Constant){ .value = value, .is_wide = value != (st32)value };
++}
++
++// the values of an enum are int where they fit, also before it is finished.
++static Constant constant_in_enum(Constant c) {
++	const bool negative = !c.is_unsigned && (st64)c.value < 0;
++	return (negative ? (st64)c.value >= ST32_MIN : c.value <= ST32_MAX) ? constant_of(c.value) : c;
++}
++
++// the value of an enumerator without one of its own.
++static Constant constant_after(const Constant *last) {
++	Constant next = { .value = last->value + 1, .is_unsigned = last->is_unsigned };
++	next.is_wide = last->is_wide || next.value > (last->is_unsigned ? UT32_MAX : ST32_MAX);
++	return constant_in_enum(next);
++}
++
++// a finished enum gives its type to all of its values, unless they fit an int.
++static Constant enum_constant(const RzBaseType *btype, st64 value) {
++	st64 low = 0, high = 0;
++	RzTypeEnumCase *cas;
++	rz_vector_foreach (&btype->enum_data.cases, cas) {
++		low = RZ_MIN(low, cas->val);
++		high = RZ_MAX(high, cas->val);
++	}
++	const bool is_int = low >= ST32_MIN && high <= ST32_MAX;
++	return (Constant){ .value = value, .is_wide = !is_int && (low < 0 || high > UT32_MAX), .is_unsigned = !is_int && low >= 0 };
++}
++
++static bool is_named(const char *name, const char *const *names, size_t count) {
++	for (size_t i = 0; i < count; i++) {
++		if (!strcmp(name, names[i])) {
++			return true;
++		}
++	}
++	return false;
++}
++
++static bool is_windows(const RzTypeDB *typedb) {
++	return typedb && typedb->target->os && !strcmp(typedb->target->os, "windows");
++}
++
++static bool is_long_wide(const RzTypeDB *typedb) {
++	return !typedb || (rz_type_db_pointer_size(typedb) > 32 && !is_windows(typedb));
++}
++
++static bool constant_number(const RzTypeDB *typedb, const char *text, Constant *out) {
++	// the grammar reads a sign in front of a number as part of it.
++	bool negative = *text == '-';
++	if (*text == '-' || *text == '+') {
++		text++;
++	}
++	bool binary = text[0] == '0' && (text[1] | 0x20) == 'b';
++	bool decimal = text[0] != '0';
++	char *end = NULL;
++	errno = 0;
++	*out = (Constant){ .value = strtoull(binary ? text + 2 : text, &end, binary ? 2 : 0) };
++	if (errno || end == text) {
++		return false;
++	}
++	for (; *end; end++) {
++		if ((*end | 0x20) == 'u') {
++			out->is_unsigned = true;
++		} else if ((*end | 0x20) == 'l') {
++			// `ll` is wide everywhere.
++			out->is_wide = is_long_wide(typedb) || end[0] == end[1] || end[0] == end[-1];
++		} else {
++			return false;
++		}
++	}
++	if (out->value > UT32_MAX || (out->value > ST32_MAX && !out->is_unsigned && decimal)) {
++		out->is_wide = true;
++	}
++	if (out->value > (out->is_wide ? ST64_MAX : ST32_MAX)) {
++		out->is_unsigned = true;
++	}
++	if (negative) {
++		out->value = constant_wrap(out, -out->value);
++	}
++	return true;
++}
++
++static bool constant_char(const char *text, Constant *out) {
++	char *copy = rz_str_dup(text);
++	if (!copy) {
++		return false;
++	}
++	int length = rz_str_unescape(copy);
++	bool valid = length == 3 && copy[0] == '\'' && copy[2] == '\'';
++	*out = constant_of((st8)copy[1]);
++	free(copy);
++	return valid;
++}
++
++/**
++ * \brief finds the size of a type that is stored with one size for all targets
++ *
++ * \param bits 0 if compilers or c libraries differ
++ */
++static bool target_bitsize(const RzTypeDB *typedb, const char *name, ut64 *bits) {
++	static const char *const longs[] = { "long", "long int", "long signed", "long signed int", "long unsigned",
++		"long unsigned int", "signed long", "signed long int", "unsigned long", "unsigned long int" };
++	static const char *const ints[] = { "double", "int", "signed", "signed int", "unsigned", "unsigned int" };
++	static const char *const varying[] = { "gid_t", "id_t", "int_fast16_t", "int_fast32_t", "long double", "pid_t", "uid_t",
++		"uint_fast16_t", "uint_fast32_t", "va_list", "wctrans_t", "wctype_t" };
++	const ut64 pointer = rz_type_db_pointer_size(typedb);
++	*bits = 0;
++	if (is_named(name, varying, RZ_ARRAY_SIZE(varying))) {
++		return true;
++	}
++	if (is_named(name, longs, RZ_ARRAY_SIZE(longs))) {
++		*bits = is_long_wide(typedb) ? 64 : 32;
++	} else if (is_named(name, ints, RZ_ARRAY_SIZE(ints))) {
++		*bits = pointer < 32 ? 0 : !strcmp(name, "double") ? 64 : 32;
++	} else if (is_windows(typedb) && !strcmp(name, "wchar_t")) {
++		*bits = 16;
++	} else if (is_windows(typedb) && rz_str_endswith(name, "_PTR") && !rz_str_endswith(name, "HALF_PTR")) {
++		// stored as int and long.
++		*bits = pointer;
++	} else {
++		return false;
++	}
++	return true;
++}
++
++/**
++ * \brief bytes that a type takes in memory, or 0 if the stored type can't tell
++ *
++ * stored records have neither padding nor attributes, so the size of one is only known when its members need no padding.
++ *
++ * \param steps How many types may still be visited, as records can contain themselves
++ */
++static ut64 type_size(const RzTypeDB *typedb, RzType *type, ut64 *align, int *steps, int depth) {
++	if (!type || (*steps)-- <= 0 || depth > 1000) {
++		return 0;
++	}
++	if (type->kind == RZ_TYPE_KIND_ARRAY) {
++		ut64 size = type_size(typedb, type->array.type, align, steps, depth + 1);
++		return size && type->array.count <= ST32_MAX / size ? size * type->array.count : 0;
++	}
++	const char *name = type->kind == RZ_TYPE_KIND_IDENTIFIER ? type->identifier.name : NULL;
++	RzBaseType *btype = name ? rz_type_db_get_base_type(typedb, name) : NULL;
++	const bool is_struct = btype && btype->kind == RZ_BASE_TYPE_KIND_STRUCT;
++	if (!is_struct && (!btype || btype->kind != RZ_BASE_TYPE_KIND_UNION)) {
++		ut64 bits;
++		if (btype && btype->kind == RZ_BASE_TYPE_KIND_ENUM && !btype->type) {
++			target_bitsize(typedb, "int", &bits);
++			bits = enum_constant(btype, 0).is_wide ? 64 : bits;
++		} else if (!name || !target_bitsize(typedb, name, &bits)) {
++			if (btype && btype->kind == RZ_BASE_TYPE_KIND_TYPEDEF) {
++				return type_size(typedb, btype->type, align, steps, depth + 1);
++			}
++			bits = rz_type_db_get_bitsize(typedb, type);
++		}
++		*align = bits / 8;
++		return rz_bits_count_ones_ut64(*align) == 1 && *align <= 16 ? *align : 0;
++	}
++	const RzVector *members = is_struct ? &btype->struct_data.members : &btype->union_data.members;
++	ut64 end = 0, widest = 1;
++	for (size_t i = 0; i < rz_vector_len(members); i++) {
++		const RzTypeStructMember *member = is_struct ? rz_vector_index_ptr(members, i) : NULL;
++		const RzTypeUnionMember *variant = is_struct ? NULL : rz_vector_index_ptr(members, i);
++		ut64 member_align = 1;
++		ut64 size = type_size(typedb, is_struct ? member->type : variant->type, &member_align, steps, depth + 1);
++		if (!size || (is_struct ? member->size : variant->size) ||
++			(is_struct && (end % member_align || (member->offset && member->offset != end)))) {
++			return 0;
++		}
++		end = is_struct ? end + size : RZ_MAX(end, size);
++		widest = RZ_MAX(widest, member_align);
++	}
++	*align = widest;
++	// debug information knows the size with bases and alignment.
++	return end % widest || (btype->size && btype->size != end * 8) ? 0 : end;
++}
++
++static bool constant_sizeof(const RzTypeDB *typedb, RzType *type, Constant *out) {
++	ut64 align;
++	int steps = 10000;
++	// always wide, so that a difference below zero can be told from a large size.
++	*out = (Constant){ .value = type_size(typedb, type, &align, &steps, 0), .is_wide = true, .is_unsigned = true };
++	return out->value != 0;
++}
++
++static bool constant_cast(const RzTypeDB *typedb, RzType *type, Constant *c) {
++	Constant size;
++	const RzBaseType *alias = type->kind == RZ_TYPE_KIND_IDENTIFIER ? rz_type_db_get_typedef(typedb, type->identifier.name) : NULL;
++	const RzType *real = alias ? rz_type_db_base_type_unwrap_typedef(typedb, alias) : type;
++	if (!real || real->kind != RZ_TYPE_KIND_IDENTIFIER || !constant_sizeof(typedb, type, &size)) {
++		return false;
++	}
++	// these two are not stored.
++	const bool is_unsigned = !strcmp(real->identifier.name, "unsigned");
++	if (!is_unsigned && strcmp(real->identifier.name, "signed") && !rz_type_is_integral(typedb, real)) {
++		return false;
++	}
++	const ut64 bits = size.value * 8;
++	c->is_wide = bits > 32;
++	c->is_unsigned = is_unsigned || rz_type_is_integral_unsigned(typedb, real);
++	if (bits < 64) {
++		const ut64 sign = 1ull << (bits - 1);
++		c->value &= (sign << 1) - 1;
++		c->value = c->is_unsigned ? c->value : (c->value ^ sign) - sign;
++	}
++	// smaller types are promoted to int.
++	c->is_unsigned &= bits >= 32;
++	return bits <= 64;
++}
++
++static bool constant_binary(const char *operator, Constant a, Constant b, Constant *out) {
++	bool is_shift = !strcmp(operator, "<<") || !strcmp(operator, ">>");
++	Constant type = a;
++	if (!is_shift) {
++		// a wide signed operand holds every unsigned int.
++		type.is_unsigned = (a.is_unsigned && a.is_wide >= b.is_wide) || (b.is_unsigned && b.is_wide >= a.is_wide);
++		type.is_wide = a.is_wide || b.is_wide;
++	}
++	ut64 x = constant_wrap(&type, a.value), y = is_shift ? b.value : constant_wrap(&type, b.value);
++	st64 sx = x, sy = y;
++	bool below = type.is_unsigned ? x < y : sx < sy;
++	ut64 value;
++	if (is_shift) {
++		if (y >= (type.is_wide ? 64 : 32)) {
++			return false;
++		}
++		value = operator[0] == '<' ? x << y : type.is_unsigned ? x >> y
++								       : (ut64)(sx >> y);
++	} else if (!strcmp(operator, "/") || !strcmp(operator, "%")) {
++		bool divide = operator[0] == '/';
++		if (!y || (!type.is_unsigned && sx == ST64_MIN && sy == -1)) {
++			return false;
++		}
++		value = type.is_unsigned ? (divide ? x / y : x % y) : (ut64)(divide ? sx / sy : sx % sy);
++	} else if (!strcmp(operator, "&&") || !strcmp(operator, "||")) {
++		*out = constant_of(operator[0] == '&' ? x && y : x || y);
++		return true;
++	} else if (strchr("<>=!", operator[0])) {
++		bool equal = x == y;
++		*out = constant_of(!strcmp(operator, "==") ? equal : !strcmp(operator, "!=") ? !equal
++				: !strcmp(operator, "<")                                 ? below
++				: !strcmp(operator, "<=")                                ? below || equal
++				: !strcmp(operator, ">")                                 ? !below && !equal
++											 : !below);
++		return true;
++	} else {
++		switch (operator[0]) {
++		case '+': value = x + y; break;
++		case '-': value = x - y; break;
++		case '*': value = x * y; break;
++		case '&': value = x & y; break;
++		case '|': value = x | y; break;
++		case '^': value = x ^ y; break;
++		default: return false;
++		}
++	}
++	type.value = constant_wrap(&type, value);
++	*out = type;
++	return true;
++}
++
++// the type in `(type) value` and `sizeof(type)`. the grammar reads the name of a type as a value in the latter.
++static RZ_OWN RzType *constant_type(CParserState *state, TSNode node, TSNode value, const char *text) {
++	if (!ts_node_is_null(node)) {
++		ParserTypePair *tpair = NULL;
++		RzType *type = !parse_type_descriptor_single(state, node, text, &tpair) && tpair ? tpair->type : NULL;
++		free(tpair);
++		return type;
++	}
++	while (!ts_node_is_null(value) && !strcmp(ts_node_type(value), "parenthesized_expression")) {
++		value = ts_node_named_child(value, 0);
++	}
++	if (ts_node_is_null(value) || strcmp(ts_node_type(value), "identifier")) {
++		return NULL;
++	}
++	char *name = ts_node_sub_string(value, text);
++	RzBaseType *btype = c_parser_base_type_find(state, name);
++	free(name);
++	return btype ? rz_type_identifier_of_base_type(state->typedb, btype, false) : NULL;
++}
++
++// the type in `(name) -1` and `(name) (1)`, which the grammar reads as a subtraction and a call
++static RZ_OWN RzType *constant_prefix(CParserState *state, TSNode node, const char *text) {
++	const bool is_name = state->typedb && !strcmp(ts_node_type(node), "parenthesized_expression");
++	return is_name ? constant_type(state, (TSNode){ 0 }, node, text) : NULL;
++}
++
++/**
++ * \brief evaluates a C integer constant expression
++ *
++ * \param constants Members of the enum being parsed, as EnumConstant, which are not stored yet
++ */
++static bool constant_value(CParserState *state, const RzVector *constants, TSNode node, const char *text, Constant *out) {
++	if (ts_node_is_null(node)) {
++		return false;
++	}
++	const char *type = ts_node_type(node);
++	if (!strcmp(type, "parenthesized_expression")) {
++		return constant_value(state, constants, ts_node_named_child(node, 0), text, out);
++	}
++	if (!strcmp(type, "conditional_expression")) {
++		Constant condition, left, right;
++		if (!constant_value(state, constants, ts_node_child_by_field_name(node, "condition", 9), text, &condition) ||
++			!constant_value(state, constants, ts_node_child_by_field_name(node, "consequence", 11), text, &left) ||
++			!constant_value(state, constants, ts_node_child_by_field_name(node, "alternative", 11), text, &right)) {
++			return false;
++		}
++		// the result has the common type of both.
++		(condition.value ? &right : &left)->value = 0;
++		return constant_binary("+", left, right, out);
++	}
++	bool result = false;
++	if (state->typedb && (!strcmp(type, "cast_expression") || !strcmp(type, "sizeof_expression"))) {
++		const bool is_cast = type[0] == 'c';
++		TSNode value = ts_node_child_by_field_name(node, "value", 5);
++		RzType *operand = constant_type(state, ts_node_child_by_field_name(node, "type", 4), value, text);
++		result = operand && (is_cast ? constant_value(state, constants, value, text, out) && constant_cast(state->typedb, operand, out) : constant_sizeof(state->typedb, operand, out));
++		rz_type_free(operand);
++		return result;
++	}
++	if (!strcmp(type, "call_expression")) {
++		TSNode arguments = ts_node_child_by_field_name(node, "arguments", 9);
++		RzType *cast = ts_node_named_child_count(arguments) == 1 ? constant_prefix(state, ts_node_child_by_field_name(node, "function", 8), text) : NULL;
++		result = cast && constant_value(state, constants, ts_node_named_child(arguments, 0), text, out) && constant_cast(state->typedb, cast, out);
++		rz_type_free(cast);
++		return result;
++	}
++	if (!strcmp(type, "unary_expression") || !strcmp(type, "binary_expression")) {
++		char *operator = ts_node_sub_string(ts_node_child_by_field_name(node, "operator", 8), text);
++		Constant left = { 0 }, right;
++		if (type[0] == 'b') {
++			TSNode first = ts_node_child_by_field_name(node, "left", 4), second = ts_node_child_by_field_name(node, "right", 5);
++			// a cast binds more tightly than a product on the right.
++			const bool is_cast = strchr("+-", operator[0]) && strcmp(ts_node_type(second), "binary_expression");
++			RzType *cast = is_cast ? constant_prefix(state, first, text) : NULL;
++			result = (cast || constant_value(state, constants, first, text, &left)) && constant_value(state, constants, second, text, &right) &&
++				constant_binary(operator, left, right, out) && (!cast || constant_cast(state->typedb, cast, out));
++			rz_type_free(cast);
++		} else if (constant_value(state, constants, ts_node_child_by_field_name(node, "argument", 8), text, &right)) {
++			if (operator[0] == '~') {
++				left = right;
++				left.value = UT64_MAX;
++			}
++			result = constant_binary(operator[0] == '~' ? "^" : operator[0] == '!' ? "==" : operator, left, right, out);
++		}
++		free(operator);
++		return result;
++	}
++	char *source = ts_node_sub_string(node, text);
++	if (!strcmp(type, "number_literal")) {
++		result = constant_number(state->typedb, source, out);
++	} else if (!strcmp(type, "char_literal")) {
++		result = constant_char(source, out);
++	} else if (!strcmp(type, "true") || !strcmp(type, "false")) {
++		*out = constant_of(type[0] == 't');
++		result = true;
++	} else if (!strcmp(type, "identifier")) {
++		EnumConstant *constant;
++		if (constants) {
++			rz_vector_foreach (constants, constant) {
++				if (!strcmp(constant->name, source)) {
++					*out = constant->value;
++					result = true;
++				}
++			}
++		}
++		EnumCaseSearch search = { .name = source };
++		if (!result) {
++			ht_sp_foreach(state->types, enum_case_match, &search);
++		}
++		if (search.btype) {
++			*out = enum_constant(search.btype, search.value);
++			result = true;
++		}
++	}
++	free(source);
++	return result;
++}
++
++static bool constant_count(CParserState *state, TSNode node, const char *text, ut64 *count) {
++	Constant size;
++	if (!constant_value(state, NULL, node, text, &size) || (st64)size.value < 0) {
++		return false;
++	}
++	*count = size.value;
++	return true;
++}
++
++// a field holds no more bits than its type, whose size can be unknown.
++static bool field_width(CParserState *state, TSNode node, const char *text, RzType *type, ut64 *bits) {
++	const ut64 most = rz_type_db_get_bitsize(state->typedb, type);
++	return constant_count(state, node, text, bits) && (!most || *bits <= most);
++}
++
++// a size that is not known is stored as 0, to keep the rest of the declaration.
++static ut64 array_count(CParserState *state, TSNode node, const char *text) {
++	ut64 count = 0;
++	if (ts_node_is_null(node) || constant_count(state, node, text, &count)) {
++		return count;
++	}
++	// an array parameter is a pointer, so its size does not matter.
++	for (TSNode at = ts_node_parent(node); !ts_node_is_null(at); at = ts_node_parent(at)) {
++		if (!strcmp(ts_node_type(at), "parameter_declaration")) {
++			return 0;
++		}
++	}
++	char *source = ts_node_sub_string(node, text);
++	RZ_LOG_WARN("Unknown array size: %s\n", source);
++	free(source);
++	return 0;
++}
++
+ void node_malformed_error(CParserState *state, TSNode node, const char *text, const char *nodetype) {
+ 	rz_return_if_fail(nodetype);
+ 	char *string = ts_node_is_null(node) ? NULL : ts_node_string(node);
+@@ -526,7 +975,7 @@ int parse_struct_node(CParserState *state, TSNode node, const char *text, Parser
+ 			if (!ts_node_is_null(next_sibling) && is_bitfield_clause(ts_node_type(next_sibling))) {
+ 				const char *bfnode_type = ts_node_type(field_type);
+ 				// As per C standard bitfields are defined only for atomic types, particularly "int"
+-				if (strcmp(bfnode_type, "primitive_type") && strcmp(bfnode_type, "type_identifier")) {
++				if (strcmp(bfnode_type, "primitive_type") && strcmp(bfnode_type, "type_identifier") && strcmp(bfnode_type, "sized_type_specifier")) {
+ 					parser_error(state, "ERROR: Struct bitfield cannot contain non-primitive bitfield!\n");
+ 					node_malformed_error(state, child, text, "struct field");
+ 					result = -1;
+@@ -544,10 +993,15 @@ int parse_struct_node(CParserState *state, TSNode node, const char *text, Parser
+ 					result = -1;
+ 					goto srnexit;
+ 				}
+-				char *bits_str = ts_node_sub_string(field_bits, text);
+-				int bits = rz_num_get(NULL, bits_str);
+-				free(bits_str);
+-				parser_debug(state, "field type: %s field_identifier: %s bits: %d\n", real_type, real_identifier, bits);
++				ut64 bits;
++				if (!field_width(state, field_bits, text, declared, &bits)) {
++					char *source = ts_node_sub_string(field_bits, text);
++					parser_error(state, "Unsupported bit-field width: %s\n", source);
++					free(source);
++					result = -1;
++					goto srnexit;
++				}
++				parser_debug(state, "field type: %s field_identifier: %s bits: %" PFMT64u "\n", real_type, real_identifier, bits);
+ 				// Then we augment resulting type field with the data from parsed declarator
+ 				char *membname = NULL;
+ 				if (parse_type_declarator_node(state, field_declarator, text, &membtpair, &membname)) {
+@@ -822,7 +1276,7 @@ int parse_union_node(CParserState *state, TSNode node, const char *text, ParserT
+ 			if (!ts_node_is_null(next_sibling) && is_bitfield_clause(ts_node_type(next_sibling))) {
+ 				const char *bfnode_type = ts_node_type(field_type);
+ 				// As per C standard bitfields are defined only for atomic types, particularly "int"
+-				if (strcmp(bfnode_type, "primitive_type") && strcmp(bfnode_type, "type_identifier")) {
++				if (strcmp(bfnode_type, "primitive_type") && strcmp(bfnode_type, "type_identifier") && strcmp(bfnode_type, "sized_type_specifier")) {
+ 					parser_error(state, "ERROR: Union bitfield cannot contain non-primitive bitfield!\n");
+ 					node_malformed_error(state, child, text, "union field");
+ 					result = -1;
+@@ -840,10 +1294,15 @@ int parse_union_node(CParserState *state, TSNode node, const char *text, ParserT
+ 					result = -1;
+ 					goto urnexit;
+ 				}
+-				char *bits_str = ts_node_sub_string(field_bits, text);
+-				int bits = rz_num_get(NULL, bits_str);
+-				free(bits_str);
+-				parser_debug(state, "field type: %s field_identifier: %s bits: %d\n", real_type, real_identifier, bits);
++				ut64 bits;
++				if (!field_width(state, field_bits, text, declared, &bits)) {
++					char *source = ts_node_sub_string(field_bits, text);
++					parser_error(state, "Unsupported bit-field width: %s\n", source);
++					free(source);
++					result = -1;
++					goto urnexit;
++				}
++				parser_debug(state, "field type: %s field_identifier: %s bits: %" PFMT64u "\n", real_type, real_identifier, bits);
+ 				// Then we augment resulting type field with the data from parsed declarator
+ 				char *membname = NULL;
+ 				if (parse_type_declarator_node(state, field_declarator, text, &membtpair, &membname)) {
+@@ -934,6 +1393,8 @@ int parse_enum_node(CParserState *state, TSNode node, const char *text, ParserTy
+ 		return -1;
+ 	}
+ 	int result = 0;
++	RzVector constants;
++	rz_vector_init(&constants, sizeof(EnumConstant), NULL, NULL);
+ 	// Name is optional, in abstract definitions or as the member of nested types
+ 	char *name = NULL;
+ 	TSNode enum_name = ts_node_child_by_field_name(node, "name", 4);
+@@ -1050,17 +1511,16 @@ int parse_enum_node(CParserState *state, TSNode node, const char *text, ParserTy
+ 			// Add an enum case
+ 			RzVector *cases = &enum_pair->btype->enum_data.cases;
+ 			// In this case we just increment previous value by 1
+-			st64 derived_val = 0;
+-			if (!rz_vector_empty(cases)) {
+-				RzTypeEnumCase *lastcase = rz_vector_tail(cases);
+-				derived_val = lastcase->val + 1;
++			EnumConstant constant = { .name = real_identifier };
++			if (!rz_vector_empty(&constants)) {
++				constant.value = constant_after(&((EnumConstant *)rz_vector_tail(&constants))->value);
+ 			}
+ 			RzTypeEnumCase cas = {
+ 				.name = real_identifier,
+-				.val = derived_val
++				.val = constant.value.value
+ 			};
+ 			void *element = rz_vector_push(cases, &cas); // returns null if no space available
+-			if (!element) {
++			if (!element || !rz_vector_push(&constants, &constant)) {
+ 				parser_error(state, "Error appending enum case to the base type\n");
+ 				free(cas.name);
+ 				free(enum_pair);
+@@ -1079,18 +1539,25 @@ int parse_enum_node(CParserState *state, TSNode node, const char *text, ParserTy
+ 				goto rexit;
+ 			}
+ 			char *real_identifier = ts_node_sub_string(member_identifier, text);
+-			char *real_value = ts_node_sub_string(member_value, text);
+-			// FIXME: Use RzNum to calculate complex expressions
+-			parser_debug(state, "enum member: %s value: %s\n", real_identifier, real_value);
+ 			// Add an enum case
+ 			RzVector *cases = &enum_pair->btype->enum_data.cases;
++			EnumConstant constant = { .name = real_identifier };
++			if (!constant_value(state, &constants, member_value, text, &constant.value)) {
++				char *real_value = ts_node_sub_string(member_value, text);
++				parser_error(state, "Unsupported value for %s: %s\n", real_identifier, real_value);
++				free(real_value);
++				free(real_identifier);
++				free(enum_pair);
++				result = -1;
++				goto rexit;
++			}
++			constant.value = constant_in_enum(constant.value);
+ 			RzTypeEnumCase cas = {
+ 				.name = real_identifier,
+-				.val = rz_num_get(NULL, real_value)
++				.val = constant.value.value
+ 			};
+-			free(real_value);
+ 			void *element = rz_vector_push(cases, &cas); // returns null if no space available
+-			if (!element) {
++			if (!element || !rz_vector_push(&constants, &constant)) {
+ 				parser_error(state, "Error appending enum case to the base type\n");
+ 				free(cas.name);
+ 				free(enum_pair);
+@@ -1121,6 +1588,7 @@ int parse_enum_node(CParserState *state, TSNode node, const char *text, ParserTy
+ 	}
+ 	*tpair = enum_pair;
+ rexit:
++	rz_vector_fini(&constants);
+ 	free(name);
+ 	return result;
+ }
+@@ -1460,19 +1928,7 @@ int parse_type_abstract_declarator_node(CParserState *state, TSNode node, const
+ 		type->kind = RZ_TYPE_KIND_ARRAY;
+ 		// Optional number_literal node
+ 		TSNode array_size = ts_node_child_by_field_name(node, "size", 4);
+-		if (ts_node_is_null(array_size)) {
+-			type->array.count = 0;
+-		} else {
+-			char *real_array_size = ts_node_sub_string(array_size, text);
+-			if (!real_array_size) {
+-				node_malformed_error(state, array_size, text, "abstract array size");
+-				free(type);
+-				return -1;
+-			}
+-			int array_sz = rz_num_get(NULL, real_array_size);
+-			type->array.count = array_sz;
+-			free(real_array_size);
+-		}
++		type->array.count = array_count(state, array_size, text);
+ 		type->array.type = (*tpair)->type;
+ 		(*tpair)->type = type;
+ 
+@@ -1661,20 +2117,7 @@ int parse_type_declarator_node(CParserState *state, TSNode node, const char *tex
+ 			return -1;
+ 		}
+ 		type->kind = RZ_TYPE_KIND_ARRAY;
+-		if (ts_node_is_null(array_size)) {
+-			type->array.count = 0;
+-		} else {
+-			// number_literal node
+-			char *real_array_size = ts_node_sub_string(array_size, text);
+-			if (!real_array_size) {
+-				node_malformed_error(state, array_size, text, "array size");
+-				free(type);
+-				return -1;
+-			}
+-			int array_sz = rz_num_get(NULL, real_array_size);
+-			type->array.count = array_sz;
+-			free(real_array_size);
+-		}
++		type->array.count = array_count(state, array_size, text);
+ 		type->array.type = (*tpair)->type;
+ 		(*tpair)->type = type;
+ 
+diff --git a/librz/type/parser/types_parser.h b/librz/type/parser/types_parser.h
+index 1758949..3d8f4fe 100644
+--- a/librz/type/parser/types_parser.h
++++ b/librz/type/parser/types_parser.h
+@@ -10,6 +10,7 @@ typedef struct {
+ 
+ typedef struct {
+ 	bool verbose;
++	const RzTypeDB *typedb; ///< for the sizes of types
+ 	HtSP *types;
+ 	HtSP *callables;
+ 	HtSP *forward;
+@@ -26,6 +27,7 @@ typedef struct {
+ 
+ CParserState *c_parser_state_new(HtSP *base_types, HtSP *callable_types);
+ void c_parser_state_free(CParserState *state);
++void c_parser_use_db(RzTypeParser *parser, const RzTypeDB *typedb);
+ 
+ int parse_type_nodes_save(CParserState *state, TSNode node, const char *text);
+ int parse_type_node_single(CParserState *state, TSNode node, const char *text, ParserTypePair **tpair, bool is_const);
+diff --git a/librz/type/type.c b/librz/type/type.c
+index b68ec1b..9cf237e 100644
+--- a/librz/type/type.c
++++ b/librz/type/type.c
+@@ -8,6 +8,8 @@
+ #include <rz_type.h>
+ #include <string.h>
+ #include <sdb.h>
++#include <tree_sitter/api.h>
++#include <types_parser.h>
+ 
+ /**
+  * \brief Creates a new instance of the RzTypeDB
+@@ -43,6 +45,7 @@ RZ_API RzTypeDB *rz_type_db_new() {
+ 	if (!typedb->parser) {
+ 		goto rz_type_db_new_fail;
+ 	}
++	c_parser_use_db(typedb->parser, typedb);
+ 	typedb->format_internal_data = RZ_NEW0(RzFormatDataInternal);
+ 	if (!typedb->format_internal_data) {
+ 		goto rz_type_db_new_fail;
+@@ -92,6 +95,7 @@ RZ_API void rz_type_db_purge(RzTypeDB *typedb) {
+ 	typedb->types = ht_sp_new(HT_STR_DUP, NULL, (HtSPFreeValue)rz_type_base_type_free);
+ 	rz_type_parser_free(typedb->parser);
+ 	typedb->parser = rz_type_parser_init(typedb->types, typedb->callables);
++	c_parser_use_db(typedb->parser, typedb);
+ }
+ 
+ /**
+@@ -690,6 +694,12 @@ static ut64 enum_bitsize(const RzTypeDB *typedb, RZ_NONNULL RzBaseType *btype) {
+ 	if (btype->type) {
+ 		return rz_type_db_get_bitsize(typedb, btype->type);
+ 	}
++	const RzTypeEnumCase *cas;
++	rz_vector_foreach (&btype->enum_data.cases, cas) {
++		if (cas->val < ST32_MIN || cas->val > UT32_MAX) {
++			return 64;
++		}
++	}
+ 	return 32;
+ }
+ 

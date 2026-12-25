@@ -1,0 +1,1994 @@
+diff --git a/librz/arch/analysis.c b/librz/arch/analysis.c
+index c4be92c..d918fd9 100644
+--- a/librz/arch/analysis.c
++++ b/librz/arch/analysis.c
+@@ -226,7 +226,7 @@ RZ_API void rz_analysis_free(RZ_NULLABLE RzAnalysis *a) {
+ 	rz_type_db_free(a->typedb);
+ 	sdb_free(a->sdb);
+ 	rz_analysis_esil_free(a->esil);
+-	free(a->last_disasm_reg);
++	rz_reg_arena_free(a->last_disasm_reg);
+ 	rz_list_free(a->imports);
+ 	rz_str_constpool_fini(&a->constpool);
+ 	ht_sp_free(a->ht_global_var);
+@@ -722,12 +722,12 @@ RZ_DEPRECATE RZ_API bool rz_analysis_is_big_endian_set(RZ_NONNULL const RzAnalys
+ 	return analysis->big_endian;
+ }
+ 
+-RZ_DEPRECATE RZ_API void rz_analysis_set_last_disasm_reg(RZ_NONNULL RzAnalysis *analysis, ut8 *last_disasm_reg) {
++RZ_DEPRECATE RZ_API void rz_analysis_set_last_disasm_reg(RZ_NONNULL RzAnalysis *analysis, RzRegArena *last_disasm_reg) {
+ 	rz_return_if_fail(analysis);
+ 	analysis->last_disasm_reg = last_disasm_reg;
+ }
+ 
+-RZ_DEPRECATE RZ_API ut8 *rz_analysis_get_last_disasm_reg(RZ_NONNULL RzAnalysis *analysis) {
++RZ_DEPRECATE RZ_API RzRegArena *rz_analysis_get_last_disasm_reg(RZ_NONNULL RzAnalysis *analysis) {
+ 	rz_return_val_if_fail(analysis, NULL);
+ 	return analysis->last_disasm_reg;
+ }
+diff --git a/librz/arch/analysis_private.h b/librz/arch/analysis_private.h
+index ac27d6c..de9f5e7 100644
+--- a/librz/arch/analysis_private.h
++++ b/librz/arch/analysis_private.h
+@@ -43,7 +43,7 @@ struct rz_analysis_t {
+ 	HtUP *ht_addr_fun; // address => function
+ 	HtSP *ht_name_fun; // name => function
+ 	RzReg *reg;
+-	ut8 *last_disasm_reg;
++	RzRegArena *last_disasm_reg;
+ 	RzSyscall *syscall;
+ 	RzIOBind iob;
+ 	RzFlagBind flb;
+diff --git a/librz/arch/asm.c b/librz/arch/asm.c
+index 473e95a..53d7344 100644
+--- a/librz/arch/asm.c
++++ b/librz/arch/asm.c
+@@ -810,10 +810,16 @@ RZ_API int rz_asm_disassemble(RzAsm *a, RzAsmOp *op, const ut8 *buf, int len) {
+ 			return -1;
+ 		}
+ 	}
++	// many decoders read a whole instruction, also when fewer bytes are left
++	ut8 padded[32] = { 0 };
++	if (len < sizeof(padded)) {
++		memcpy(padded, buf, len);
++		buf = padded;
++	}
+ 	if (a->cur && a->cur->disassemble) {
+ 		// shift buf N bits
+ 		if (a->bitshift > 0) {
+-			ut8 *tmp = calloc(len, 1);
++			ut8 *tmp = calloc(RZ_MAX(len, sizeof(padded)), 1);
+ 			if (tmp) {
+ 				rz_mem_copybits_delta(tmp, 0, buf, a->bitshift, (len * 8) - a->bitshift);
+ 				ret = a->cur->disassemble(a, op, tmp, len);
+diff --git a/librz/arch/block.c b/librz/arch/block.c
+index 0a330d9..8bef27e 100644
+--- a/librz/arch/block.c
++++ b/librz/arch/block.c
+@@ -75,7 +75,7 @@ static void block_free(RzAnalysisBlock *block) {
+ 	rz_list_free(block->fcns);
+ 	free(block->op_pos);
+ 	rz_vector_fini(&block->sp_delta);
+-	free(block->parent_reg_arena);
++	rz_reg_arena_free(block->parent_reg_arena);
+ 	free(block);
+ }
+ 
+diff --git a/librz/arch/esil/esil_trace.c b/librz/arch/esil/esil_trace.c
+index 195e4b0..1bb99e6 100644
+--- a/librz/arch/esil/esil_trace.c
++++ b/librz/arch/esil/esil_trace.c
+@@ -378,7 +378,7 @@ RZ_API void rz_analysis_esil_trace_restore(RzAnalysisEsil *esil, int idx) {
+ 		for (i = 0; i < RZ_REG_TYPE_LAST; i++) {
+ 			RzRegArena *a = analysis->reg->regset[i].arena;
+ 			RzRegArena *b = trace->arena[i];
+-			if (a && b) {
++			if (a && b && a->size == b->size) {
+ 				memcpy(a->bytes, b->bytes, a->size);
+ 			}
+ 		}
+diff --git a/librz/arch/fcn.c b/librz/arch/fcn.c
+index f5fe1f9..5944e14 100644
+--- a/librz/arch/fcn.c
++++ b/librz/arch/fcn.c
+@@ -318,9 +318,11 @@ static void purity_enter(HtUP *ht, RzVector /*<PurityFrame>*/ *calls, RzAnalysis
+ }
+ 
+ // long call chains overflow the stack when this recurses.
++// afterwards ht has only functions whose answer is certain, so the next question can go on with it.
+ static void check_purity(HtUP *ht, RzAnalysisFunction *fcn) {
+-	RzVector calls;
++	RzVector calls, pure;
+ 	rz_vector_init(&calls, sizeof(PurityFrame), NULL, NULL);
++	rz_vector_init(&pure, sizeof(ut64), NULL, NULL);
+ 	purity_enter(ht, &calls, fcn);
+ 	while (!rz_vector_empty(&calls)) {
+ 		PurityFrame *frame = rz_vector_tail(&calls);
+@@ -340,9 +342,20 @@ static void check_purity(HtUP *ht, RzAnalysisFunction *fcn) {
+ 			frame->iter = frame->iter->next;
+ 			continue;
+ 		}
++		if (frame->fcn->is_pure) {
++			rz_vector_push(&pure, &frame->fcn->addr);
++		}
+ 		rz_list_free(frame->xrefs);
+ 		rz_vector_pop(&calls, NULL);
+ 	}
++	if (!fcn->is_pure) {
++		// in a circle of calls they can lead back to the function that is not pure.
++		ut64 *addr;
++		rz_vector_foreach (&pure, addr) {
++			ht_up_delete(ht, *addr);
++		}
++	}
++	rz_vector_fini(&pure);
+ 	rz_vector_fini(&calls);
+ }
+ 
+@@ -1740,6 +1753,34 @@ RZ_API int rz_analysis_fcn(RzAnalysis *analysis, RzAnalysisFunction *fcn, ut64 a
+ 	return ret;
+ }
+ 
++/**
++ * \brief Walks a function of the list again whose walk was stopped
++ *
++ * Its name, signature and variables stay, the blocks are found anew.
++ */
++RZ_API int rz_analysis_fcn_again(RZ_NONNULL RzAnalysis *analysis, RZ_NONNULL RzAnalysisFunction *fcn, ut64 len) {
++	rz_return_val_if_fail(analysis && fcn, RZ_ANALYSIS_RET_ERROR);
++	while (!rz_pvector_empty(fcn->bbs)) {
++		rz_analysis_function_remove_block(fcn, rz_pvector_tail(fcn->bbs));
++	}
++	fcn->ninstr = 0;
++	fcn->stack = 0;
++	fcn->bp_off = 0;
++	if (analysis->visited) {
++		rz_set_u_delete(analysis->visited, fcn->addr);
++	}
++	const int type = fcn->type;
++	const int ret = rz_analysis_fcn(analysis, fcn, fcn->addr, len,
++		type == RZ_ANALYSIS_FCN_TYPE_LOC ? RZ_ANALYSIS_XREF_TYPE_CODE : RZ_ANALYSIS_XREF_TYPE_CALL);
++	if (type == RZ_ANALYSIS_FCN_TYPE_SYM) {
++		fcn->type = type;
++	}
++	if (analysis->cb.flg_fcn_set) {
++		analysis->cb.flg_fcn_set(analysis->flb.f, fcn->name, fcn->addr, rz_analysis_function_size_from_entry(fcn));
++	}
++	return ret;
++}
++
+ // XXX deprecate
+ RZ_API int rz_analysis_fcn_del_locs(RzAnalysis *analysis, ut64 addr) {
+ 	RzListIter *iter, *iter2;
+@@ -2254,14 +2295,12 @@ RZ_API ut32 rz_analysis_function_count_edges(const RzAnalysisFunction *fcn, RZ_N
+ 
+ /**
+  * \brief Returns if the function pure - accesses any external resources or not
++ * \param known what earlier questions found, for a list of functions
+  */
+-RZ_API bool rz_analysis_function_purity(RzAnalysisFunction *fcn) {
+-	if (fcn->has_changed) {
+-		HtUP *ht = ht_up_new(NULL, NULL);
+-		if (ht) {
+-			check_purity(ht, fcn);
+-			ht_up_free(ht);
+-		}
++RZ_API bool rz_analysis_function_purity(RZ_NONNULL RzAnalysisFunction *fcn, RZ_NONNULL HtUP *known) {
++	rz_return_val_if_fail(fcn && known, false);
++	if (fcn->has_changed && !purity_checked(known, fcn)) {
++		check_purity(known, fcn);
+ 	}
+ 	return fcn->is_pure;
+ }
+diff --git a/librz/arch/il/analysis_il.c b/librz/arch/il/analysis_il.c
+index baf6224..802837c 100644
+--- a/librz/arch/il/analysis_il.c
++++ b/librz/arch/il/analysis_il.c
+@@ -298,12 +298,19 @@ static RzAnalysisILStepResult analysis_il_vm_step_while(
+ 
+ 	RzAnalysisOp op = { 0 };
+ 	RzAnalysisILStepResult res = RZ_ANALYSIS_IL_STEP_RESULT_SUCCESS;
++	const bool global = vm == analysis->il_vm;
+ 	while (cond(vm, user)) {
++		const RzAnalysisPlugin *cur = analysis->cur;
+ 		ut64 addr = rz_bv_to_ut64(vm->vm->pc);
+ 		ut8 code[32] = { 0 };
+ 		analysis->cb.read_at(analysis, addr, code, sizeof(code));
+ 		int r = rz_analysis_op(analysis, &op, addr, code, sizeof(code), RZ_ANALYSIS_OP_MASK_IL | RZ_ANALYSIS_OP_MASK_HINT | RZ_ANALYSIS_OP_MASK_DISASM);
+ 
++		if (global && analysis->cur != cur) {
++			// vm is freed, the registers have another profile.
++			rz_analysis_op_fini(&op);
++			return RZ_ANALYSIS_IL_STEP_OTHER_ARCH;
++		}
+ 		if (r < 0) {
+ 			res = RZ_ANALYSIS_IL_STEP_INVALID_OP;
+ 			break;
+diff --git a/librz/arch/isa/c166/c166_disas.h b/librz/arch/isa/c166/c166_disas.h
+index ed43f26..d2a1c6f 100644
+--- a/librz/arch/isa/c166/c166_disas.h
++++ b/librz/arch/isa/c166/c166_disas.h
+@@ -736,7 +736,7 @@ static const char *conds(ut8 cc) {
+ 	return conds_names[cc << 1];
+ }
+ static const char *conds_extended(ut8 cc) {
+-	return conds_names[cc];
++	return cc < RZ_ARRAY_SIZE(conds_names) ? conds_names[cc] : NULL;
+ }
+ 
+ typedef enum {
+diff --git a/librz/arch/isa/h8500/h8500.c b/librz/arch/isa/h8500/h8500.c
+index 5992ddc..d0cf067 100644
+--- a/librz/arch/isa/h8500/h8500.c
++++ b/librz/arch/isa/h8500/h8500.c
+@@ -462,7 +462,11 @@ static bool operand_parse(const ut8 *buf, size_t pat_index, int len,
+ 
+ 	if (pat & Crr) {
+ 		op->rn = b & MASK_Rrr;
+-		ins->operand_size = get_ccr_describe(op->rn)->sz;
++		const CCRDescribe *ccr = get_ccr_describe(op->rn);
++		if (!ccr) {
++			return false;
++		}
++		ins->operand_size = ccr->sz;
+ 		op->flags = AddrREG | Crr;
+ 	}
+ 
+diff --git a/librz/arch/isa/lh5801/lh5801.c b/librz/arch/isa/lh5801/lh5801.c
+index ff61e34..88c7690 100644
+--- a/librz/arch/isa/lh5801/lh5801.c
++++ b/librz/arch/isa/lh5801/lh5801.c
+@@ -726,6 +726,8 @@ int lh5801_decode(struct lh5801_insn *insn, const ut8 *buf, int len) {
+ 	}
+ 	if (type == -1)
+ 		return -1;
++	if (len < 1 + LH5801_IFMT_IMMS(desc.format))
++		return 0;
+ 
+ 	/* fill the insn structure. */
+ 	insn->iclass = desc.iclass;
+diff --git a/librz/arch/isa/msp430/msp430_il_getset.h b/librz/arch/isa/msp430/msp430_il_getset.h
+index 8d7aa58..2c29b74 100644
+--- a/librz/arch/isa/msp430/msp430_il_getset.h
++++ b/librz/arch/isa/msp430/msp430_il_getset.h
+@@ -88,7 +88,7 @@ static inline RZ_OWN BVPair get_destination_destructured(const Msp430Instruction
+ 		if (address != NULL) {
+ 			BVPair res;
+ 			res.first = LOAD(address);
+-			res.second = LOAD(ADD(address, U16(1)));
++			res.second = LOAD(ADD(DUP(address), U16(1)));
+ 			return res;
+ 		}
+ 
+diff --git a/librz/arch/isa/sparc/sparc_il_ops.c b/librz/arch/isa/sparc/sparc_il_ops.c
+index aafdc74..ee0d70c 100644
+--- a/librz/arch/isa/sparc/sparc_il_ops.c
++++ b/librz/arch/isa/sparc/sparc_il_ops.c
+@@ -1850,6 +1850,10 @@ static RzILOpEffect *branch_op(const csh handle, const cs_insn *insn, const cs_m
+ 	}
+ 	switch (insn->id) {
+ 	case SPARC_INS_JMPL: {
++		if (insn->detail->sparc.op_count < 2) {
++			// capstone gives no operand for an address without a register
++			return NULL;
++		}
+ 		const char *link_reg = cs_reg_name(handle, INSOP(1).reg);
+ 		RzILOpPure *ea = rz_sparc_cs_get_operand(handle, insn, mode, 0, 0);
+ 		set_delayed_slot(state->delayed_branch, insn->address + SPARC_INSN_SIZE, SETL("EA", CAST_UA(ea)), JMP(VARL("EA")), NULL, NULL, false);
+diff --git a/librz/arch/op.c b/librz/arch/op.c
+index becb187..f4d87a8 100644
+--- a/librz/arch/op.c
++++ b/librz/arch/op.c
+@@ -110,6 +110,12 @@ RZ_API int rz_analysis_op(RZ_NONNULL RzAnalysis *analysis, RZ_OUT RzAnalysisOp *
+ 
+ 	rz_analysis_op_init(op);
+ 	int ret = RZ_MIN(2, len);
++	// many decoders read a whole instruction, also when fewer bytes are left
++	ut8 padded[32] = { 0 };
++	if (len < sizeof(padded)) {
++		memcpy(padded, data, len);
++		data = padded;
++	}
+ 	if (len > 0 && analysis->cur && analysis->cur->op) {
+ 		// use core binding to set asm.bits correctly based on the addr
+ 		// this is because of the hassle of arm/thumb
+diff --git a/librz/arch/p/asm/asm_i8080.c b/librz/arch/p/asm/asm_i8080.c
+index ff51372..40f2fa8 100644
+--- a/librz/arch/p/asm/asm_i8080.c
++++ b/librz/arch/p/asm/asm_i8080.c
+@@ -9,7 +9,9 @@
+ #include <i8080/i8080dis.h>
+ 
+ static int do_disassemble(const RzAsm *a, RzAsmOp *op, const ut8 *buf, int len) {
+-	int dlen = i8080_disasm(buf, rz_strbuf_get(&op->buf_asm), len);
++	char text[128] = "";
++	int dlen = i8080_disasm(buf, text, len);
++	rz_strbuf_set(&op->buf_asm, text);
+ 	return op->size = RZ_MAX(0, dlen);
+ }
+ 
+diff --git a/librz/arch/p/asm/asm_x86_zydis.c b/librz/arch/p/asm/asm_x86_zydis.c
+index eab5107..4c6b7e6 100644
+--- a/librz/arch/p/asm/asm_x86_zydis.c
++++ b/librz/arch/p/asm/asm_x86_zydis.c
+@@ -89,7 +89,7 @@ static int x86_zydis_disassemble(const RzAsm *a, RzAsmOp *op, const ut8 *buf, in
+ 											       : 0;
+ 	ZydisStackWidth width = (a->bits == 64) ? ZYDIS_STACK_WIDTH_64 : (a->bits == 32) ? ZYDIS_STACK_WIDTH_32
+ 		: (a->bits == 16)                                                        ? ZYDIS_STACK_WIDTH_16
+-											 : 0;
++											 : ZYDIS_STACK_WIDTH_64; // what is no width of x86 is decoded with 64 bits, as in the analysis
+ 	if (op) {
+ 		op->size = 0;
+ 	}
+diff --git a/librz/arch/serialize_analysis.c b/librz/arch/serialize_analysis.c
+index 2c054a9..fc885b3 100644
+--- a/librz/arch/serialize_analysis.c
++++ b/librz/arch/serialize_analysis.c
+@@ -1136,6 +1136,12 @@ static void function_store(RZ_NONNULL Sdb *db, const char *key, RzAnalysisFuncti
+ 	if (function->manual_type) {
+ 		pj_kb(j, "manual_type", true);
+ 	}
++	if (function->walk_stopped) {
++		pj_kb(j, "walk_stopped", true);
++	}
++	if (function->calls_stopped) {
++		pj_kb(j, "calls_stopped", true);
++	}
+ 	if (function->has_debuginfo) {
+ 		pj_kb(j, "debuginfo", true);
+ 	}
+@@ -1205,6 +1211,8 @@ enum {
+ 	FUNCTION_FIELD_NORETURN,
+ 	FUNCTION_FIELD_MANUAL_NAME,
+ 	FUNCTION_FIELD_MANUAL_TYPE,
++	FUNCTION_FIELD_WALK_STOPPED,
++	FUNCTION_FIELD_CALLS_STOPPED,
+ 	FUNCTION_FIELD_DEBUGINFO,
+ 	FUNCTION_FIELD_VARIADIC,
+ 	FUNCTION_FIELD_BBS,
+@@ -1326,6 +1334,12 @@ static bool function_load_cb(void *user, const SdbKv *kv) {
+ 		case FUNCTION_FIELD_MANUAL_TYPE:
+ 			function->manual_type = child->type == RZ_JSON_BOOLEAN && child->num.u_value;
+ 			break;
++		case FUNCTION_FIELD_WALK_STOPPED:
++			function->walk_stopped = child->type == RZ_JSON_BOOLEAN && child->num.u_value;
++			break;
++		case FUNCTION_FIELD_CALLS_STOPPED:
++			function->calls_stopped = child->type == RZ_JSON_BOOLEAN && child->num.u_value;
++			break;
+ 		case FUNCTION_FIELD_DEBUGINFO:
+ 			function->has_debuginfo = child->type == RZ_JSON_BOOLEAN && child->num.u_value;
+ 			break;
+@@ -1452,6 +1466,8 @@ RZ_API bool rz_serialize_analysis_functions_load(RZ_NONNULL Sdb *db, RZ_NONNULL
+ 	rz_key_parser_add(ctx.parser, "noreturn", FUNCTION_FIELD_NORETURN);
+ 	rz_key_parser_add(ctx.parser, "manual_name", FUNCTION_FIELD_MANUAL_NAME);
+ 	rz_key_parser_add(ctx.parser, "manual_type", FUNCTION_FIELD_MANUAL_TYPE);
++	rz_key_parser_add(ctx.parser, "walk_stopped", FUNCTION_FIELD_WALK_STOPPED);
++	rz_key_parser_add(ctx.parser, "calls_stopped", FUNCTION_FIELD_CALLS_STOPPED);
+ 	rz_key_parser_add(ctx.parser, "debuginfo", FUNCTION_FIELD_DEBUGINFO);
+ 	rz_key_parser_add(ctx.parser, "variadic", FUNCTION_FIELD_VARIADIC);
+ 	rz_key_parser_add(ctx.parser, "bbs", FUNCTION_FIELD_BBS);
+diff --git a/librz/arch/var.c b/librz/arch/var.c
+index 6294e70..5b536e1 100644
+--- a/librz/arch/var.c
++++ b/librz/arch/var.c
+@@ -1557,12 +1557,12 @@ RZ_API void rz_analysis_extract_rarg(RzAnalysis *analysis, RzAnalysisOp *op, RzA
+ 				callee = rz_analysis_function_name_guess(analysis->typedb, flag->name);
+ 				if (callee) {
+ 					const char *cc = rz_analysis_cc_func(analysis, callee);
+-					if (cc && !strcmp(fcn->cc, cc)) {
++					if (cc && RZ_STR_EQ(fcn->cc, cc)) {
+ 						callee_rargs = RZ_MIN(max_count, rz_type_func_args_count(analysis->typedb, callee));
+ 					}
+ 				}
+ 			}
+-		} else if (!f->is_variadic && !strcmp(fcn->cc, f->cc)) {
++		} else if (!f->is_variadic && RZ_STR_EQ(fcn->cc, f->cc)) {
+ 			callee = rz_analysis_function_name_guess(analysis->typedb, f->name);
+ 			if (callee) {
+ 				callee_rargs = RZ_MIN(max_count, rz_type_func_args_count(analysis->typedb, callee));
+diff --git a/librz/core/agraph.c b/librz/core/agraph.c
+index 3c767d2..13e9472 100644
+--- a/librz/core/agraph.c
++++ b/librz/core/agraph.c
+@@ -2772,13 +2772,13 @@ static char *get_body(RzCore *core, ut64 addr, int size, int opts) {
+ 	return body;
+ }
+ 
+-static char *get_bb_body(RzCore *core, RzAnalysisBlock *b, int opts, RzAnalysisFunction *fcn, bool emu, ut64 saved_gp, ut8 *saved_arena) {
++static char *get_bb_body(RzCore *core, RzAnalysisBlock *b, int opts, RzAnalysisFunction *fcn, bool emu, ut64 saved_gp, RzRegArena *saved_arena) {
+ 	RzReg *rreg = rz_analysis_get_reg(core->analysis);
+ 	if (emu) {
+ 		rz_analysis_set_gp(core->analysis, saved_gp);
+ 		if (b->parent_reg_arena) {
+ 			rz_reg_arena_poke(rreg, b->parent_reg_arena);
+-			RZ_FREE(b->parent_reg_arena);
++			RZ_FREE_CUSTOM(b->parent_reg_arena, rz_reg_arena_free);
+ 			ut64 gp = rz_reg_getv(rreg, "gp");
+ 			if (gp) {
+ 				rz_analysis_set_gp(core->analysis, gp);
+@@ -2791,18 +2791,18 @@ static char *get_bb_body(RzCore *core, RzAnalysisBlock *b, int opts, RzAnalysisF
+ 	if (b->jump != UT64_MAX && b->jump > b->addr) {
+ 		RzAnalysisBlock *jumpbb = rz_analysis_get_block_at(b->analysis, b->jump);
+ 		if (jumpbb && rz_list_contains(jumpbb->fcns, fcn)) {
+-			ut8 *last_disasm_reg = rz_analysis_get_last_disasm_reg(core->analysis);
++			RzRegArena *last_disasm_reg = rz_analysis_get_last_disasm_reg(core->analysis);
+ 			if (emu && last_disasm_reg != NULL && !jumpbb->parent_reg_arena) {
+-				jumpbb->parent_reg_arena = rz_reg_arena_dup(rreg, last_disasm_reg);
++				jumpbb->parent_reg_arena = rz_reg_arena_dup(last_disasm_reg);
+ 			}
+ 		}
+ 	}
+ 	if (b->fail != UT64_MAX && b->fail > b->addr) {
+ 		RzAnalysisBlock *failbb = rz_analysis_get_block_at(b->analysis, b->fail);
+ 		if (failbb && rz_list_contains(failbb->fcns, fcn)) {
+-			ut8 *last_disasm_reg = rz_analysis_get_last_disasm_reg(core->analysis);
++			RzRegArena *last_disasm_reg = rz_analysis_get_last_disasm_reg(core->analysis);
+ 			if (emu && last_disasm_reg != NULL && !failbb->parent_reg_arena) {
+-				failbb->parent_reg_arena = rz_reg_arena_dup(rreg, last_disasm_reg);
++				failbb->parent_reg_arena = rz_reg_arena_dup(last_disasm_reg);
+ 			}
+ 		}
+ 	}
+@@ -2819,7 +2819,7 @@ static void get_bbupdate(RzAGraph *g, RzCore *core, RzAnalysisFunction *fcn) {
+ 	bool emu = rz_config_get_i(core->config, "asm.emu");
+ 	RzReg *rreg = rz_analysis_get_reg(core->analysis);
+ 	ut64 saved_gp = rz_analysis_get_gp(core->analysis);
+-	ut8 *saved_arena = NULL;
++	RzRegArena *saved_arena = NULL;
+ 	char *shortcut = 0;
+ 	int shortcuts = 0;
+ 	core->keep_asmqjmps = false;
+@@ -2828,7 +2828,7 @@ static void get_bbupdate(RzAGraph *g, RzCore *core, RzAnalysisFunction *fcn) {
+ 		saved_arena = rz_reg_arena_peek(rreg);
+ 	}
+ 	if (!fcn) {
+-		RZ_FREE(saved_arena);
++		RZ_FREE_CUSTOM(saved_arena, rz_reg_arena_free);
+ 		return;
+ 	}
+ 	rz_pvector_sort(fcn->bbs, (RzPVectorComparator)bbcmp, NULL);
+@@ -2866,7 +2866,7 @@ static void get_bbupdate(RzAGraph *g, RzCore *core, RzAnalysisFunction *fcn) {
+ 		rz_analysis_set_gp(core->analysis, saved_gp);
+ 		if (saved_arena) {
+ 			rz_reg_arena_poke(rreg, saved_arena);
+-			RZ_FREE(saved_arena);
++			RZ_FREE_CUSTOM(saved_arena, rz_reg_arena_free);
+ 		}
+ 	}
+ }
+@@ -2965,7 +2965,7 @@ static int get_bbnodes(RzAGraph *g, RzCore *core, RzAnalysisFunction *fcn) {
+ 	bool few = rz_config_get_i(core->config, "graph.few");
+ 	int ret = false;
+ 	ut64 saved_gp = rz_analysis_get_gp(core->analysis);
+-	ut8 *saved_arena = NULL;
++	RzRegArena *saved_arena = NULL;
+ 	core->keep_asmqjmps = false;
+ 
+ 	if (!fcn) {
+@@ -3087,7 +3087,7 @@ cleanup:
+ 		rz_analysis_set_gp(core->analysis, saved_gp);
+ 		if (saved_arena) {
+ 			rz_reg_arena_poke(rreg, saved_arena);
+-			RZ_FREE(saved_arena);
++			RZ_FREE_CUSTOM(saved_arena, rz_reg_arena_free);
+ 		}
+ 	}
+ 	return ret;
+diff --git a/librz/core/analysis_tp.c b/librz/core/analysis_tp.c
+index 9aa2d80..2a4bee8 100644
+--- a/librz/core/analysis_tp.c
++++ b/librz/core/analysis_tp.c
+@@ -931,15 +931,11 @@ RZ_API void rz_core_analysis_type_match(RzCore *core, RzAnalysisFunction *fcn, H
+ 	};
+ 
+ 	HtUP *op_cache = NULL;
+-	const char *pc = rz_reg_get_name(reg, RZ_REG_NAME_PC);
+-	if (!pc) {
+-		goto out_function;
+-	}
+-	RzRegItem *r = rz_reg_get(reg, pc, -1);
+-	if (!r) {
++	rz_cons_break_push(NULL, NULL);
++	// a hint for other bits replaces the registers on the way, so none of them is kept
++	if (!rz_reg_get_by_role(reg, RZ_REG_NAME_PC)) {
+ 		goto out_function;
+ 	}
+-	rz_cons_break_push(NULL, NULL);
+ 	rz_pvector_sort(fcn->bbs, bb_cmpaddr, NULL);
+ 
+ 	// TODO: The algorithm can be more accurate if blocks are followed by their jmp/fail, not just by address
+@@ -948,7 +944,7 @@ RZ_API void rz_core_analysis_type_match(RzCore *core, RzAnalysisFunction *fcn, H
+ 	rz_pvector_foreach (fcn->bbs, vit) {
+ 		bb = (RzAnalysisBlock *)*vit;
+ 		ut64 addr = bb->addr;
+-		rz_reg_set_value(reg, r, addr);
++		rz_reg_set_value_by_role(reg, RZ_REG_NAME_PC, addr);
+ 		ht_up_free(op_cache);
+ 		op_cache = ht_up_new(NULL, (HtUPFreeValue)rz_analysis_op_free);
+ 		if (!op_cache) {
+@@ -958,7 +954,7 @@ RZ_API void rz_core_analysis_type_match(RzCore *core, RzAnalysisFunction *fcn, H
+ 			if (rz_cons_is_breaked()) {
+ 				goto out_function;
+ 			}
+-			ut64 pcval = rz_reg_getv(reg, pc);
++			ut64 pcval = rz_reg_get_value_by_role(reg, RZ_REG_NAME_PC);
+ 			if ((addr >= bb->addr + bb->size) || (addr < bb->addr) || pcval != addr) {
+ 				break;
+ 			}
+@@ -984,7 +980,7 @@ RZ_API void rz_core_analysis_type_match(RzCore *core, RzAnalysisFunction *fcn, H
+ 			}
+ 
+ 			if (rz_analysis_op_nonlinear(aop->type)) { // skip the instr
+-				rz_reg_set_value(reg, r, addr + aop->size);
++				rz_reg_set_value_by_role(reg, RZ_REG_NAME_PC, addr + aop->size);
+ 			} else {
+ 				rz_core_esil_step(core, UT64_MAX, NULL, NULL, false);
+ 			}
+diff --git a/librz/core/canalysis.c b/librz/core/canalysis.c
+index 0dbece9..c86557f 100644
+--- a/librz/core/canalysis.c
++++ b/librz/core/canalysis.c
+@@ -793,6 +793,68 @@ static bool is_entry_flag(RzFlagItem *f) {
+ 	return f->space && !strcmp(f->space->name, RZ_FLAGS_FS_SYMBOLS) && rz_str_startswith(f->name, "entry.");
+ }
+ 
++// ctrl-c ended the command in hand. rz_cons_is_breaked would ask once more
++static bool is_stopped(void) {
++	return rz_cons_singleton()->context->breaked;
++}
++
++static ut64 next_function_address(RzCore *core, RzAnalysisFunction *fcn, int depth) {
++	ut64 at = rz_analysis_function_max_addr(fcn);
++	RzIOMap *map = rz_io_map_get(core->io, at);
++	// only get next if found on an executable section
++	if (map && !(map->perm & RZ_PERM_X)) {
++		return UT64_MAX;
++	}
++	while (true) {
++		ut64 size;
++		RzAnalysisMetaItem *mi = rz_meta_get_at(core->analysis, at, RZ_META_TYPE_ANY, &size);
++		if (!mi) {
++			break;
++		}
++		at += size;
++	}
++	// TODO: ensure next address is function after padding (nop or trap or wat)
++	// nopskip already does that in run_basic_block_analysis, but it might make sense
++	// to move it here
++
++	// XXX noisy for test cases because we want to clear the stderr
++	rz_cons_clear_line(stderr);
++	loganalysis(fcn->addr, at, 10000 - depth);
++	return at;
++}
++
++// goes on with a function that was cut by ctrl-c: its blocks if some are missing, then what it calls
++static bool core_analysis_fcn_again(RzCore *core, RzAnalysisFunction *fcn, ut64 from, int depth) {
++	RzAnalysisOptions *aopt = rz_analysis_get_options(core->analysis);
++	int ret = RZ_ANALYSIS_RET_END;
++	fcn->calls_stopped = false;
++	if (fcn->walk_stopped) {
++		ret = rz_analysis_fcn_again(core->analysis, fcn, aopt->bb_max_size);
++		fcn->walk_stopped = is_stopped();
++		if (!rz_analysis_function_realsize(fcn)) {
++			rz_analysis_le_addr_pair_reset(core->analysis);
++			rz_analysis_function_delete(fcn);
++			return false;
++		}
++		if (aopt->searchstringrefs) {
++			rz_analysis_set_stringrefs(core, fcn);
++		}
++	}
++	ut64 next = rz_config_get_i(core->config, "analysis.hasnext") ? next_function_address(core, fcn, depth) : UT64_MAX;
++	if (ret == RZ_ANALYSIS_RET_END || aopt->followbrokenfcnsrefs) {
++		rz_analysis_analyze_fcn_refs(core, fcn, depth);
++	}
++	rz_analysis_le_addr_pair_reset(core->analysis);
++	if (next != UT64_MAX && !rz_analysis_get_fcn_in(core->analysis, next, 0)) {
++		rz_core_analysis_fcn(core, next, from, 0, depth - 1);
++	}
++	if (rz_analysis_plugin_is_arch(core->analysis, "x86")) {
++		rz_analysis_function_check_bp_use(fcn);
++	}
++	fcn->calls_stopped = is_stopped();
++	return true;
++}
++
+ static int core_analysis_fcn(RzCore *core, ut64 at, ut64 from, int reftype, int depth) {
+ 	if (depth < 0) {
+ 		return false;
+@@ -835,9 +897,14 @@ static int core_analysis_fcn(RzCore *core, ut64 at, ut64 from, int reftype, int
+ 			goto error;
+ 		}
+ 		if (rz_cons_is_breaked()) {
+-			break;
++			// it is in no list yet
++			rz_analysis_le_addr_pair_reset(core->analysis);
++			rz_analysis_function_free(fcn);
++			rz_analysis_hint_free(hint);
++			return true;
+ 		}
+ 		fcnlen = rz_analysis_fcn(core->analysis, fcn, at + delta, aopt->bb_max_size, reftype);
++		fcn->walk_stopped = is_stopped();
+ 		at = fcn->addr; // potentially shifted by nopskip
+ 		if (aopt->searchstringrefs) {
+ 			rz_analysis_set_stringrefs(core, fcn);
+@@ -910,28 +977,7 @@ static int core_analysis_fcn(RzCore *core, ut64 at, ut64 from, int reftype, int
+ 			// XXX: this is wrong. See CID 1134565
+ 			rz_analysis_add_function(core->analysis, fcn);
+ 			if (has_next) {
+-				ut64 addr = rz_analysis_function_max_addr(fcn);
+-				RzIOMap *map = rz_io_map_get(core->io, addr);
+-				// only get next if found on an executable section
+-				if (!map || (map && map->perm & RZ_PERM_X)) {
+-					ut64 at = rz_analysis_function_max_addr(fcn);
+-					while (true) {
+-						ut64 size;
+-						RzAnalysisMetaItem *mi = rz_meta_get_at(core->analysis, at, RZ_META_TYPE_ANY, &size);
+-						if (!mi) {
+-							break;
+-						}
+-						at += size;
+-					}
+-					// TODO: ensure next address is function after padding (nop or trap or wat)
+-					// nopskip already does that in run_basic_block_analysis, but it might make sense
+-					// to move it here
+-
+-					// XXX noisy for test cases because we want to clear the stderr
+-					rz_cons_clear_line(stderr);
+-					loganalysis(fcn->addr, at, 10000 - depth);
+-					next = at;
+-				}
++				next = next_function_address(core, fcn, depth);
+ 			}
+ 			if (!rz_analysis_analyze_fcn_refs(core, fcn, depth)) {
+ 				goto error;
+@@ -945,6 +991,7 @@ static int core_analysis_fcn(RzCore *core, ut64 at, ut64 from, int reftype, int
+ 	if (rz_analysis_plugin_is_arch(core->analysis, "x86")) {
+ 		rz_analysis_function_check_bp_use(fcn);
+ 	}
++	fcn->calls_stopped = is_stopped();
+ 	rz_analysis_hint_free(hint);
+ 	return true;
+ 
+@@ -980,6 +1027,7 @@ error:
+ 			if (rz_analysis_plugin_is_arch(core->analysis, "x86")) {
+ 				rz_analysis_function_check_bp_use(fcn);
+ 			}
++			fcn->calls_stopped = is_stopped();
+ 		}
+ 	}
+ 	rz_analysis_hint_free(hint);
+@@ -1383,7 +1431,7 @@ static bool is_skippable_addr(RzCore *core, ut64 addr) {
+ 		return false;
+ 	}
+ 	if (fcn->addr == addr) {
+-		return true;
++		return !fcn->walk_stopped && !fcn->calls_stopped;
+ 	}
+ 	const RzList *flags = rz_flag_get_list(core->flags, addr);
+ 	return !(flags && rz_list_find(flags, fcn, find_sym_flag, NULL));
+@@ -1454,6 +1502,9 @@ RZ_API int rz_core_analysis_fcn(RzCore *core, ut64 at, ut64 from, int reftype, i
+ 			if (reftype == RZ_ANALYSIS_XREF_TYPE_CALL && fcn->type == RZ_ANALYSIS_FCN_TYPE_LOC) {
+ 				function_rename(core->flags, fcn);
+ 			}
++			if (fcn->walk_stopped || fcn->calls_stopped) {
++				return core_analysis_fcn_again(core, fcn, from, depth - 1);
++			}
+ 
+ 			return 0; // already analyzed function
+ 		}
+@@ -2906,8 +2957,6 @@ RZ_API void rz_core_analysis_fcn_merge(RzCore *core, ut64 addr, ut64 addr2) {
+ 	}
+ 	// TODO: import data/code/refs
+ 	rz_analysis_function_delete(f2);
+-	// update size
+-	rz_analysis_function_relocate(f2, RZ_MIN(addr, addr2));
+ }
+ 
+ static bool isValidAddress(RzCore *core, ut64 addr) {
+@@ -4787,11 +4836,12 @@ RZ_API RZ_OWN char *rz_core_analysis_var_display(RZ_NONNULL RzCore *core, RZ_NON
+ 	switch (var->storage.type) {
+ 	case RZ_ANALYSIS_VAR_STORAGE_REG: {
+ 		char *r;
++		RzReg *reg = rz_core_reg_default(core);
++		RzRegItem *ri = reg ? rz_reg_get(reg, var->storage.reg, RZ_REG_TYPE_ANY) : NULL;
++		ut64 regval = ri ? rz_reg_get_value(reg, ri) : 0;
+ 		if (use_hexval) {
+ 			int wordsize = rz_analysis_get_address_bits(core->analysis) / 8;
+-			// Read register value
+-			ut64 regval = rz_debug_reg_get(core->dbg, var->storage.reg);
+-			r = rz_core_print_hexdump_refs(core, wordsize, wordsize, regval);
++			r = rz_core_print_hexdump_refs(core, regval, wordsize, wordsize);
+ 		} else {
+ 			/* The legacy `r (regname)` pf specifier was retired by the
+ 			 * pf-parser rewrite. The new DSL is purely byte-buffer-
+@@ -4805,9 +4855,6 @@ RZ_API RZ_OWN char *rz_core_analysis_var_display(RZ_NONNULL RzCore *core, RZ_NON
+ 			 * (the same data source the legacy `r (...)` path went
+ 			 * through) instead of rz_debug_reg_get(), so the value is
+ 			 * read correctly in non-debug sessions (e.g. ESIL-only). */
+-			RzReg *reg = rz_core_reg_default(core);
+-			RzRegItem *ri = reg ? rz_reg_get(reg, var->storage.reg, RZ_REG_TYPE_ANY) : NULL;
+-			ut64 regval = ri ? rz_reg_get_value(reg, ri) : 0;
+ 			r = rz_str_newf("  : %s : 0x%08" PFMT64x "\n",
+ 				var->storage.reg, regval);
+ 		}
+@@ -4820,7 +4867,7 @@ RZ_API RZ_OWN char *rz_core_analysis_var_display(RZ_NONNULL RzCore *core, RZ_NON
+ 		char *r;
+ 		if (use_hexval) {
+ 			int wordsize = rz_analysis_get_address_bits(core->analysis) / 8;
+-			r = rz_core_print_hexdump_refs(core, wordsize, wordsize, addr);
++			r = rz_core_print_hexdump_refs(core, addr, wordsize, wordsize);
+ 		} else {
+ 			r = rz_core_print_format(core, fmt, RZ_PRINT_MUSTSEE, addr);
+ 		}
+@@ -4994,7 +5041,7 @@ RZ_IPI bool rz_core_analysis_types_propagation(RzCore *core) {
+ 	rz_reg_arena_zero(rreg, RZ_REG_TYPE_ANY);
+ 	rz_core_analysis_esil_init(core);
+ 	rz_core_analysis_esil_init_mem(core, NULL, UT64_MAX, UT32_MAX);
+-	ut8 *saved_arena = rz_reg_arena_peek(rreg);
++	RzRegArena *saved_arena = rz_reg_arena_peek(rreg);
+ 
+ 	// loop count of rz_core_analysis_type_match
+ 	// TODO : figure out the reason to hold a `LOOP COUNT` in type_match
+@@ -5024,7 +5071,7 @@ RZ_IPI bool rz_core_analysis_types_propagation(RzCore *core) {
+ 	rz_core_analysis_esil_init_mem_del(core, NULL, UT64_MAX, UT32_MAX);
+ 	rz_config_hold_restore(hold);
+ 	rz_config_hold_free(hold);
+-	free(saved_arena);
++	rz_reg_arena_free(saved_arena);
+ 	ht_uu_free(loop_table);
+ 	return true;
+ }
+@@ -5633,8 +5680,8 @@ static bool core_decoded_bytes_can_continue(CoreDecodedBytes *ctx) {
+ 		return false;
+ 	}
+ 
+-	// a count can ask for more than the buffer holds
+-	return rz_itv_contain(ctx->itv, ctx->current);
++	// a count can ask for more than the buffer holds, and the buffer can end behind the last address
++	return ctx->current - ctx->itv.addr < ctx->itv.size;
+ }
+ 
+ static void core_decoded_bytes_set_mnemonic(RzCoreDecodedBytes *cdb, bool is_x86) {
+@@ -5748,11 +5795,11 @@ static RzCoreDecodedBytes *core_decoded_bytes_next(RzIterator *it) {
+ 		ut8 *amask = rz_asm_is_arch(core->rasm, "hexagon")
+ 			? rz_analysis_mask(core->analysis, left, ptr, ctx->current)
+ 			: rz_analysis_mask_head(core->analysis, cdb->oplen, ptr, left, ctx->current);
+-		cdb->mask = rz_hex_bin2strdup(amask, cdb->oplen);
++		cdb->mask = rz_hex_bin2strdup(amask, RZ_MIN(cdb->oplen, left));
+ 		free(amask);
+ 		cdb->description = rz_asm_describe(core->rasm, cdb->mnemonic);
+ 	}
+-	cdb->bytes = rz_hex_bin2strdup(ptr, cdb->oplen);
++	cdb->bytes = rz_hex_bin2strdup(ptr, RZ_MIN(cdb->oplen, left));
+ 
+ 	// apply pseudo if needed. the parser of x86 remembers what `ret` returns, also for the next command
+ 	if (details || is_x86 || ctx->pseudo) {
+@@ -5942,14 +5989,13 @@ RZ_API bool rz_core_analysis_continue_until_syscall(RZ_NONNULL RzCore *core) {
+ 	rz_return_val_if_fail(core, false);
+ 	RzAnalysisEsil *esil = rz_analysis_get_esil(core->analysis);
+ 	RzReg *rreg = rz_analysis_get_reg(core->analysis);
+-	const char *pc = rz_reg_get_name(rreg, RZ_REG_NAME_PC);
+ 	RzAnalysisOp *op = NULL;
+ 	while (!rz_cons_is_breaked()) {
+ 		if (!rz_core_esil_step(core, UT64_MAX, NULL, NULL, false)) {
+ 			break;
+ 		}
+ 		rz_core_reg_update_flags(core);
+-		ut64 addr = rz_num_get(core->num, pc);
++		ut64 addr = rz_reg_get_value_by_role(rreg, RZ_REG_NAME_PC);
+ 		op = rz_core_analysis_op(core, addr, RZ_ANALYSIS_OP_MASK_BASIC | RZ_ANALYSIS_OP_MASK_HINT);
+ 		if (!op) {
+ 			break;
+@@ -5980,14 +6026,13 @@ RZ_API bool rz_core_analysis_continue_until_call(RZ_NONNULL RzCore *core) {
+ 	rz_return_val_if_fail(core, false);
+ 	RzAnalysisEsil *esil = rz_analysis_get_esil(core->analysis);
+ 	RzReg *rreg = rz_analysis_get_reg(core->analysis);
+-	const char *pc = rz_reg_get_name(rreg, RZ_REG_NAME_PC);
+ 	RzAnalysisOp *op = NULL;
+ 	while (!rz_cons_is_breaked()) {
+ 		if (!rz_core_esil_step(core, UT64_MAX, NULL, NULL, false)) {
+ 			break;
+ 		}
+ 		rz_core_reg_update_flags(core);
+-		ut64 addr = rz_num_get(core->num, pc);
++		ut64 addr = rz_reg_get_value_by_role(rreg, RZ_REG_NAME_PC);
+ 		op = rz_core_analysis_op(core, addr, RZ_ANALYSIS_OP_MASK_BASIC);
+ 		if (!op) {
+ 			break;
+diff --git a/librz/core/cesil.c b/librz/core/cesil.c
+index cd4c4b3..76615d0 100644
+--- a/librz/core/cesil.c
++++ b/librz/core/cesil.c
+@@ -88,7 +88,6 @@ RZ_API int rz_core_esil_step(RzCore *core, ut64 until_addr, const char *until_ex
+ 	RzAnalysisOp op = { 0 };
+ 	RzReg *rreg = rz_analysis_get_reg(core->analysis);
+ 	RzAnalysisEsil *esil = rz_analysis_get_esil(core->analysis);
+-	const char *name = rz_reg_get_name(rreg, RZ_REG_NAME_PC);
+ 	ut64 addr = 0;
+ 	bool breakoninvalid = rz_config_get_i(core->config, "esil.breakoninvalid");
+ 	int esiltimeout = rz_config_get_i(core->config, "esil.timeout");
+@@ -121,7 +120,7 @@ repeat:
+ 		}
+ 	} else {
+ 		esil->trap = 0;
+-		addr = rz_reg_getv(rreg, name);
++		addr = rz_reg_get_value_by_role(rreg, RZ_REG_NAME_PC);
+ 		// eprintf ("PC=0x%"PFMT64x"\n", (ut64)addr);
+ 	}
+ 	if (prev_addr) {
+@@ -173,7 +172,7 @@ repeat:
+ 			return_tail(1);
+ 		}
+ 	}
+-	rz_reg_setv(rreg, name, addr + op.size);
++	rz_reg_set_value_by_role(rreg, RZ_REG_NAME_PC, addr + op.size);
+ 	if (ret) {
+ 		rz_analysis_esil_set_pc(esil, addr);
+ 		const char *e = RZ_STRBUF_SAFEGET(&op.esil);
+@@ -188,7 +187,7 @@ repeat:
+ 		}
+ 		bool isNextFall = false;
+ 		if (op.type == RZ_ANALYSIS_OP_TYPE_CJMP) {
+-			ut64 pc = rz_reg_getv(rreg, name);
++			ut64 pc = rz_reg_get_value_by_role(rreg, RZ_REG_NAME_PC);
+ 			if (pc == addr + op.size) {
+ 				// do not opdelay here
+ 				isNextFall = true;
+@@ -233,16 +232,16 @@ repeat:
+ 	// esil->verbose ?
+ 	// eprintf ("REPE 0x%" PFMT64x " %s => 0x%" PFMT64x "\n", addr, RZ_STRBUF_SAFEGET (&op.esil), rz_reg_getv (rreg, "PC"));
+ 
+-	ut64 pc = rz_reg_getv(rreg, name);
++	ut64 pc = rz_reg_get_value_by_role(rreg, RZ_REG_NAME_PC);
+ 	int pcalign = rz_analysis_get_pc_align(core->analysis);
+ 	if (pcalign > 1) {
+ 		pc -= (pc % pcalign);
+-		rz_reg_setv(rreg, name, pc);
++		rz_reg_set_value_by_role(rreg, RZ_REG_NAME_PC, pc);
+ 	}
+ 
+ 	st64 follow = (st64)rz_config_get_i(core->config, "dbg.follow");
+ 	if (follow > 0) {
+-		ut64 pc = rz_reg_getv(rreg, name);
++		ut64 pc = rz_reg_get_value_by_role(rreg, RZ_REG_NAME_PC);
+ 		if ((pc < core->offset) || (pc >= (core->offset + follow))) {
+ 			rz_core_seek_to_register(core, "PC", false);
+ 		}
+@@ -868,7 +867,6 @@ static bool myvalid(RzIO *io, ut64 addr) {
+ typedef struct {
+ 	RzAnalysisOp *op;
+ 	RzAnalysisFunction *fcn;
+-	const char *spname;
+ 	ut64 initial_sp;
+ 	RzStackAddr shadow_store;
+ } EsilBreakCtx;
+@@ -910,7 +908,7 @@ static void handle_var_stack_access(RzAnalysisEsil *esil, ut64 addr, RzAnalysisV
+ 	}
+ 
+ 	RzReg *rreg = rz_analysis_get_reg((RzAnalysis *)esil->panalysis);
+-	ut64 spaddr = rz_reg_getv(rreg, ctx->spname);
++	ut64 spaddr = rz_reg_get_value_by_role(rreg, RZ_REG_NAME_SP);
+ 	if (addr >= spaddr && addr < ctx->initial_sp) {
+ 		st64 stack_off = addr - ctx->initial_sp + ctx->shadow_store;
+ 		RzAnalysisVarStorage stor;
+@@ -1216,9 +1214,6 @@ static inline bool get_next_i(IterCtx *ctx, size_t *next_i) {
+ 				} while (!bbit && !rz_list_empty(ctx->path));
+ 			}
+ 			if (!bbit) {
+-				rz_list_free(ctx->path);
+-				rz_list_free(ctx->switch_path);
+-				rz_list_free(ctx->bbl);
+ 				return false;
+ 			}
+ 			ctx->cur_bb = rz_list_val(bbit);
+@@ -1245,7 +1240,6 @@ RZ_API void rz_core_analysis_esil(RzCore *core, ut64 addr, ut64 size, RZ_NULLABL
+ 	bool emu_lazy = rz_config_get_i(core->config, "emu.lazy");
+ 	bool gp_fixed = rz_config_get_i(core->config, "analysis.gpfixed");
+ 	ut64 refptr = 0LL;
+-	const char *pcname;
+ 	RzAnalysisEsilInterState *estate = NULL;
+ 	RzAnalysisOp op = RZ_EMPTY;
+ 	ut8 *buf = NULL;
+@@ -1283,14 +1277,17 @@ RZ_API void rz_core_analysis_esil(RzCore *core, ut64 addr, ut64 size, RZ_NULLABL
+ 		}
+ 		rz_core_analysis_esil_init_mem(core, NULL, UT64_MAX, UT32_MAX);
+ 	}
++	// a hint for other bits replaces the registers on the way, so none of them is kept
++	if (!rz_reg_get_by_role(rreg, RZ_REG_NAME_PC)) {
++		RZ_LOG_ERROR("core: cannot find program counter register in the current profile.\n");
++		goto out_pop_regs;
++	}
+ 	estate = esil->esilinterstate;
+ 	estate->last_read = UT64_MAX;
+-	const char *spname = rz_reg_get_name(rreg, RZ_REG_NAME_SP);
+ 	EsilBreakCtx ctx = {
+ 		.op = &op,
+ 		.fcn = fcn,
+-		.spname = spname,
+-		.initial_sp = rz_reg_getv(rreg, spname),
++		.initial_sp = rz_reg_get_value_by_role(rreg, RZ_REG_NAME_SP),
+ 		.shadow_store = fcn && fcn->cc ? rz_analysis_cc_shadow_store(core->analysis, fcn->cc) : 0
+ 	};
+ 	esil->cb.hook_reg_write = &esilbreak_reg_write;
+@@ -1299,15 +1296,10 @@ RZ_API void rz_core_analysis_esil(RzCore *core, ut64 addr, ut64 size, RZ_NULLABL
+ 	esil->cb.hook_mem_read = &esilbreak_mem_read;
+ 	esil->cb.hook_mem_write = &esilbreak_mem_write;
+ 	if (ctx.shadow_store) {
+-		rz_reg_setv(rreg, ctx.spname, ctx.initial_sp - ctx.shadow_store);
++		rz_reg_set_value_by_role(rreg, RZ_REG_NAME_SP, ctx.initial_sp - ctx.shadow_store);
+ 	}
+ 	// RZ_LOG_ERROR("core: analyzing esil refs from 0x%"PFMT64x" - 0x%"PFMT64x"\n", addr, end);
+ 	//  TODO: backup/restore register state before/after analysis
+-	pcname = rz_reg_get_name(rreg, RZ_REG_NAME_PC);
+-	if (!pcname || !*pcname) {
+-		RZ_LOG_ERROR("core: cannot find program counter register in the current profile.\n");
+-		goto out_pop_regs;
+-	}
+ 	estate->analysis_stop = false;
+ 	rz_cons_break_push(cccb, core);
+ 
+@@ -1328,12 +1320,12 @@ RZ_API void rz_core_analysis_esil(RzCore *core, ut64 addr, ut64 size, RZ_NULLABL
+ 		arch = RZ_ARCH_MIPS;
+ 	}
+ 
+-	RZ_NULLABLE const char *sn = rz_reg_get_name(rreg, RZ_REG_NAME_SN);
+-
+ 	IterCtx ictx = { core, start, end, fcn, NULL };
+ 	size_t i = 0;
++	bool stopped = false;
+ 	do {
+ 		if (estate->analysis_stop || rz_cons_is_breaked()) {
++			stopped = true;
+ 			break;
+ 		}
+ 		size_t i_old = i;
+@@ -1423,10 +1415,10 @@ RZ_API void rz_core_analysis_esil(RzCore *core, ut64 addr, ut64 size, RZ_NULLABL
+ 				goto repeat;
+ 			}
+ 		}
+-		if (sn && op.type == RZ_ANALYSIS_OP_TYPE_SWI) {
++		if (op.type == RZ_ANALYSIS_OP_TYPE_SWI && rz_reg_get_by_role(rreg, RZ_REG_NAME_SN)) {
+ 			char tmpbuf[256];
+ 			rz_flag_space_set(core->flags, RZ_FLAGS_FS_SYSCALLS);
+-			int snv = (arch == RZ_ARCH_THUMB) ? op.val : (int)rz_reg_getv(rreg, sn);
++			int snv = (arch == RZ_ARCH_THUMB) ? op.val : (int)rz_reg_get_value_by_role(rreg, RZ_REG_NAME_SN);
+ 			RzSyscall *sysc = rz_analysis_get_syscall(core->analysis);
+ 			RzSyscallItem *si = rz_syscall_get(sysc, snv, -1);
+ 			if (si) {
+@@ -1447,7 +1439,7 @@ RZ_API void rz_core_analysis_esil(RzCore *core, ut64 addr, ut64 size, RZ_NULLABL
+ 			goto repeat;
+ 		}
+ 		rz_analysis_esil_set_pc(esil, cur);
+-		rz_reg_setv(rreg, pcname, cur + op.size);
++		rz_reg_set_value_by_role(rreg, RZ_REG_NAME_PC, cur + op.size);
+ 		if (gp_fixed && gp_reg) {
+ 			rz_reg_setv(rreg, gp_reg, gp);
+ 		}
+@@ -1565,7 +1557,7 @@ RZ_API void rz_core_analysis_esil(RzCore *core, ut64 addr, ut64 size, RZ_NULLABL
+ 		case RZ_ANALYSIS_OP_TYPE_MJMP: {
+ 			ut64 dst = esil->jump_target;
+ 			if (dst == 0 || dst == UT64_MAX) {
+-				dst = rz_reg_getv(rreg, pcname);
++				dst = rz_reg_get_value_by_role(rreg, RZ_REG_NAME_PC);
+ 			}
+ 			if (CHECKREF(dst)) {
+ 				if (myvalid(core->io, dst)) {
+@@ -1596,7 +1588,13 @@ RZ_API void rz_core_analysis_esil(RzCore *core, ut64 addr, ut64 size, RZ_NULLABL
+ 		}
+ 	} while (get_next_i(&ictx, &i));
+ #undef CHECKREF
+-	free(buf);
++	// after a stop the registers of each block before the current one are still there
++	for (ut32 left = stopped ? rz_list_length(ictx.path) : 0; left > 1; left--) {
++		rz_reg_arena_pop(rreg);
++	}
++	rz_list_free(ictx.path);
++	rz_list_free(ictx.switch_path);
++	rz_list_free(ictx.bbl);
+ 	esil->cb.hook_mem_read = NULL;
+ 	esil->cb.hook_mem_write = NULL;
+ 	esil->cb.hook_reg_write = NULL;
+@@ -1604,6 +1602,7 @@ RZ_API void rz_core_analysis_esil(RzCore *core, ut64 addr, ut64 size, RZ_NULLABL
+ 	rz_analysis_op_fini(&op);
+ 	rz_cons_break_pop();
+ out_pop_regs:
++	free(buf);
+ 	// restore register
+ 	rz_reg_arena_pop(rreg);
+ }
+diff --git a/librz/core/cil.c b/librz/core/cil.c
+index 39ec27b..3cbf38a 100644
+--- a/librz/core/cil.c
++++ b/librz/core/cil.c
+@@ -203,6 +203,9 @@ static bool step_handle_result(RzCore *core, RzAnalysisILStepResult r) {
+ 		ut64 reg_pc = rz_reg_get_value_by_role(rreg, RZ_REG_NAME_PC);
+ 		RZ_LOG_ERROR("RzIL: invalid instruction at address 0x%08" PFMT64x "\n", reg_pc);
+ 	} break;
++	case RZ_ANALYSIS_IL_STEP_OTHER_ARCH:
++		RZ_LOG_ERROR("RzIL: the next instruction has a hint for another processor (%s), seek there and use aezi to go on.\n", rz_config_get(core->config, "asm.arch"));
++		break;
+ 	default: {
+ 		RzAnalysisILVM *il_vm = rz_analysis_get_il_vm(core->analysis);
+ 		ut64 vm_pc = rz_bv_to_ut64(il_vm->vm->pc);
+diff --git a/librz/core/cmd/cmd_analysis.c b/librz/core/cmd/cmd_analysis.c
+index 3cf7ebd..c41ec34 100644
+--- a/librz/core/cmd/cmd_analysis.c
++++ b/librz/core/cmd/cmd_analysis.c
+@@ -3503,7 +3503,7 @@ static void function_list_print_quiet(RZ_UNUSED RzCore *core, RzList /*<RzAnalys
+ 	}
+ }
+ 
+-static void function_print_to_json(RzCore *core, RzAnalysisFunction *fcn, RzCmdStateOutput *state) {
++static void function_print_to_json(RzCore *core, RzAnalysisFunction *fcn, HtUP *purity, RzCmdStateOutput *state) {
+ 	int ebbs = 0;
+ 	pj_o(state->d.pj);
+ 	pj_kn(state->d.pj, "offset", fcn->addr);
+@@ -3511,7 +3511,7 @@ static void function_print_to_json(RzCore *core, RzAnalysisFunction *fcn, RzCmdS
+ 		pj_ks(state->d.pj, "name", fcn->name);
+ 	}
+ 	pj_kn(state->d.pj, "size", rz_analysis_function_linear_size(fcn));
+-	pj_kb(state->d.pj, "is-pure", rz_analysis_function_purity(fcn));
++	pj_kb(state->d.pj, "is-pure", rz_analysis_function_purity(fcn, purity));
+ 	pj_kn(state->d.pj, "realsz", rz_analysis_function_realsize(fcn));
+ 	pj_kb(state->d.pj, "noreturn", fcn->is_noreturn);
+ 	pj_ki(state->d.pj, "stackframe", fcn->maxstack);
+@@ -3611,11 +3611,13 @@ static void function_print_to_json(RzCore *core, RzAnalysisFunction *fcn, RzCmdS
+ static void function_list_print_to_json(RzCore *core, RzList /*<RzAnalysisFunction *>*/ *list, RzCmdStateOutput *state) {
+ 	RzListIter *it;
+ 	RzAnalysisFunction *fcn;
++	HtUP *purity = ht_up_new(NULL, NULL);
+ 	pj_a(state->d.pj);
+ 	rz_list_foreach (list, it, fcn) {
+-		function_print_to_json(core, fcn, state);
++		function_print_to_json(core, fcn, purity, state);
+ 	}
+ 	pj_end(state->d.pj);
++	ht_up_free(purity);
+ }
+ 
+ static int fcn_cmp_addr(const void *a, const void *b, void *user) {
+@@ -3837,7 +3839,7 @@ static void fcn_print_trace_info(RzDebugTrace *traced, RzAnalysisFunction *fcn)
+ 	}
+ }
+ 
+-static void fcn_print_info(RzCore *core, RzAnalysisFunction *fcn, RzCmdStateOutput *state) {
++static void fcn_print_info(RzCore *core, RzAnalysisFunction *fcn, HtUP *purity, RzCmdStateOutput *state) {
+ 	RzListIter *iter;
+ 	RzAnalysisXRef *xrefi;
+ 	int ebbs = 0;
+@@ -3847,7 +3849,7 @@ static void fcn_print_info(RzCore *core, RzAnalysisFunction *fcn, RzCmdStateOutp
+ 		pal->offset, pal->num, fcn->addr,
+ 		pal->offset, pal->fname, fcn->name,
+ 		pal->offset, pal->num, rz_analysis_function_linear_size(fcn));
+-	rz_cons_printf("%sis-pure: %s%s\n", pal->offset, pal->push, rz_str_bool(rz_analysis_function_purity(fcn)));
++	rz_cons_printf("%sis-pure: %s%s\n", pal->offset, pal->push, rz_str_bool(rz_analysis_function_purity(fcn, purity)));
+ 	rz_cons_printf("%srealsz: %s%" PFMT64d "\n", pal->offset, pal->num, rz_analysis_function_realsize(fcn));
+ 	rz_cons_printf("%sstackframe: %s%d\n", pal->offset, pal->num, fcn->maxstack);
+ 	if (fcn->cc) {
+@@ -3926,14 +3928,16 @@ static void fcn_print_info(RzCore *core, RzAnalysisFunction *fcn, RzCmdStateOutp
+ static void fcn_list_print_info(RzCore *core, RzList /*<RzAnalysisFunction *>*/ *fcns, RzCmdStateOutput *state) {
+ 	RzListIter *iter;
+ 	RzAnalysisFunction *fcn;
++	HtUP *purity = ht_up_new(NULL, NULL);
+ 	bool next = false;
+ 	rz_list_foreach (fcns, iter, fcn) {
+ 		if (next) {
+ 			rz_cons_printf("#\n");
+ 		}
+-		fcn_print_info(core, fcn, state);
++		fcn_print_info(core, fcn, purity, state);
+ 		next = true;
+ 	}
++	ht_up_free(purity);
+ }
+ 
+ RZ_IPI RzCmdStatus rz_analysis_function_info_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state) {
+diff --git a/librz/core/cmd/cmd_print.c b/librz/core/cmd/cmd_print.c
+index 3ca5e1e..334dc1e 100644
+--- a/librz/core/cmd/cmd_print.c
++++ b/librz/core/cmd/cmd_print.c
+@@ -1303,7 +1303,7 @@ static void _pointer_table(RzCore *core, ut64 origin, ut64 offset, const ut8 *bu
+ 	}
+ }
+ 
+-static void pr_bb(RzCore *core, RzAnalysisFunction *fcn, RzAnalysisBlock *b, bool emu, ut64 saved_gp, ut8 *saved_arena, char p_type, bool fromHere) {
++static void pr_bb(RzCore *core, RzAnalysisFunction *fcn, RzAnalysisBlock *b, bool emu, ut64 saved_gp, RzRegArena *saved_arena, char p_type, bool fromHere) {
+ 	bool show_flags = rz_config_get_i(core->config, "asm.flags");
+ 	const bool orig_bb_middle = rz_config_get_b(core->config, "asm.bb.middle");
+ 	RzReg *rreg = rz_analysis_get_reg(core->analysis);
+@@ -1319,7 +1319,7 @@ static void pr_bb(RzCore *core, RzAnalysisFunction *fcn, RzAnalysisBlock *b, boo
+ 		if (b->parent_reg_arena) {
+ 			ut64 gp;
+ 			rz_reg_arena_poke(rreg, b->parent_reg_arena);
+-			RZ_FREE(b->parent_reg_arena);
++			RZ_FREE_CUSTOM(b->parent_reg_arena, rz_reg_arena_free);
+ 			gp = rz_reg_getv(rreg, "gp");
+ 			if (gp) {
+ 				rz_analysis_set_gp(core->analysis, gp);
+@@ -1338,9 +1338,9 @@ static void pr_bb(RzCore *core, RzAnalysisFunction *fcn, RzAnalysisBlock *b, boo
+ 		if (b->jump > b->addr) {
+ 			RzAnalysisBlock *jumpbb = rz_analysis_get_block_at(b->analysis, b->jump);
+ 			if (jumpbb && rz_list_contains(jumpbb->fcns, fcn)) {
+-				ut8 *last_disasm_reg = rz_analysis_get_last_disasm_reg(core->analysis);
++				RzRegArena *last_disasm_reg = rz_analysis_get_last_disasm_reg(core->analysis);
+ 				if (emu && last_disasm_reg && !jumpbb->parent_reg_arena) {
+-					jumpbb->parent_reg_arena = rz_reg_arena_dup(rreg, last_disasm_reg);
++					jumpbb->parent_reg_arena = rz_reg_arena_dup(last_disasm_reg);
+ 				}
+ 			}
+ 		}
+@@ -1352,9 +1352,9 @@ static void pr_bb(RzCore *core, RzAnalysisFunction *fcn, RzAnalysisBlock *b, boo
+ 		if (b->fail > b->addr) {
+ 			RzAnalysisBlock *failbb = rz_analysis_get_block_at(b->analysis, b->fail);
+ 			if (failbb && rz_list_contains(failbb->fcns, fcn)) {
+-				ut8 *last_disasm_reg = rz_analysis_get_last_disasm_reg(core->analysis);
++				RzRegArena *last_disasm_reg = rz_analysis_get_last_disasm_reg(core->analysis);
+ 				if (emu && last_disasm_reg && !failbb->parent_reg_arena) {
+-					failbb->parent_reg_arena = rz_reg_arena_dup(rreg, last_disasm_reg);
++					failbb->parent_reg_arena = rz_reg_arena_dup(last_disasm_reg);
+ 				}
+ 			}
+ 		}
+@@ -1495,7 +1495,7 @@ static void func_walk_blocks(RzCore *core, RzAnalysisFunction *f, bool fromHere,
+ 		bool asm_lines = rz_config_get_i(core->config, "asm.lines.bb");
+ 		bool emu = rz_config_get_i(core->config, "asm.emu");
+ 		ut64 saved_gp = 0;
+-		ut8 *saved_arena = NULL;
++		RzRegArena *saved_arena = NULL;
+ 		if (emu) {
+ 			saved_gp = rz_analysis_get_gp(core->analysis);
+ 			saved_arena = rz_reg_arena_peek(rreg);
+@@ -1510,7 +1510,7 @@ static void func_walk_blocks(RzCore *core, RzAnalysisFunction *f, bool fromHere,
+ 			rz_analysis_set_gp(core->analysis, saved_gp);
+ 			if (saved_arena) {
+ 				rz_reg_arena_poke(rreg, saved_arena);
+-				RZ_FREE(saved_arena);
++				RZ_FREE_CUSTOM(saved_arena, rz_reg_arena_free);
+ 			}
+ 		}
+ 		rz_config_set_i(core->config, "asm.lines.bb", asm_lines);
+@@ -3347,7 +3347,7 @@ static bool core_walk_function_blocks(RzCore *core, RzAnalysisFunction *f, RzCmd
+ 		bool asm_lines = rz_config_get_i(core->config, "asm.lines.bb");
+ 		bool emu = rz_config_get_i(core->config, "asm.emu");
+ 		ut64 saved_gp = 0;
+-		ut8 *saved_arena = NULL;
++		RzRegArena *saved_arena = NULL;
+ 		if (emu) {
+ 			saved_gp = rz_analysis_get_gp(core->analysis);
+ 			saved_arena = rz_reg_arena_peek(rreg);
+@@ -3361,7 +3361,7 @@ static bool core_walk_function_blocks(RzCore *core, RzAnalysisFunction *f, RzCmd
+ 			rz_analysis_set_gp(core->analysis, saved_gp);
+ 			if (saved_arena) {
+ 				rz_reg_arena_poke(rreg, saved_arena);
+-				RZ_FREE(saved_arena);
++				RZ_FREE_CUSTOM(saved_arena, rz_reg_arena_free);
+ 			}
+ 		}
+ 		rz_config_set_i(core->config, "asm.lines.bb", asm_lines);
+diff --git a/librz/core/cmd/cmd_search.c b/librz/core/cmd/cmd_search.c
+index 3382c3e..1e21f27 100644
+--- a/librz/core/cmd/cmd_search.c
++++ b/librz/core/cmd/cmd_search.c
+@@ -598,10 +598,14 @@ static void do_syscall_search(RzCore *core, struct search_parameters *param) {
+ 	}
+ 	ut64 oldoff = core->offset;
+ 	int syscallNumber = 0;
++	char *esp = NULL, *esp32 = NULL;
+ 	rz_cons_break_push(NULL, NULL);
+ 	const char *a0 = rz_reg_get_name(rreg, RZ_REG_NAME_SN);
+-	char *esp = rz_str_newf("%s,=", a0);
+-	char *esp32 = NULL;
++	if (!a0) {
++		RZ_LOG_ERROR("core: the current profile names no register for the number of a system call\n");
++		goto beach;
++	}
++	esp = rz_str_newf("%s,=", a0);
+ 	if (bits == 64) {
+ 		const char *reg = rz_reg_64_to_32(rreg, a0);
+ 		if (reg) {
+@@ -1194,6 +1198,9 @@ static void search_similar_pattern_in(RzCore *core, int count, ut64 from, ut64 t
+ 				rz_cons_print(rz_strbuf_drain(strbuf));
+ 			}
+ 		}
++		if (to - addr <= core->blocksize) {
++			break;
++		}
+ 		addr += core->blocksize;
+ 	}
+ 	free(block);
+diff --git a/librz/core/ctypes.c b/librz/core/ctypes.c
+index e654369..3924dc8 100644
+--- a/librz/core/ctypes.c
++++ b/librz/core/ctypes.c
+@@ -759,9 +759,6 @@ RZ_API void rz_core_global_vars_propagate_types(RzCore *core, RzAnalysisFunction
+ 	int stacksize = rz_config_get_i(core->config, "esil.stack.depth");
+ 	unsigned int addrsize = rz_config_get_i(core->config, "esil.addr.size");
+ 	RzReg *rreg = rz_analysis_get_reg(core->analysis);
+-	const char *pc_name = rz_reg_get_name(rreg, RZ_REG_NAME_PC);
+-	const char *sp_name = rz_reg_get_name(rreg, RZ_REG_NAME_SP);
+-	RzRegItem *pc = rz_reg_get(rreg, pc_name, -1);
+ 
+ 	if (!(esil = rz_analysis_esil_new(stacksize, iotrap, addrsize))) {
+ 		return;
+@@ -779,15 +776,15 @@ RZ_API void rz_core_global_vars_propagate_types(RzCore *core, RzAnalysisFunction
+ 	}
+ 	rz_reg_arena_push(rreg);
+ 	rz_debug_reg_sync(core->dbg, RZ_REG_TYPE_ANY, true);
+-	ut64 spval = rz_reg_getv(rreg, sp_name);
++	ut64 spval = rz_reg_get_value_by_role(rreg, RZ_REG_NAME_SP);
+ 	if (spval) {
+ 		// reset stack pointer to initial value
+-		RzRegItem *sp = rz_reg_get(rreg, sp_name, -1);
+-		ut64 curpc = rz_reg_getv(rreg, pc_name);
+-		int stacksz = rz_core_get_stacksz(core, fcn->addr, curpc);
++		ut64 curpc = rz_reg_get_value_by_role(rreg, RZ_REG_NAME_PC);
++		// the program counter can be anywhere after an emulation
++		int stacksz = rz_core_get_stacksz(core, fcn->addr, RZ_MIN(curpc, rz_analysis_function_max_addr(fcn)));
+ 		if (stacksz > 0) {
+ 			rz_reg_arena_zero(rreg, RZ_REG_TYPE_ANY); // clear prev reg values
+-			rz_reg_set_value(rreg, sp, spval + stacksz);
++			rz_reg_set_value_by_role(rreg, RZ_REG_NAME_SP, spval + stacksz);
+ 		}
+ 	} else {
+ 		// initialize stack
+@@ -805,7 +802,7 @@ RZ_API void rz_core_global_vars_propagate_types(RzCore *core, RzAnalysisFunction
+ 		bb = (RzAnalysisBlock *)*it;
+ 		ut64 at = bb->addr;
+ 		ut64 to = bb->addr + bb->size;
+-		rz_reg_set_value(rreg, pc, at);
++		rz_reg_set_value_by_role(rreg, RZ_REG_NAME_PC, at);
+ 		for (i = 0; at < to; i++) {
+ 			if (rz_cons_is_breaked()) {
+ 				goto beach;
+@@ -888,7 +885,7 @@ RZ_API void rz_core_global_vars_propagate_types(RzCore *core, RzAnalysisFunction
+ 			};
+ 			resolve_global_var_types(core, at, &ctx, ret, &resolved);
+ 			if (rz_analysis_op_nonlinear(aop.type)) {
+-				rz_reg_set_value(rreg, pc, at);
++				rz_reg_set_value_by_role(rreg, RZ_REG_NAME_PC, at);
+ 				set_retval(core, at - ret);
+ 			} else {
+ 				rz_core_esil_step(core, UT64_MAX, NULL, NULL, false);
+diff --git a/librz/core/disasm.c b/librz/core/disasm.c
+index e17cad3..f337881 100644
+--- a/librz/core/disasm.c
++++ b/librz/core/disasm.c
+@@ -218,8 +218,7 @@ typedef struct {
+ 	RzPrint *print;
+ 
+ 	ut64 esil_old_pc;
+-	ut8 *esil_regstate;
+-	int esil_regstate_size;
++	RzRegArena *esil_regstate;
+ 	bool esil_likely;
+ 
+ 	int nlines;
+@@ -550,14 +549,12 @@ static void ds_print_esil_analysis_fini(RzDisasmState *ds) {
+ 		RzRegSet *regset = rz_reg_regset_get(rreg, RZ_REG_TYPE_GPR);
+ 		if (!regset) {
+ 			RZ_LOG_ERROR("core: ESIL: fail to get regset\n");
+-			RZ_FREE(ds->esil_regstate);
++			RZ_FREE_CUSTOM(ds->esil_regstate, rz_reg_arena_free);
+ 			return;
+ 		}
+-		if (ds->esil_regstate_size == regset->arena->size) {
+-			rz_reg_arena_poke(rreg, ds->esil_regstate);
+-		}
++		rz_reg_arena_poke(rreg, ds->esil_regstate);
+ 		rz_reg_setv(rreg, pc, ds->esil_old_pc);
+-		RZ_FREE(ds->esil_regstate);
++		RZ_FREE_CUSTOM(ds->esil_regstate, rz_reg_arena_free);
+ 	}
+ }
+ 
+@@ -4659,27 +4656,23 @@ static void ds_print_esil_analysis_init(RzDisasmState *ds) {
+ 		unsigned int addrsize = rz_config_get_i(core->config, "esil.addr.size");
+ 
+ 		if (!(esil = rz_analysis_esil_new(esd, iotrap, addrsize))) {
+-			RZ_FREE(ds->esil_regstate);
++			RZ_FREE_CUSTOM(ds->esil_regstate, rz_reg_arena_free);
+ 			return;
+ 		}
+ 		rz_analysis_esil_setup(esil, core->analysis, 0, 0, 1, core);
+ 		rz_analysis_set_esil(core->analysis, esil);
+ 	}
+ 	esil->user = ds;
+-	free(ds->esil_regstate);
++	rz_reg_arena_free(ds->esil_regstate);
+ 
+-	ut8 *last_disasm_reg = rz_analysis_get_last_disasm_reg(core->analysis);
++	RzRegArena *last_disasm_reg = rz_analysis_get_last_disasm_reg(core->analysis);
+ 	rz_analysis_set_last_disasm_reg(core->analysis, NULL);
+-	free(last_disasm_reg);
++	rz_reg_arena_free(last_disasm_reg);
+ 	ut64 gp = rz_analysis_get_gp(core->analysis);
+ 	if (gp) {
+ 		rz_reg_setv(rreg, "gp", gp);
+ 	}
+ 	ds->esil_regstate = rz_reg_arena_peek(rreg);
+-	RzRegSet *regset = rz_reg_regset_get(rreg, RZ_REG_TYPE_GPR);
+-	if (ds->esil_regstate && regset) {
+-		ds->esil_regstate_size = regset->arena->size;
+-	}
+ 
+ 	// TODO: emulate N instructions BEFORE the current offset to get proper full function emulation
+ 	ds_pre_emulation(ds);
+@@ -5456,6 +5449,8 @@ toro:
+ 			rz_config_hold_restore(rch);
+ 			rz_config_hold_free(rch);
+ 			ds_free(ds);
++			p->calc_row_offsets = calc_row_offsets;
++			rz_reg_arena_pop(rreg);
+ 			return 0; // break;
+ 		}
+ 		if (core->print->flags & RZ_PRINT_FLAGS_UNALLOC) {
+@@ -5644,12 +5639,7 @@ toro:
+ 
+ 			ds_print_asmop_payload(ds, buf + idx);
+ 			if (!rz_asm_is_syntax(core->rasm, RZ_ASM_SYNTAX_INTEL)) {
+-				RzAsmOp ao = { 0 }; /* disassemble for the vm .. */
+-				RzAsmSyntax old_value = rz_asm_get_syntax(core->rasm);
+-				rz_asm_set_syntax(core->rasm, RZ_ASM_SYNTAX_INTEL);
+ 				rz_asm_op_fini(&ds->asmop);
+-				rz_asm_disassemble(core->rasm, &ao, buf + idx, len - idx + 5);
+-				rz_asm_set_syntax(core->rasm, old_value);
+ 			}
+ 			if (mi_type == RZ_META_TYPE_FORMAT) {
+ 				if ((ds->show_comments || ds->show_usercomments) && ds->show_comment_right) {
+@@ -5684,12 +5674,7 @@ toro:
+ 
+ 			ds_print_asmop_payload(ds, buf + idx);
+ 			if (!rz_asm_is_syntax(core->rasm, RZ_ASM_SYNTAX_INTEL)) {
+-				RzAsmOp ao = { 0 }; /* disassemble for the vm .. */
+-				RzAsmSyntax old_value = rz_asm_get_syntax(core->rasm);
+-				rz_asm_set_syntax(core->rasm, RZ_ASM_SYNTAX_INTEL);
+ 				rz_asm_op_fini(&ds->asmop);
+-				rz_asm_disassemble(core->rasm, &ao, buf + idx, len - idx + 5);
+-				rz_asm_set_syntax(core->rasm, old_value);
+ 			}
+ 			if (ds->show_bytes_right && ds->show_bytes) {
+ 				ds_comment(ds, true, "");
+@@ -5849,8 +5834,6 @@ RZ_API int rz_core_print_disasm_instructions_with_buf(RzCore *core, ut64 address
+ 		return 0;
+ 	}
+ 
+-	rz_reg_arena_push(rreg);
+-
+ 	ds = ds_init(core);
+ 	ds->nlines = nb_opcodes;
+ 	ds->len = nb_opcodes * 8;
+@@ -5870,6 +5853,7 @@ RZ_API int rz_core_print_disasm_instructions_with_buf(RzCore *core, ut64 address
+ 		}
+ 	}
+ 
++	rz_reg_arena_push(rreg);
+ 	rz_cons_break_push(NULL, NULL);
+ 	// build ranges to map addr with bits
+ 	j = 0;
+diff --git a/librz/core/gadget.c b/librz/core/gadget.c
+index c8158bf..757673b 100644
+--- a/librz/core/gadget.c
++++ b/librz/core/gadget.c
+@@ -888,11 +888,12 @@ static bool analyze_gadget(RzCore *core, const RzCoreAsmHit *hit, RzGadgetInfo *
+ 	rz_config_set(core->config, "io.cache", "true");
+ 	rz_core_il_step(core, 1);
+ 
+-	RzILVM *vm = il_vm->vm;
+-	if (!vm) {
++	il_vm = rz_analysis_get_il_vm(core->analysis); // a hint for another processor replaces it
++	if (!il_vm) {
+ 		ret = false;
+ 		goto cleanup;
+ 	}
++	RzILVM *vm = il_vm->vm;
+ 	void **it;
+ 
+ 	// vec only borrows ptrs from vm->events.
+@@ -2347,6 +2348,9 @@ RZ_API RzCmdStatus rz_core_gadget_search(RZ_NONNULL RzCore *core, RZ_NONNULL RzG
+ 		}
+ 	}
+ 	rz_list_free(boundaries);
++	if (rz_cons_is_breaked()) { // the list is not complete
++		rz_analysis_set_gadget_cache(core->analysis, NULL, context->type);
++	}
+ 
+ cleanup:
+ 	ht_su_free(context->unique_hitlists);
+diff --git a/librz/include/rz_analysis.h b/librz/include/rz_analysis.h
+index 682e579..9d2ec5e 100644
+--- a/librz/include/rz_analysis.h
++++ b/librz/include/rz_analysis.h
+@@ -176,6 +176,8 @@ typedef struct rz_analysis_function_t {
+ 	bool is_noreturn : 1; // true if function does not return
+ 	bool manual_name : 1; ///< named by the user, later passes keep the name
+ 	bool manual_type : 1; ///< signature set by the user, later passes keep the parameters
++	bool walk_stopped : 1; ///< ctrl-c ended the walk, blocks are missing until the next one
++	bool calls_stopped : 1; ///< ctrl-c ended the analysis of what the function calls
+ 	int argnum; // number of arguments;
+ 	RzPVector /*<RzAnalysisBlock *>*/ *bbs;
+ 	RzAnalysisFcnMeta meta;
+@@ -942,7 +944,7 @@ struct rz_analysis_bb_t {
+ 	RzStackAddr sp_entry;
+ 
+ 	ut8 *op_bytes;
+-	ut8 *parent_reg_arena;
++	RzRegArena *parent_reg_arena;
+ 	int op_pos_size; // size of the op_pos array
+ 	int ninstr;
+ 	ut64 cmpval;
+@@ -1086,7 +1088,9 @@ typedef enum {
+ 	RZ_ANALYSIS_IL_STEP_RESULT_NOT_SET_UP,
+ 	RZ_ANALYSIS_IL_STEP_IL_RUNTIME_ERROR,
+ 	RZ_ANALYSIS_IL_STEP_UNIMPLEMENTED_IL,
+-	RZ_ANALYSIS_IL_STEP_INVALID_OP
++	RZ_ANALYSIS_IL_STEP_INVALID_OP,
++	/// the instruction belongs to another processor (hint), whose vm replaced the one that was stepped
++	RZ_ANALYSIS_IL_STEP_OTHER_ARCH
+ } RzAnalysisILStepResult;
+ 
+ // TODO: rm data + len
+@@ -1424,8 +1428,8 @@ RZ_DEPRECATE RZ_API void rz_analysis_set_esil(RZ_NONNULL RzAnalysis *analysis, R
+ RZ_DEPRECATE RZ_API const char *rz_analysis_get_arch(RZ_NONNULL const RzAnalysis *analysis);
+ RZ_DEPRECATE RZ_API int rz_analysis_get_bits(RZ_NONNULL const RzAnalysis *analysis);
+ RZ_DEPRECATE RZ_API bool rz_analysis_is_big_endian_set(RZ_NONNULL const RzAnalysis *analysis);
+-RZ_DEPRECATE RZ_API void rz_analysis_set_last_disasm_reg(RZ_NONNULL RzAnalysis *analysis, ut8 *last_disasm_reg);
+-RZ_DEPRECATE RZ_API ut8 *rz_analysis_get_last_disasm_reg(RZ_NONNULL RzAnalysis *analysis);
++RZ_DEPRECATE RZ_API void rz_analysis_set_last_disasm_reg(RZ_NONNULL RzAnalysis *analysis, RzRegArena *last_disasm_reg);
++RZ_DEPRECATE RZ_API RzRegArena *rz_analysis_get_last_disasm_reg(RZ_NONNULL RzAnalysis *analysis);
+ RZ_DEPRECATE RZ_API RzStrConstPool *rz_analysis_get_const_pool(RZ_NONNULL RzAnalysis *analysis);
+ RZ_API bool rz_analysis_set_reg_profile(RZ_NONNULL RzAnalysis *analysis);
+ RZ_API RZ_OWN char *rz_analysis_get_reg_profile(RZ_NONNULL RzAnalysis *analysis);
+@@ -1535,6 +1539,7 @@ RZ_DEPRECATE RZ_API RzAnalysisFunction *rz_analysis_get_fcn_in_bounds(RzAnalysis
+ RZ_API RzAnalysisFunction *rz_analysis_get_function_byname(RzAnalysis *analysis, const char *name);
+ 
+ RZ_API int rz_analysis_fcn(RzAnalysis *analysis, RzAnalysisFunction *fcn, ut64 addr, ut64 len, int reftype);
++RZ_API int rz_analysis_fcn_again(RZ_NONNULL RzAnalysis *analysis, RZ_NONNULL RzAnalysisFunction *fcn, ut64 len);
+ RZ_API int rz_analysis_fcn_del(RzAnalysis *analysis, ut64 addr);
+ RZ_API int rz_analysis_fcn_del_locs(RzAnalysis *analysis, ut64 addr);
+ RZ_API bool rz_analysis_fcn_add_bb(RzAnalysis *analysis, RzAnalysisFunction *fcn, ut64 addr, ut64 size, ut64 jump, ut64 fail);
+@@ -1561,7 +1566,7 @@ RZ_API ut32 rz_analysis_fcn_count(RzAnalysis *a, ut64 from, ut64 to);
+ RZ_API RzAnalysisBlock *rz_analysis_fcn_bbget_in(const RzAnalysis *analysis, RzAnalysisFunction *fcn, ut64 addr);
+ RZ_API RzAnalysisBlock *rz_analysis_fcn_bbget_at(RzAnalysis *analysis, RzAnalysisFunction *fcn, ut64 addr);
+ RZ_API int rz_analysis_function_resize(RzAnalysisFunction *fcn, int newsize);
+-RZ_API bool rz_analysis_function_purity(RzAnalysisFunction *fcn);
++RZ_API bool rz_analysis_function_purity(RZ_NONNULL RzAnalysisFunction *fcn, RZ_NONNULL HtUP *known);
+ 
+ typedef bool (*RzAnalysisRefCmp)(RzAnalysisXRef *ref, void *data);
+ RZ_API RZ_OWN RzList /*<RzAnalysisXRef *>*/ *rz_analysis_xref_list_new(void);
+diff --git a/librz/include/rz_reg.h b/librz/include/rz_reg.h
+index 6294946..9dcbd30 100644
+--- a/librz/include/rz_reg.h
++++ b/librz/include/rz_reg.h
+@@ -151,6 +151,7 @@ typedef struct rz_reg_t {
+ 	RzRegSet regset[RZ_REG_TYPE_LAST];
+ 	RzList /*<RzRegItem *>*/ *allregs;
+ 	RzList /*<char *>*/ *roregs;
++	RzList /*<struct rz_reg_t *>*/ *others; ///< Replaced profiles. Their items and names are still in use
+ 	int iters;
+ 	int arch;
+ 	int bits;
+@@ -240,9 +241,9 @@ RZ_API int rz_reg_arena_push(RzReg *reg);
+ RZ_API void rz_reg_arena_pop(RzReg *reg);
+ RZ_API void rz_reg_arena_zero(RzReg *reg, RzRegisterType type);
+ 
+-RZ_API ut8 *rz_reg_arena_peek(RzReg *reg);
+-RZ_API void rz_reg_arena_poke(RzReg *reg, const ut8 *buf);
+-RZ_API ut8 *rz_reg_arena_dup(RzReg *reg, const ut8 *source);
++RZ_API RzRegArena *rz_reg_arena_peek(RzReg *reg);
++RZ_API void rz_reg_arena_poke(RzReg *reg, const RzRegArena *saved);
++RZ_API RzRegArena *rz_reg_arena_dup(const RzRegArena *source);
+ RZ_API const char *rz_reg_cond_to_string(int n);
+ RZ_API int rz_reg_cond_from_string(const char *str);
+ RZ_API void rz_reg_arena_shrink(RzReg *reg);
+diff --git a/librz/reg/arena.c b/librz/reg/arena.c
+index c4e22e3..b3c5537 100644
+--- a/librz/reg/arena.c
++++ b/librz/reg/arena.c
+@@ -150,20 +150,19 @@ RZ_API int rz_reg_fit_arena(RzReg *reg) {
+ 	int size, i, newsize;
+ 
+ 	for (i = 0; i < RZ_REG_TYPE_LAST; i++) {
+-		arena = reg->regset[i].arena;
+-		if (!arena) {
+-			continue;
+-		}
+ 		newsize = 0;
+ 		rz_list_foreach (reg->regset[i].regs, iter, r) {
+ 			// XXX: bits2bytes doesnt seems to work fine
+ 			size = BITS2BYTES(r->offset + r->size);
+ 			newsize = RZ_MAX(size, newsize);
+ 		}
+-		if (newsize < 1) {
+-			RZ_FREE(arena->bytes);
+-			arena->size = 0;
+-		} else {
++		// also those that a later pop makes current again
++		rz_list_foreach (reg->regset[i].pool, iter, arena) {
++			if (newsize < 1) {
++				RZ_FREE(arena->bytes);
++				arena->size = 0;
++				continue;
++			}
+ 			ut8 *buf = realloc(arena->bytes, newsize);
+ 			if (buf) {
+ 				arena->size = newsize;
+@@ -287,37 +286,28 @@ RZ_API void rz_reg_arena_zero(RzReg *reg, RzRegisterType type) {
+ 	}
+ }
+ 
+-RZ_API ut8 *rz_reg_arena_peek(RzReg *reg) {
++RZ_API RzRegArena *rz_reg_arena_peek(RzReg *reg) {
+ 	RzRegSet *regset = rz_reg_regset_get(reg, RZ_REG_TYPE_GPR);
+-	if (!reg || !regset || !regset->arena || (regset->arena->size < 1)) {
+-		return NULL;
+-	}
+-	ut8 *ret = malloc(regset->arena->size);
+-	if (!ret) {
+-		return NULL;
+-	}
+-	memcpy(ret, regset->arena->bytes, regset->arena->size);
+-	return ret;
++	return regset ? rz_reg_arena_dup(regset->arena) : NULL;
+ }
+ 
+-RZ_API void rz_reg_arena_poke(RzReg *reg, const ut8 *ret) {
++/// The bytes of another profile say nothing about the registers of this one, so \p saved has to have its size
++RZ_API void rz_reg_arena_poke(RzReg *reg, const RzRegArena *saved) {
+ 	RzRegSet *regset = rz_reg_regset_get(reg, RZ_REG_TYPE_GPR);
+-	if (!ret || !regset || !regset->arena || !regset->arena->bytes) {
++	if (!saved || !regset || !regset->arena || regset->arena->size != saved->size) {
+ 		return;
+ 	}
+-	memcpy(regset->arena->bytes, ret, regset->arena->size);
++	memcpy(regset->arena->bytes, saved->bytes, saved->size);
+ }
+ 
+-RZ_API ut8 *rz_reg_arena_dup(RzReg *reg, const ut8 *source) {
+-	RzRegSet *regset = rz_reg_regset_get(reg, RZ_REG_TYPE_GPR);
+-	if (!reg || !regset || !regset->arena || (regset->arena->size < 1)) {
++RZ_API RzRegArena *rz_reg_arena_dup(const RzRegArena *source) {
++	if (!source || source->size < 1) {
+ 		return NULL;
+ 	}
+-	ut8 *ret = malloc(regset->arena->size);
+-	if (!ret) {
+-		return NULL;
++	RzRegArena *ret = rz_reg_arena_new(source->size);
++	if (ret) {
++		memcpy(ret->bytes, source->bytes, source->size);
+ 	}
+-	memcpy(ret, source, regset->arena->size);
+ 	return ret;
+ }
+ 
+diff --git a/librz/reg/profile.c b/librz/reg/profile.c
+index d40f6cd..2b6ae3e 100644
+--- a/librz/reg/profile.c
++++ b/librz/reg/profile.c
+@@ -425,26 +425,55 @@ RZ_API bool rz_reg_set_reg_profile(RZ_BORROW RzReg *reg) {
+ 	return true;
+ }
+ 
++/// Exchanges the registers of \p a and \p b, the values stay where they are
++static void swap_registers(RzReg *a, RzReg *b) {
++#define SWAP(type, field) \
++	do { \
++		type tmp = a->field; \
++		a->field = b->field; \
++		b->field = tmp; \
++	} while (0)
++	SWAP(char *, reg_profile_str);
++	SWAP(char *, reg_profile_cmt);
++	SWAP(RzRegProfile, reg_profile);
++	SWAP(RzList *, allregs);
++	for (size_t i = 0; i < RZ_REG_NAME_LAST; i++) {
++		SWAP(RzRegItem *, by_role[i]);
++	}
++	for (size_t i = 0; i < RZ_REG_TYPE_LAST; i++) {
++		SWAP(RzList *, regset[i].regs);
++		SWAP(HtSP *, regset[i].ht_regs);
++	}
++#undef SWAP
++}
++
+ /**
+- * \brief Parses a register profile string and sets up all registers accordingly in \p reg.
++ * \brief Puts the registers of \p reg aside and takes those of \p profile_str back when they were in use before.
+  *
+- * \param reg The RzReg struct which should hold the register data.
+- * \param profile The register profile string.
+- * \return false On failure;
+- * \return true On success.
++ * A hint for other bits changes the profile in the middle of a command, where operations and callers
++ * still hold items and names of the old one.
+  */
+-RZ_API bool rz_reg_set_profile_string(RZ_NONNULL RzReg *reg, RZ_NONNULL const char *profile_str) {
+-	rz_return_val_if_fail(reg && profile_str, false);
+-	// Same profile, no need to change
+-	if (reg->reg_profile_str && !strcmp(reg->reg_profile_str, profile_str)) {
+-		return true;
++static bool exchange_registers(RzReg *reg, const char *profile_str) {
++	RzReg *other;
++	RzListIter *it;
++	rz_list_foreach (reg->others, it, other) {
++		if (other->reg_profile_str && !strcmp(other->reg_profile_str, profile_str)) {
++			swap_registers(reg, other);
++			return true;
++		}
++	}
++	other = RZ_NEW0(RzReg);
++	if (other) {
++		swap_registers(reg, other);
++		rz_list_append(reg->others, other);
+ 	}
++	return false;
++}
+ 
+-	// we should reset all the arenas before setting the new reg profile
+-	rz_reg_arena_pop(reg);
++/// Reads the registers of \p profile_str into \p reg.
++static bool read_registers(RzReg *reg, const char *profile_str) {
+ 	// Purge the old registers
+ 	rz_reg_free_internal(reg, true);
+-	rz_reg_arena_shrink(reg);
+ 
+ 	// Cache the profile string
+ 	reg->reg_profile_str = rz_str_dup(profile_str);
+@@ -472,6 +501,33 @@ RZ_API bool rz_reg_set_profile_string(RZ_NONNULL RzReg *reg, RZ_NONNULL const ch
+ 		RZ_LOG_WARN("Could not set reg profile.\n");
+ 		return false;
+ 	}
++	rz_reg_reindex(reg);
++	return true;
++}
++
++/**
++ * \brief Parses a register profile string and sets up all registers accordingly in \p reg.
++ *
++ * \param reg The RzReg struct which should hold the register data.
++ * \param profile The register profile string.
++ * \return false On failure;
++ * \return true On success.
++ */
++RZ_API bool rz_reg_set_profile_string(RZ_NONNULL RzReg *reg, RZ_NONNULL const char *profile_str) {
++	rz_return_val_if_fail(reg && profile_str, false);
++	// Same profile, no need to change
++	if (reg->reg_profile_str && !strcmp(reg->reg_profile_str, profile_str)) {
++		return true;
++	}
++
++	// we should reset all the arenas before setting the new reg profile
++	rz_reg_arena_pop(reg);
++	rz_reg_arena_shrink(reg);
++	rz_list_free(reg->roregs);
++	reg->roregs = NULL;
++	if (!exchange_registers(reg, profile_str) && !read_registers(reg, profile_str)) {
++		return false;
++	}
+ 
+ 	reg->size = 0;
+ 	for (ut32 i = 0; i < RZ_REG_TYPE_LAST; i++) {
+@@ -484,7 +540,6 @@ RZ_API bool rz_reg_set_profile_string(RZ_NONNULL RzReg *reg, RZ_NONNULL const ch
+ 	rz_reg_fit_arena(reg);
+ 	// dup the last arena to allow regdiffing
+ 	rz_reg_arena_push(reg);
+-	rz_reg_reindex(reg);
+ 	return true;
+ }
+ 
+diff --git a/librz/reg/reg.c b/librz/reg/reg.c
+index 51461f4..e34ea87 100644
+--- a/librz/reg/reg.c
++++ b/librz/reg/reg.c
+@@ -211,15 +211,9 @@ RZ_API void rz_reg_free_internal(RzReg *reg, bool init) {
+ 	for (i = 0; i < RZ_REG_TYPE_LAST; i++) {
+ 		ht_sp_free(reg->regset[i].ht_regs);
+ 		reg->regset[i].ht_regs = NULL;
+-		if (!reg->regset[i].pool) {
+-			continue;
+-		}
+-		if (init) {
+-			rz_list_free(reg->regset[i].regs);
+-			reg->regset[i].regs = rz_list_newf((RzListFree)rz_reg_item_free);
+-		} else {
+-			rz_list_free(reg->regset[i].regs);
+-			reg->regset[i].regs = NULL;
++		rz_list_free(reg->regset[i].regs);
++		reg->regset[i].regs = init ? rz_list_newf((RzListFree)rz_reg_item_free) : NULL;
++		if (!init && reg->regset[i].pool) {
+ 			// Ensure arena is freed and its registered in the pool
+ 			if (!rz_list_delete_val(reg->regset[i].pool, reg->regset[i].arena)) {
+ 				rz_reg_arena_free(reg->regset[i].arena);
+@@ -281,6 +275,7 @@ RZ_API RzRegItem *rz_reg_index_get(RzReg *reg, int idx) {
+ RZ_API void rz_reg_free(RzReg *reg) {
+ 	if (reg) {
+ 		rz_reg_free_internal(reg, false);
++		rz_list_free(reg->others);
+ 		free(reg);
+ 	}
+ }
+@@ -292,6 +287,7 @@ RZ_API RzReg *rz_reg_new(void) {
+ 	if (!reg) {
+ 		return NULL;
+ 	}
++	reg->others = rz_list_newf((RzListFree)rz_reg_free);
+ 	for (i = 0; i < RZ_REG_TYPE_LAST; i++) {
+ 		arena = rz_reg_arena_new(0);
+ 		if (!arena) {
+diff --git a/librz/search/search.c b/librz/search/search.c
+index c9f1199..9520fab 100644
+--- a/librz/search/search.c
++++ b/librz/search/search.c
+@@ -639,33 +639,48 @@ failure:
+ 	return false;
+ }
+ 
+-static RzList /*<RzInterval *>*/ *assemble_search_window_list(RzList /*<RzIOMap *>*/ *search_in, RzSearchOpt *opt) {
+-	rz_return_val_if_fail(search_in && opt && opt->element_size, NULL);
++// at most RZ_SEARCH_MAX_WINDOWS from the place that next and done show, and moves them on.
++static RzList /*<RzInterval *>*/ *next_search_windows(RzListIter /*<RzIOMap *>*/ **next, ut64 *done, const RzSearchOpt *opt) {
+ 	RzList *list = rz_list_newf(free);
+ 	if (!list) {
+ 		return NULL;
+ 	}
+-
+-	RzIOMap *map;
+-	RzListIter *iter;
+-	rz_list_foreach (search_in, iter, map) {
+-		ut64 start = map->itv.addr;
+-		ut64 end = start + map->itv.size;
+-		for (ut64 chunk_begin = start; chunk_begin < end; chunk_begin += opt->chunk_size) {
+-			ut64 window_size = opt->chunk_size + opt->element_size - 1;
+-			if (chunk_begin + window_size > end) {
+-				window_size = end - chunk_begin;
+-			}
+-
+-			RzInterval *window = RZ_NEW0(RzInterval);
+-			window->addr = chunk_begin;
+-			window->size = window_size;
+-			rz_list_append(list, window);
++	while (*next && rz_list_length(list) < RZ_SEARCH_MAX_WINDOWS) {
++		const RzIOMap *map = rz_list_val(*next);
++		const ut64 left = map->itv.size - *done;
++		if (!left) {
++			*next = rz_list_next(*next);
++			*done = 0;
++			continue;
+ 		}
++		RzInterval *window = RZ_NEW0(RzInterval);
++		if (!window) {
++			rz_list_free(list);
++			return NULL;
++		}
++		window->addr = map->itv.addr + *done;
++		window->size = RZ_MIN(opt->chunk_size + opt->element_size - 1, left);
++		rz_list_append(list, window);
++		*done += RZ_MIN(opt->chunk_size, left);
+ 	}
+ 	return list;
+ }
+ 
++// a map can claim far more than there is to read (damaged header, empty file): the windows are made in parts,
++// and the first one that can't be read ends the search.
++static bool search_windows(search_ctx_t *ctx, const RzList /*<RzIOMap *>*/ *search_in) {
++	rz_return_val_if_fail(ctx->opt->element_size, false);
++	RzListIter *next = rz_list_head(search_in);
++	ut64 done = 0;
++	bool ok = true;
++	while (ok && next && rz_atomic_bool_get(ctx->loop)) {
++		RzList *windows = next_search_windows(&next, &done, ctx->opt);
++		ok = windows && rz_th_iterate_list(windows, search_iterator_io_map_cb, ctx->opt->max_threads, ctx);
++		rz_list_free(windows);
++	}
++	return ok;
++}
++
+ static bool perform_sanity_checks(
+ 	RZ_BORROW RZ_NONNULL RzSearchOpt *opt,
+ 	RZ_BORROW RZ_NONNULL RzSearchCollection *col) {
+@@ -706,7 +721,6 @@ RZ_API RZ_OWN RzList /*<RzSearchHit *>*/ *rz_search_on_io(
+ 	RzList *results = NULL;
+ 	RzThreadQueue *hits = NULL;
+ 	RzThreadQueue *intervals = NULL;
+-	RzList /* RzInterval */ *windows = NULL;
+ 	RzThread *cancel_th = NULL;
+ 
+ 	if (!perform_sanity_checks(opt, col)) {
+@@ -731,14 +745,6 @@ RZ_API RZ_OWN RzList /*<RzSearchHit *>*/ *rz_search_on_io(
+ 		return NULL;
+ 	}
+ 
+-	windows = assemble_search_window_list(search_in, opt);
+-	if (!windows) {
+-		RZ_LOG_ERROR("search: Could not prepare search window queue.\n");
+-		rz_th_queue_free(hits);
+-		rz_th_queue_free(intervals);
+-		return NULL;
+-	}
+-
+ 	ctx.col = col;
+ 	ctx.opt = opt;
+ 	ctx.io = io;
+@@ -755,12 +761,11 @@ RZ_API RZ_OWN RzList /*<RzSearchHit *>*/ *rz_search_on_io(
+ 			rz_th_queue_free(hits);
+ 			rz_th_queue_free(intervals);
+ 			rz_atomic_bool_free(ctx.loop);
+-			rz_list_free(windows);
+ 			return NULL;
+ 		}
+ 	}
+ 
+-	if (!rz_th_iterate_list(windows, search_iterator_io_map_cb, opt->max_threads, &ctx)) {
++	if (!search_windows(&ctx, search_in)) {
+ 		RZ_LOG_ERROR("search: cannot iterate over list.\n");
+ 	} else {
+ 		results = rz_th_queue_pop_all(hits);
+@@ -776,7 +781,6 @@ RZ_API RZ_OWN RzList /*<RzSearchHit *>*/ *rz_search_on_io(
+ 	}
+ 
+ 	rz_th_lock_free(ctx.io_lock);
+-	rz_list_free(windows);
+ 	rz_th_queue_free(hits);
+ 	rz_th_queue_free(intervals);
+ 
+@@ -806,7 +810,6 @@ RZ_API RZ_OWN RzList /*<RzSearchHit *>*/ *rz_search_on_buffer(
+ 	RzList *results = NULL;
+ 	RzThreadQueue *hits = NULL;
+ 	RzThreadQueue *intervals = NULL;
+-	RzList /* RzInterval */ *windows = NULL;
+ 	RzThread *cancel_th = NULL;
+ 
+ 	if (!perform_sanity_checks(opt, col)) {
+@@ -826,7 +829,7 @@ RZ_API RZ_OWN RzList /*<RzSearchHit *>*/ *rz_search_on_buffer(
+ 		return NULL;
+ 	}
+ 
+-	RzList *search_in = rz_list_new();
++	RzList *search_in = rz_list_newf(free);
+ 	if (ranges) {
+ 		RzListIter *it;
+ 		RzInterval *itv;
+@@ -842,20 +845,6 @@ RZ_API RZ_OWN RzList /*<RzSearchHit *>*/ *rz_search_on_buffer(
+ 		map->itv.size = rz_buf_size(buffer);
+ 		rz_list_append(search_in, map);
+ 	}
+-	windows = assemble_search_window_list(search_in, opt);
+-	RzIOMap *map;
+-	RzListIter *iter;
+-	rz_list_foreach (search_in, iter, map) {
+-		RZ_FREE(map);
+-	}
+-	rz_list_free(search_in);
+-
+-	if (!windows) {
+-		RZ_LOG_ERROR("search: Could not prepare search window queue.\n");
+-		rz_th_queue_free(hits);
+-		rz_th_queue_free(intervals);
+-		return NULL;
+-	}
+ 
+ 	ctx.col = col;
+ 	ctx.opt = opt;
+@@ -873,12 +862,12 @@ RZ_API RZ_OWN RzList /*<RzSearchHit *>*/ *rz_search_on_buffer(
+ 			rz_th_queue_free(hits);
+ 			rz_th_queue_free(intervals);
+ 			rz_atomic_bool_free(ctx.loop);
+-			rz_list_free(windows);
++			rz_list_free(search_in);
+ 			return NULL;
+ 		}
+ 	}
+ 
+-	if (!rz_th_iterate_list(windows, search_iterator_io_map_cb, opt->max_threads, &ctx)) {
++	if (!search_windows(&ctx, search_in)) {
+ 		RZ_LOG_ERROR("search: cannot iterate over list.\n");
+ 	} else {
+ 		results = rz_th_queue_pop_all(hits);
+@@ -893,7 +882,7 @@ RZ_API RZ_OWN RzList /*<RzSearchHit *>*/ *rz_search_on_buffer(
+ 	}
+ 
+ 	rz_th_lock_free(ctx.io_lock);
+-	rz_list_free(windows);
++	rz_list_free(search_in);
+ 	rz_th_queue_free(hits);
+ 	rz_th_queue_free(intervals);
+ 	rz_atomic_bool_free(ctx.loop);
+diff --git a/librz/search/search_internal.h b/librz/search/search_internal.h
+index 1a1ad74..026c1c5 100644
+--- a/librz/search/search_internal.h
++++ b/librz/search/search_internal.h
+@@ -47,6 +47,12 @@
+  * Size: 4G
+  */
+ #define RZ_SEARCH_MAX_CHUNK_SIZE             0x100000000ull
++
++/**
++ * \brief The windows that are made at once.
++ */
++#define RZ_SEARCH_MAX_WINDOWS 0x4000
++
+ #define RZ_SEARCH_CANCEL_CHECK_INTERVAL_USEC 100 * 1000
+ 
+ /**
+diff --git a/librz/util/print.c b/librz/util/print.c
+index 88c4cc1..e7929be 100644
+--- a/librz/util/print.c
++++ b/librz/util/print.c
+@@ -892,10 +892,12 @@ RZ_API RZ_OWN char *rz_print_hexdump_str(RZ_NONNULL RzPrint *p, ut64 addr, RZ_NO
+ 					oPrintValue = printValue;
+ 					j += step - 1;
+ 				} else if (base == -8) {
+-					st64 w = rz_read_ble64(buf + j, p->big_endian);
+-					print_cursor_l(sb, p, j, 8);
+-					rz_strbuf_appendf(sb, "%23" PFMT64d " ", w);
+-					print_cursor_r(sb, p, j, 8);
++					if (j + 7 < len) {
++						st64 w = rz_read_ble64(buf + j, p->big_endian);
++						print_cursor_l(sb, p, j, 8);
++						rz_strbuf_appendf(sb, "%23" PFMT64d " ", w);
++						print_cursor_r(sb, p, j, 8);
++					}
+ 					j += 7;
+ 				} else if (base == -1) {
+ 					st8 w = rz_read_ble8(buf + j);
+diff --git a/librz/util/serialize_spaces.c b/librz/util/serialize_spaces.c
+index 6df42eb..d705605 100644
+--- a/librz/util/serialize_spaces.c
++++ b/librz/util/serialize_spaces.c
+@@ -98,7 +98,7 @@ RZ_API bool rz_serialize_spaces_load(RZ_NONNULL Sdb *db, RZ_NONNULL RzSpaces *sp
+ 			goto beach;
+ 		}
+ 		RzSpace *space = rz_spaces_get(spaces, stack_element->str_value);
+-		rz_list_append(spaces->spacestack, space ? space->name : "*");
++		rz_list_append(spaces->spacestack, rz_str_dup(space ? space->name : "*"));
+ 	}
+ 
+ 	rz_spaces_pop(spaces); // current is the top stack element, pop it
+diff --git a/librz/util/spaces.c b/librz/util/spaces.c
+index 65967b9..0228dad 100644
+--- a/librz/util/spaces.c
++++ b/librz/util/spaces.c
+@@ -22,7 +22,7 @@ RZ_API bool rz_spaces_init(RzSpaces *sp, const char *name) {
+ 
+ 	sp->spaces = NULL;
+ 	sp->current = NULL;
+-	sp->spacestack = rz_list_new();
++	sp->spacestack = rz_list_newf(free);
+ 	if (!sp->spacestack) {
+ 		goto fail;
+ 	}
+@@ -177,7 +177,7 @@ RZ_API int rz_spaces_count(RzSpaces *sp, const char *name) {
+ RZ_API bool rz_spaces_push(RzSpaces *sp, const char *name) {
+ 	rz_return_val_if_fail(sp, false);
+ 
+-	rz_list_push(sp->spacestack, sp->current ? sp->current->name : "*");
++	rz_list_push(sp->spacestack, rz_str_dup(sp->current ? sp->current->name : "*"));
+ 	rz_spaces_set(sp, name);
+ 	return true;
+ }
+@@ -190,6 +190,7 @@ RZ_API bool rz_spaces_pop(RzSpaces *sp) {
+ 
+ 	RzSpace *s = rz_spaces_get(sp, name);
+ 	rz_spaces_set(sp, s ? s->name : NULL);
++	free(name);
+ 	return true;
+ }
+ 
+@@ -220,6 +221,14 @@ RZ_API bool rz_spaces_rename(RzSpaces *sp, const char *oname, const char *nname)
+ 	};
+ 	rz_event_send(sp->event, RZ_SPACE_EVENT_RENAME, &ev);
+ 
++	RzListIter *it;
++	char *stacked;
++	rz_list_foreach (sp->spacestack, it, stacked) {
++		if (!strcmp(stacked, s->name)) {
++			free(stacked);
++			it->val = rz_str_dup(nname);
++		}
++	}
+ 	rz_rbtree_delete(&sp->spaces, (void *)s->name, name_space_cmp, NULL, NULL, NULL);
+ 	free(s->name);
+ 	s->name = rz_str_dup(nname);
