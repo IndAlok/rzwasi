@@ -437,7 +437,7 @@ class RuntimePackageTest(unittest.TestCase):
             compare_builds(first, second)
             with self.assertRaisesRegex(ValueError, 'distinct'):
                 compare_builds(first, first)
-            # Individually valid builds can differ in their metadata.
+            # each build is valid, only the metadata differs.
             import os
             time = (second / 'manifest.json').stat().st_mtime_ns
             self.manifest['source'] = 'b' * 40

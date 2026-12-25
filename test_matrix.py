@@ -632,6 +632,7 @@ class BaselineTests(unittest.TestCase):
             Path(dist, 'rizin.wasm').write_bytes(module + data_section({'types/a.sdb': b'a'}) + code)
             copy = without_data(dist, dict(version='0.10.0', assets={'rizin.js': dict(sha256='1'), 'rz-ax.js': {}}), dist / 'bare')
             self.assertEqual((Path(copy, 'rizin.js').read_bytes(), Path(copy, 'rizin.wasm').read_bytes()), (b'var glue;', module + code + empty))
+            self.assertEqual(Path(copy, 'rizin.js').resolve().parent, copy.resolve())
             self.assertEqual(json.loads(Path(copy, 'manifest.json').read_text())['assets'],
                              {'rizin.js': dict(sha256='1'), 'rizin.wasm': dict(bytes=len(module + code + empty), sha256=digest(module + code + empty))})
 

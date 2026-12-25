@@ -1,4 +1,4 @@
-// Fixture runner for the same C adapter linked into the browser distribution.
+// runs the session functions of the package in a native program.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,8 +36,7 @@ bool __wrap_rz_interrupt_is_breaked(RzInterrupt *intr) {
 	return __real_rz_interrupt_is_breaked(intr);
 }
 
-// Compare a fixed set of handler outcomes with the browser. The length
-// prefix preserves UTF-8, embedded NULs, and output cut inside a character.
+// the length in front keeps zero bytes and output that ends inside a character.
 static int command_contract(int id) {
 	static const struct {
 		const char *cmd;
