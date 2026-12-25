@@ -1,5 +1,5 @@
 diff --git a/librz/core/canalysis.c b/librz/core/canalysis.c
-index 6425f6c..43b2806 100644
+index cdd01fa..7a803d0 100644
 --- a/librz/core/canalysis.c
 +++ b/librz/core/canalysis.c
 @@ -880,9 +880,13 @@ static int core_analysis_fcn(RzCore *core, ut64 at, ut64 from, int reftype, int
@@ -41,6 +41,15 @@ index 6425f6c..43b2806 100644
  error:
  	rz_analysis_le_addr_pair_reset(core->analysis);
  	// ugly hack to free fcn
+@@ -1430,7 +1444,7 @@ static bool is_skippable_addr(RzCore *core, ut64 addr) {
+ 		return false;
+ 	}
+ 	if (fcn->addr == addr) {
+-		return true;
++		return !fcn->stopped;
+ 	}
+ 	const RzList *flags = rz_flag_get_list(core->flags, addr);
+ 	return !(flags && rz_list_find(flags, fcn, find_sym_flag, NULL));
 @@ -1499,6 +1513,10 @@ RZ_API int rz_core_analysis_fcn(RzCore *core, ut64 at, ut64 from, int reftype, i
  			if (reftype == RZ_ANALYSIS_XREF_TYPE_CALL && fcn->type == RZ_ANALYSIS_FCN_TYPE_LOC) {
  				function_rename(core->flags, fcn);
@@ -53,7 +62,7 @@ index 6425f6c..43b2806 100644
  			return 0; // already analyzed function
  		}
 diff --git a/librz/core/cesil.c b/librz/core/cesil.c
-index 7d7b8fe..4081771 100644
+index 7d7b8fe..30c8645 100644
 --- a/librz/core/cesil.c
 +++ b/librz/core/cesil.c
 @@ -1155,9 +1155,6 @@ static inline bool get_next_i(IterCtx *ctx, size_t *next_i) {
@@ -66,12 +75,23 @@ index 7d7b8fe..4081771 100644
  				return false;
  			}
  			ctx->cur_bb = rz_list_val(bbit);
-@@ -1530,6 +1527,15 @@ RZ_API void rz_core_analysis_esil(RzCore *core, ut64 addr, ut64 size, RZ_NULLABL
+@@ -1266,8 +1263,10 @@ RZ_API void rz_core_analysis_esil(RzCore *core, ut64 addr, ut64 size, RZ_NULLABL
+ 
+ 	IterCtx ictx = { core, start, end, fcn, NULL };
+ 	size_t i = 0;
++	bool stopped = false;
+ 	do {
+ 		if (estate->analysis_stop || rz_interrupt_is_breaked(core->intr)) {
++			stopped = true;
+ 			break;
+ 		}
+ 		size_t i_old = i;
+@@ -1530,6 +1529,15 @@ RZ_API void rz_core_analysis_esil(RzCore *core, ut64 addr, ut64 size, RZ_NULLABL
  		}
  	} while (get_next_i(&ictx, &i));
  #undef CHECKREF
-+	// a walk that ends early still holds the registers of each block before the current one
-+	if (ictx.path) {
++	// after a stop the registers of each block before the current one are still there
++	if (stopped && ictx.path) {
 +		for (ut32 left = rz_list_length(ictx.path); left > 1; left--) {
 +			rz_reg_arena_pop(rreg);
 +		}
@@ -83,7 +103,7 @@ index 7d7b8fe..4081771 100644
  	esil->cb.hook_mem_write = NULL;
  	esil->cb.hook_reg_write = NULL;
 diff --git a/librz/include/rz_analysis.h b/librz/include/rz_analysis.h
-index daf939e..7bb4f16 100644
+index 33a1e1a..8a5bcb0 100644
 --- a/librz/include/rz_analysis.h
 +++ b/librz/include/rz_analysis.h
 @@ -176,6 +176,7 @@ typedef struct rz_analysis_function_t {
