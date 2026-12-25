@@ -319,6 +319,7 @@ every answer is compared byte for byte with the one of the official program. `--
 | `reports` | the packaged program (`matrix`), a browser session (`session`) and the native adapter (`adapter`). they answer the same reports as text and JSON on opening, after `aa`, `aaa`, `aaaa` and another `aaa`, with searches, charts and every function. on some files also what an analysis says while it runs (`progress`), and for one WebAssembly file whether the browser finds the functions and instructions that were written into it (`known`) |
 | `facts` | the stated facts against each engine, because both can agree on something wrong. it runs with `reports` |
 | `targets` | random bytes, decoded for every architecture, width, byte order and processor. it runs with `reports` |
+| `plugins` | every hash on five ranges, every cipher and encoding with a key, both ways, known, long and broken names for every demangler, and every parser of pseudo code on random bytes and on the first functions of each sample. it runs with `reports`. `plugins.py` has the questions, and `facts` compares each engine with the examples of the standards and with the checksums of python |
 | `edits` | names, comments, flags, marks, types, hints, variables and references set by hand, the reports that show them, the saved project and the same reports after loading it |
 | `resume` | a project saved after `aa`, loaded again and analyzed further |
 | `debug` | debug information with full source paths, of a file opened at another base, and after a command that crashes the pinned release |

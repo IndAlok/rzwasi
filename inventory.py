@@ -64,6 +64,8 @@ def subject(suite, cmd, row, sample=None):
         return 'abi/rzweb_autocomplete'
     if suite == 'targets':
         return 'architecture/' + cmd.split()[0]
+    if suite == 'plugins':
+        return 'plugin.' + '/'.join(cmd.split()[:2])
     if suite in ('program', 'opened'):
         return 'plugin.binary/' + READERS[sample]
     return 'command/' + row.get('command', cmd.split()[0])
@@ -125,7 +127,7 @@ def classify(key, wasm, native, checks):
         return 'regression', 'Native and browser results differ: ' + listed(check['command'] for check in by['different'])
     if wasm is None:
         return 'unsupported', 'Absent from the compiled browser profile'
-    if kind == 'plugin.debugger' or name in ('!', '!!', 'L', 'L-') and kind == 'command':
+    if kind in ('plugin.debugger', 'plugin.language') or name in ('!', '!!', 'L', 'L-') and kind == 'command':
         return 'unsupported', HOST
     if refusal := next((check['reason'] for check in by['unavailable'] if 'reason' in check), None):
         return 'unsupported', refusal
@@ -174,6 +176,10 @@ NOT_PACKAGED = {
 
 def records(wasm, native, proofs, manifest, build, functions):
     rows = {}
+    # these two plug-ins are nothing but their commands.
+    for name in ('dex', 'java'):
+        proofs['plugin.core/' + name] = [check for key in wasm if key.startswith('command/' + name) for check in proofs.get(key, [])
+                                         if check['status'] != 'unavailable']
     for key in sorted(wasm.keys() | native.keys()):
         checks = proofs.get(key, [])
         status, reason = classify(key, wasm.get(key), native.get(key), checks)
