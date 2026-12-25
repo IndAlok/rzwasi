@@ -58,5 +58,5 @@ speed-graphs.patch
 speed-patterns.patch
 empty-sections.patch
 dos-last-page.patch
-temporary-target.patch
 analysis-stops.patch
+search-windows.patch
