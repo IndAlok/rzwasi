@@ -634,6 +634,8 @@ const checks = {
     rz.text('fl=');
     assert.equal(rz.text('pb 8 65536 @ main - 8192').trim(), '01010101');
     for (const command of ['cu 0x10', 'abll', '?**', 'aaS', 'aaS', 'afb- @ 0']) rz.run(command);
+    // without a trace the list of its instructions was taken from the first bytes of the memory.
+    assert.match(rz.log('dte-*'), /no ESIL trace/);
     // more bars than bytes.
     rz.raw('/two', Uint8Array.from([0, 255]), 'x86', 64, '0');
     for (const kind of '0Fpz') {
@@ -1598,6 +1600,12 @@ const checks = {
     assert.match(rz.text('aflj'), /sym\.inc\(int64_t count\);/);
   },
   'project-types'(rz) {
+    // a function with variable arguments forgot that when it was saved.
+    rz.open('/tiny', readFileSync(sample));
+    rz.text('e io.cache=true; wx 84c0c3 @ main; af @ main');
+    rz.restore('/tiny');
+    rz.text('Ps /again.rzdb');
+    assert.match(rz.text('cat /again.rzdb'), /"name":"main",.*"variadic":true/);
     rz.open('/tiny', readFileSync(sample));
     rz.text('aa');
     for (const type of [

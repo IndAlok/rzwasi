@@ -5,7 +5,8 @@ import unittest
 
 from commands import with_plain_names
 from compare import REGISTER
-from inventory import (HOST, subject, architecture_records, assertions, assign, classify, compare_previous, comparisons, coverage, declarations,
+import released
+from inventory import (HOST, KNOWN, subject, architecture_records, assertions, assign, classify, compare_previous, comparisons, coverage, declarations,
                        records, totals)
 from verify_runtime import TOOLS
 
@@ -70,6 +71,11 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(classify('command/dc', {}, {}, [check('unavailable', reason='No process.')]), ('unsupported', 'No process.'))
         for key in ('command/!', 'command/L', 'plugin.debugger/native'):
             self.assertEqual(classify(key, {}, {}, []), ('unsupported', HOST))
+
+    def test_a_command_that_nothing_shows_has_its_reason(self):
+        nothing = [check('unavailable', 'flush')]
+        self.assertEqual(classify('command/flush', {}, {}, nothing), ('unverified', 'Only empties the output buffer'))
+        self.assertEqual(classify('command/fe', {}, {}, nothing)[1], 'No example prints or changes anything in either engine')
 
     def test_rows_by_item(self):
         rows = [cell('matrix', 'open', 'pd 8'), cell('session', 'aa', 'pd 8'), cell('session', 'open', 'pd 8'),
@@ -139,6 +145,51 @@ class InventoryTests(unittest.TestCase):
             recovered = {'command/ij': dict(now, family='command.i', interface='session')}
             compare_previous(next_build, 'stock', recovered)
             self.assertEqual(recovered['command/ij']['status'], now['status'])
+
+    def test_a_loss_needs_its_reason(self):
+        row = lambda key, status, **more: {key: dict(family='command.i', interface='session', status=status, reason='', **more)}
+        old = {**row('command/ij', 'partial'), **row('command/il', 'unverified'), **row('command/iq', 'verified')}
+        previous = dict(schema=1, variant='stock', build='A', items=old)
+        now = lambda: {**row('command/ij', 'unverified', present=True), **row('command/iq', 'verified', present=True), **row('command/new', 'unverified', present=True)}
+        rows = now()
+        changes = compare_previous(previous, 'stock', rows, {})
+        self.assertEqual(changes, {'command/ij': 'partial -> unverified', 'command/il': 'removed', 'command/new': 'added'})
+        self.assertEqual([key for key in rows if rows[key]['status'] == 'regression'], ['command/ij', 'command/il'])
+        rows, known = now(), {'command/ij': 'It prints nothing now', 'command/il': 'It has another name'}
+        self.assertEqual(compare_previous(previous, 'stock', rows, known)['command/il'], 'removed, It has another name')
+        self.assertEqual((rows['command/ij']['status'], rows['command/ij']['reason']), ('unverified', 'It prints nothing now'))
+        self.assertEqual((rows['command/il']['status'], rows['command/il']['present']), ('unsupported', False))
+        # a name that is no longer needed has to go, one of the other variant does not matter.
+        with self.assertRaisesRegex(ValueError, 'command/iq'):
+            compare_previous(previous, 'stock', now(), {**known, 'command/iq': 'nothing'})
+        compare_previous(previous, 'stock', now(), {**known, 'setting/jsdec': 'nothing'})
+
+    def test_a_release_is_kept_in_short(self):
+        declared = dict(summary='a')
+        rows = {'command/ij': dict(family='command.i', interface='session', status='verified', present=True, declaration=declared),
+                'data/types/x': dict(family='data.types', interface='distribution', status='verified'),
+                'tool/rz-ax': dict(family='tools', interface='cli', status='unsupported'),
+                'plugin.io/gone': dict(family='plugin.io', interface='session', status='unsupported', present=False)}
+        inventory = dict(schema=1, version='1', source='s', variant='stock', build='A', items=rows)
+        with TemporaryDirectory() as folder:
+            path = Path(folder, 'released.json')
+            path.write_text(json.dumps(dict(stock=released.keep(inventory))))
+            before = released.load(path, 'stock')
+            with self.assertRaisesRegex(ValueError, 'jsdec'):
+                released.load(path, 'jsdec')
+        self.assertEqual((before['variant'], before['build'], list(before['items'])), ('stock', 'A', ['command/ij', 'data/types/x', 'tool/rz-ax']))
+        for key, row in before['items'].items():
+            self.assertEqual((row['family'], row['interface'], row['status']), tuple(rows[key][name] for name in ('family', 'interface', 'status')))
+        del rows['plugin.io/gone']
+        self.assertEqual(compare_previous(before, 'stock', dict(rows), {}), {})
+        changed = {**rows, 'command/ij': dict(rows['command/ij'], declaration=dict(summary='b'))}
+        self.assertEqual(compare_previous(before, 'stock', changed, {}), {'command/ij': 'declaration changed'})
+        with self.assertRaisesRegex(ValueError, 'command/ij'):
+            released.keep(dict(inventory, items={'command/ij': dict(rows['command/ij'], status='regression')}))
+
+    def test_named_losses_are_in_the_last_release(self):
+        kept = json.loads(released.FILE.read_text())
+        self.assertEqual(sorted(KNOWN.keys() - set().union(*(kept[variant]['items'] for variant in kept))), [])
 
     def test_evidence_requires_same_build_fixture_and_coverage(self):
         with TemporaryDirectory() as name:

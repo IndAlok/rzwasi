@@ -11,7 +11,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from package_runtime import LICENSES, ROOT, digest
-from verify_runtime import FILES, verify
+from verify_runtime import FILES, INVENTORY, verify
 
 ENGINE = ('rizin.js', 'rizin.wasm', 'manifest.json', LICENSES)
 BRANCH = 'refs/heads/gh-pages'
@@ -38,6 +38,13 @@ def stage(dist, site, limit):
             shutil.copyfile(dist / name, engine / name)
         elif digest(engine / name) != digest(dist / name):
             raise ValueError(f'published engine has another {name}: {engine.name}')
+    # the first comparison of an engine stays, because a page names the digest of the one it was built with.
+    report = dist / INVENTORY
+    if report.exists():
+        kept = engine / INVENTORY
+        if not kept.exists():
+            shutil.copyfile(report, kept)
+        shutil.copyfile(kept, channel / INVENTORY)
     size = sum(path.stat().st_size for path in site.rglob('*') if path.is_file() and '.git' not in path.parts)
     if size > limit:
         kept = ', '.join(f'engine/{path.name}' for path in sorted(engine.parent.iterdir()))
