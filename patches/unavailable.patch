@@ -1,0 +1,490 @@
+diff --git a/librz/cons/cons.c b/librz/cons/cons.c
+index 3f1c26b..e290bd3 100644
+--- a/librz/cons/cons.c
++++ b/librz/cons/cons.c
+@@ -377,7 +377,7 @@ RZ_API int rz_cons_get_cur_line() {
+ 	}
+ 	curline = info.dwCursorPosition.Y - info.srWindow.Top;
+ #endif
+-#if __UNIX__
++#if __UNIX__ && !defined(__EMSCRIPTEN__) // there is no terminal that would answer
+ 	char buf[8];
+ 	struct termios save, raw;
+ 	// flush the Arrow keys escape keys which was messing up the output
+diff --git a/librz/cons/hud.c b/librz/cons/hud.c
+index 2d2b598..4b41757 100644
+--- a/librz/cons/hud.c
++++ b/librz/cons/hud.c
+@@ -20,7 +20,7 @@ RZ_API char *rz_cons_hud_file(RZ_NONNULL RZ_BORROW RzCons *cons, const char *f)
+ // the lines starting with # )
+ RZ_API char *rz_cons_hud_string(RZ_NONNULL RZ_BORROW RzCons *cons, const char *s) {
+ 	if (!rz_cons_is_interactive(cons)) {
+-		eprintf("Hud mode requires scr.interactive=true.\n");
++		RZ_LOG_ERROR("Hud mode requires scr.interactive=true.\n");
+ 		return NULL;
+ 	}
+ 	char *os, *track, *ret, *o = rz_str_dup(s);
+diff --git a/librz/cons/less.c b/librz/cons/less.c
+index 1900ac8..72dfe45 100644
+--- a/librz/cons/less.c
++++ b/librz/cons/less.c
+@@ -13,7 +13,7 @@
+ RZ_API int rz_cons_less_str(RZ_NONNULL RZ_BORROW RzCons *cons, const char *str, const char *exitkeys) {
+ 	rz_return_val_if_fail(cons && str && *str, 0);
+ 	if (!rz_cons_is_interactive(cons)) {
+-		eprintf("Internal less requires scr.interactive=true.\n");
++		RZ_LOG_ERROR("Internal less requires scr.interactive=true.\n");
+ 		return 0;
+ 	}
+ 
+diff --git a/librz/core/cagraph.c b/librz/core/cagraph.c
+index 80eb316..0772033 100644
+--- a/librz/core/cagraph.c
++++ b/librz/core/cagraph.c
+@@ -76,6 +76,10 @@ RZ_IPI void rz_core_agraph_print_sdb(RzCore *core) {
+ }
+ 
+ RZ_IPI void rz_core_agraph_print_interactive(RzCore *core) {
++	if (!rz_cons_is_interactive(core->cons)) {
++		RZ_LOG_ERROR("core: interactive graph mode requires scr.interactive=true.\n");
++		return;
++	}
+ 	RzANode *ran = rz_agraph_get_first_node(core->graph);
+ 	if (!ran) {
+ 		RZ_LOG_ERROR("core: this graph contains no nodes\n");
+diff --git a/librz/core/cconfig.c b/librz/core/cconfig.c
+index af2a148..0db040c 100644
+--- a/librz/core/cconfig.c
++++ b/librz/core/cconfig.c
+@@ -811,6 +811,12 @@ static bool cb_cfgdebug(void *user, void *data) {
+ 		return false;
+ 	}
+ 	bool is_debug = node->i_value;
++#if __EMSCRIPTEN__
++	if (is_debug) {
++		RZ_LOG_ERROR("Live debugging is not available in this build.\n");
++		return false;
++	}
++#endif
+ 	if (core->io) {
+ 		rz_config_set_b(core->config, "io.va", !is_debug);
+ 	}
+@@ -2188,6 +2194,13 @@ static bool cb_scr_bgfill(void *user, void *data) {
+ static bool cb_scrint(void *user, void *data) {
+ 	RzCore *core = (RzCore *)user;
+ 	RzConfigNode *node = (RzConfigNode *)data;
++#if __EMSCRIPTEN__
++	if (node->i_value) {
++		// a view that waits for a key would never return
++		RZ_LOG_ERROR("Interactive views are not available in this build.\n");
++		return false;
++	}
++#endif
+ 	core->cons->context->is_interactive = node->i_value;
+ 	return true;
+ }
+@@ -3581,7 +3594,11 @@ RZ_API int rz_core_config_init(RzCore *core) {
+ 	SETICB("scr.fix.rows", 0, &cb_fixrows, "Workaround for Linux TTY");
+ 	SETICB("scr.fix.columns", 0, &cb_fixcolumns, "Workaround for Prompt iOS SSH client");
+ 	SETCB("scr.highlight", "", &cb_scrhighlight, "Highlight that word at RzCons level");
++#if __EMSCRIPTEN__
++	SETCB("scr.interactive", "false", &cb_scrint, "Start in interactive mode");
++#else
+ 	SETCB("scr.interactive", "true", &cb_scrint, "Start in interactive mode");
++#endif
+ 	SETCB("scr.bgfill", "false", &cb_scr_bgfill, "Fill background for ascii art when possible");
+ 	SETI("scr.feedback", 1, "Set visual feedback level (1=arrow on jump, 2=every key (useful for videos))");
+ 	SETCB("scr.html", "false", &cb_scrhtml, "Disassembly uses HTML syntax");
+diff --git a/librz/core/cmd/cmd.c b/librz/core/cmd/cmd.c
+index 10ae23d..dd4b952 100644
+--- a/librz/core/cmd/cmd.c
++++ b/librz/core/cmd/cmd.c
+@@ -2748,6 +2748,11 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(grep_stmt) {
+ 	char *specifier_str = rz_cmd_unescape_arg(specifier_str_es, true);
+ 	RZ_LOG_DEBUG("grep_stmt processed specifier: '%s'\n", specifier_str);
+ 	rz_cons_grep_process(cons, specifier_str);
++#if __EMSCRIPTEN__
++	if (cons->context->grep.less || cons->context->grep.hud) {
++		res = RZ_CMD_STATUS_ERROR; // there is no pager
++	}
++#endif
+ 	if (held) {
+ 		pop_filtered(cons);
+ 	}
+diff --git a/librz/core/cmd/cmd_debug.c b/librz/core/cmd/cmd_debug.c
+index f302e62..696e2ef 100644
+--- a/librz/core/cmd/cmd_debug.c
++++ b/librz/core/cmd/cmd_debug.c
+@@ -18,10 +18,23 @@
+ #include "../core_private.h"
+ 
+ // Logged, not printed: the output of a command, JSON for example, is no place for it.
++#if __EMSCRIPTEN__
++#define NOT_DEBUGGING() RZ_LOG_ERROR("Live debugging is not available in this build.\n")
++// there are no other processes to attach to or to signal
++#define CHECK_PROCESSES() \
++	do { \
++		NOT_DEBUGGING(); \
++		return RZ_CMD_STATUS_ERROR; \
++	} while (0)
++#else
++#define NOT_DEBUGGING() RZ_LOG_ERROR("core: Debugging is not enabled. Run 'ood' first.\n")
++#define CHECK_PROCESSES()
++#endif
++
+ #define CMD_CHECK_DEBUG_DEAD(core) \
+ 	do { \
+ 		if (rz_debug_is_dead(core->dbg)) { \
+-			RZ_LOG_ERROR("core: Debugging is not enabled. Run 'ood' first.\n"); \
++			NOT_DEBUGGING(); \
+ 			return RZ_CMD_STATUS_ERROR; \
+ 		} \
+ 	} while (0)
+@@ -1778,6 +1791,7 @@ static void debug_trace_calls(RzCore *core, ut64 from, ut64 to, ut64 final_addr)
+ 
+ // dsu
+ RZ_IPI RzCmdStatus rz_cmd_debug_step_until_handler(RzCore *core, int argc, const char **argv) {
++	CMD_CHECK_DEBUG_DEAD(core);
+ 	rz_reg_arena_swap(core->dbg->reg, true);
+ 	step_until(core, rz_num_math(core->num, argv[1]));
+ 	rz_core_dbg_follow_seek_register(core);
+@@ -1786,6 +1800,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_step_until_handler(RzCore *core, int argc, const
+ 
+ // dsui
+ RZ_IPI RzCmdStatus rz_cmd_debug_step_until_instr_handler(RzCore *core, int argc, const char **argv) {
++	CMD_CHECK_DEBUG_DEAD(core);
+ 	if (!step_until_inst(core, argv[1], false)) {
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+@@ -1795,6 +1810,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_step_until_instr_handler(RzCore *core, int argc,
+ 
+ // dsuir
+ RZ_IPI RzCmdStatus rz_cmd_debug_step_until_instr_regex_handler(RzCore *core, int argc, const char **argv) {
++	CMD_CHECK_DEBUG_DEAD(core);
+ 	if (!step_until_inst(core, argv[1], true)) {
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+@@ -1813,6 +1829,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_step_until_optype_handler(RzCore *core, int argc
+ 
+ // dsue
+ RZ_IPI RzCmdStatus rz_cmd_debug_step_until_esil_handler(RzCore *core, int argc, const char **argv) {
++	CMD_CHECK_DEBUG_DEAD(core);
+ 	step_until_esil(core, argv[1]);
+ 	rz_core_dbg_follow_seek_register(core);
+ 	return RZ_CMD_STATUS_OK;
+@@ -1820,6 +1837,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_step_until_esil_handler(RzCore *core, int argc,
+ 
+ // dsuf
+ RZ_IPI RzCmdStatus rz_cmd_debug_step_until_flag_handler(RzCore *core, int argc, const char **argv) {
++	CMD_CHECK_DEBUG_DEAD(core);
+ 	step_until_flag(core, argv[1]);
+ 	rz_core_dbg_follow_seek_register(core);
+ 	return RZ_CMD_STATUS_OK;
+@@ -1960,10 +1978,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_trace_interactive_handler(RzCore *core, int argc
+ 
+ // dts+
+ RZ_IPI RzCmdStatus rz_cmd_debug_start_trace_session_handler(RzCore *core, int argc, const char **argv) {
+-	if (rz_debug_is_dead(core->dbg)) {
+-		RZ_LOG_ERROR("Cannot start session outside of debug mode, run ood?\n");
+-		return RZ_CMD_STATUS_ERROR;
+-	}
++	CMD_CHECK_DEBUG_DEAD(core);
+ 	if (core->dbg->session) {
+ 		RZ_LOG_ERROR("Session already started\n");
+ 		return RZ_CMD_STATUS_ERROR;
+@@ -3118,6 +3133,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_thread_list_handler(RzCore *core, int argc, cons
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_pid_attach_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_PROCESSES();
+ 	int pid = argc > 1 ? rz_num_math(core->num, argv[1]) : 0;
+ 	if (pid < 0) {
+ 		RZ_LOG_ERROR("Invalid PID %d\n", pid);
+@@ -3134,12 +3150,14 @@ RZ_IPI RzCmdStatus rz_cmd_debug_pid_attach_handler(RzCore *core, int argc, const
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_pid_detach_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_PROCESSES();
+ 	int pid = argc > 1 ? rz_num_math(core->num, argv[1]) : core->dbg->pid;
+ 	rz_debug_detach(core->dbg, pid);
+ 	return RZ_CMD_STATUS_OK;
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_pid_attach_fd_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_PROCESSES();
+ 	if (!core->file || !core->io) {
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+@@ -3149,6 +3167,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_pid_attach_fd_handler(RzCore *core, int argc, co
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_pid_select_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_PROCESSES();
+ 	int pid = rz_num_math(core->num, argv[1]);
+ 	rz_debug_select(core->dbg, pid, core->dbg->tid);
+ 	core->dbg->main_pid = pid;
+@@ -3156,6 +3175,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_pid_select_handler(RzCore *core, int argc, const
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_pid_thread_select_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_PROCESSES();
+ 	int tid = rz_num_math(core->num, argv[1]);
+ 	rz_debug_select(core->dbg, core->dbg->pid, tid);
+ 	return RZ_CMD_STATUS_OK;
+@@ -3194,6 +3214,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_executable_path_handler(RzCore *core, int argc,
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_pid_signal_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_PROCESSES();
+ 	int pid = rz_num_math(core->num, argv[1]);
+ 	int sig = argc > 2 ? rz_num_math(core->num, argv[2]) : 0;
+ 	RZ_LOG_WARN("core: Sending signal '%d' to pid '%d'\n", sig, pid);
+@@ -3217,10 +3238,12 @@ static bool debug_inject_opcode(RzCore *core, const char *opcode) {
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_inject_opcode_handler(RzCore *core, int argc, const char **argv) {
++	CMD_CHECK_DEBUG_DEAD(core);
+ 	return bool2status(debug_inject_opcode(core, argv[1]));
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_inject_assembly_handler(RzCore *core, int argc, const char **argv) {
++	CMD_CHECK_DEBUG_DEAD(core);
+ 	RzAsmCode *acode;
+ 	rz_asm_set_pc(core->rasm, core->offset);
+ 	acode = rz_asm_massemble(core->rasm, argv[1]);
+@@ -3234,6 +3257,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_inject_assembly_handler(RzCore *core, int argc,
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_inject_egg_handler(RzCore *core, int argc, const char **argv) {
++	CMD_CHECK_DEBUG_DEAD(core);
+ 	RzEgg *egg = core->egg;
+ 	RzBuffer *b;
+ 	const char *asm_arch = rz_config_get(core->config, "asm.arch");
+@@ -3254,6 +3278,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_inject_egg_handler(RzCore *core, int argc, const
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_inject_opcode_restore_handler(RzCore *core, int argc, const char **argv) {
++	CMD_CHECK_DEBUG_DEAD(core);
+ 	rz_reg_arena_push(core->dbg->reg);
+ 	bool result = debug_inject_opcode(core, argv[1]);
+ 	rz_reg_arena_pop(core->dbg->reg);
+@@ -3261,6 +3286,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_inject_opcode_restore_handler(RzCore *core, int
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_inject_syscall_handler(RzCore *core, int argc, const char **argv) {
++	CMD_CHECK_DEBUG_DEAD(core);
+ 	// TODO: Use the API instead of the command
+ 	char *str = rz_core_cmd_str(core, rz_str_newf("gs %s", argv[1]));
+ 	bool result = debug_inject_opcode(core, str);
+@@ -3361,6 +3387,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_core_dump_generate_handler(RzCore *core, int arg
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_wait_handler(RzCore *core, int argc, const char **argv) {
++	CMD_CHECK_DEBUG_DEAD(core);
+ 	int pid = argc > 1 ? rz_num_math(core->num, argv[1]) : core->dbg->pid;
+ 	rz_interrupt_break_push(core->intr, rz_core_static_debug_stop, core->dbg);
+ 	for (; !rz_interrupt_is_breaked(core->intr);) {
+@@ -3464,6 +3491,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_esil_step_until_handler(RzCore *core, int argc,
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_signal_handler(RzCore *core, int argc, const char **argv) {
++	CMD_CHECK_DEBUG_DEAD(core);
+ 	int signum = rz_num_math(core->num, argv[1]);
+ 	rz_debug_kill(core->dbg, core->dbg->pid, core->dbg->tid, signum);
+ 	return RZ_CMD_STATUS_OK;
+diff --git a/librz/core/cmd/cmd_hash.c b/librz/core/cmd/cmd_hash.c
+index c58b902..1522ec8 100644
+--- a/librz/core/cmd/cmd_hash.c
++++ b/librz/core/cmd/cmd_hash.c
+@@ -132,6 +132,11 @@ RZ_IPI RzCmdStatus rz_hash_bang_handler(RzCore *core, int argc, const char **arg
+ 		RZ_LOG_ERROR("No interpreter with name '%s'\n", argv[1]);
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
++#if __EMSCRIPTEN__
++	// each of them starts a program or loads a native library
++	RZ_LOG_ERROR("Interpreters are not available in this build.\n");
++	return RZ_CMD_STATUS_ERROR;
++#endif
+ 	core->lang->cur = p;
+ 	if (argc > 2) {
+ 		if (rz_lang_set_argv(core->lang, argc - 2, (char **)&argv[2])) {
+diff --git a/librz/core/cmd/cmd_interactive.c b/librz/core/cmd/cmd_interactive.c
+index aa351c2..b999d52 100644
+--- a/librz/core/cmd/cmd_interactive.c
++++ b/librz/core/cmd/cmd_interactive.c
+@@ -9,38 +9,41 @@
+ 
+ #include "../core_private.h"
+ 
+-RZ_IPI RzCmdStatus rz_interactive_visual_handler(RzCore *core, int argc, const char **argv) {
+-	if (core->http_up) {
+-		RZ_LOG_ERROR("core->http_up=false.\n");
+-		return RZ_CMD_STATUS_ERROR;
+-	}
++static RzCmdStatus visual(RzCore *core, const char *v_commands) {
+ 	if (!rz_cons_is_interactive(core->cons)) {
+ 		RZ_LOG_ERROR("Visual mode requires scr.interactive=true.\n");
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+-	const char *v_commands = argc > 1 ? argv[1] : "";
+ 	rz_core_visual(core, v_commands);
+ 	return RZ_CMD_STATUS_OK;
+ }
+ 
++RZ_IPI RzCmdStatus rz_interactive_visual_handler(RzCore *core, int argc, const char **argv) {
++	if (core->http_up) {
++		RZ_LOG_ERROR("core->http_up=false.\n");
++		return RZ_CMD_STATUS_ERROR;
++	}
++	return visual(core, argc > 1 ? argv[1] : "");
++}
++
+ RZ_IPI RzCmdStatus rz_interactive_visual_disas_handler(RzCore *core, int argc, const char **argv) {
+-	return rz_core_visual(core, "p");
++	return visual(core, "p");
+ }
+ 
+ RZ_IPI RzCmdStatus rz_interactive_visual_management_handler(RzCore *core, int argc, const char **argv) {
+-	return rz_core_visual(core, "v");
++	return visual(core, "v");
+ }
+ 
+ RZ_IPI RzCmdStatus rz_interactive_visual_emu_handler(RzCore *core, int argc, const char **argv) {
+-	return rz_core_visual(core, "pp");
++	return visual(core, "pp");
+ }
+ 
+ RZ_IPI RzCmdStatus rz_interactive_visual_config_handler(RzCore *core, int argc, const char **argv) {
+-	return rz_core_visual(core, "e");
++	return visual(core, "e");
+ }
+ 
+ RZ_IPI RzCmdStatus rz_interactive_visual_graph_handler(RzCore *core, int argc, const char **argv) {
+-	return rz_core_visual(core, "V");
++	return visual(core, "V");
+ }
+ 
+ RZ_IPI RzCmdStatus rz_interactive_visual_help_handler(RzCore *core, int argc, const char **argv) {
+diff --git a/librz/core/cmd/cmd_open.c b/librz/core/cmd/cmd_open.c
+index 586c80f..16ef5be 100644
+--- a/librz/core/cmd/cmd_open.c
++++ b/librz/core/cmd/cmd_open.c
+@@ -1036,7 +1036,18 @@ RZ_IPI RzCmdStatus rz_reopen_core_handler(RzCore *core, int argc, const char **a
+ 	return status;
+ }
+ 
++#if __EMSCRIPTEN__
++#define CHECK_DEBUGGER() \
++	do { \
++		RZ_LOG_ERROR("Live debugging is not available in this build.\n"); \
++		return RZ_CMD_STATUS_ERROR; \
++	} while (0)
++#else
++#define CHECK_DEBUGGER()
++#endif
++
+ RZ_IPI RzCmdStatus rz_reopen_debug_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_DEBUGGER();
+ 	// TODO: this is bad as we force ourselves to convert arguments to strings.
+ 	//       There should be an API to reopen a file in debug mode and directly
+ 	//       pass args to it.
+@@ -1058,6 +1069,7 @@ RZ_IPI RzCmdStatus rz_reopen_debug_handler(RzCore *core, int argc, const char **
+ }
+ 
+ RZ_IPI RzCmdStatus rz_reopen_debug_file_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_DEBUGGER();
+ 	const char *uri = argv[1];
+ 	ut64 addr = argc > 2 ? rz_num_math(core->num, argv[2]) : 0;
+ 	rz_core_file_reopen_remote_debug(core, uri, addr);
+@@ -1065,6 +1077,7 @@ RZ_IPI RzCmdStatus rz_reopen_debug_file_handler(RzCore *core, int argc, const ch
+ }
+ 
+ RZ_IPI RzCmdStatus rz_reopen_debug_rzrun_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_DEBUGGER();
+ 	char *file = rz_file_temp("rz-run");
+ 	char *s = rz_str_dup(argv[1]);
+ 	rz_config_set(core->config, "dbg.profile", file);
+diff --git a/librz/core/cmd/cmd_quit.c b/librz/core/cmd/cmd_quit.c
+index 91832a1..d31d4e9 100644
+--- a/librz/core/cmd/cmd_quit.c
++++ b/librz/core/cmd/cmd_quit.c
+@@ -38,7 +38,9 @@ static int cmd_Quit(void *data, const char *input) {
+ 	RzCore *core = (RzCore *)data;
+ 	if (input[0] == '!') {
+ 		if (input[1] == '!') {
++#ifndef __EMSCRIPTEN__ // would end every session of the module
+ 			exit(0);
++#endif
+ 			return -2;
+ 		}
+ 		rz_config_set(core->config, "scr.histsave", "false");
+diff --git a/librz/core/cmd/cmd_remote.c b/librz/core/cmd/cmd_remote.c
+index b911345..77e617a 100644
+--- a/librz/core/cmd/cmd_remote.c
++++ b/librz/core/cmd/cmd_remote.c
+@@ -7,6 +7,17 @@
+ #include "rz_core.h"
+ #include <rz_util/rz_num.h>
+ 
++#if __EMSCRIPTEN__
++// there is no other host to reach, and some of these replace the open file before they notice
++#define CHECK_NETWORK() \
++	do { \
++		RZ_LOG_ERROR("Remote sessions are not available in this build.\n"); \
++		return RZ_CMD_STATUS_ERROR; \
++	} while (0)
++#else
++#define CHECK_NETWORK()
++#endif
++
+ // "Rh"
+ RZ_IPI RzCmdStatus rz_remote_webserver_start_fg_handler(RzCore *core, int argc, const char **argv) {
+ 	bool open_browser = RZ_STR_EQ(argv[1], "yes");
+@@ -45,6 +56,7 @@ RZ_IPI RzCmdStatus rz_remote_handler(RzCore *core, int argc, const char **argv)
+ 
+ // "Rg"
+ RZ_IPI RzCmdStatus rz_remote_gdb_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_NETWORK();
+ 	ut32 port = rz_num_math(core->num, argv[1]);
+ 	if (!rz_core_rtr_gdb(core, port, argv[2], argc > 3 ? argv[3] : NULL, false)) {
+ 		return RZ_CMD_STATUS_ERROR;
+@@ -54,6 +66,7 @@ RZ_IPI RzCmdStatus rz_remote_gdb_handler(RzCore *core, int argc, const char **ar
+ 
+ // "Rg!"
+ RZ_IPI RzCmdStatus rz_remote_gdb_debug_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_NETWORK();
+ 	ut32 port = rz_num_math(core->num, argv[1]);
+ 	if (!rz_core_rtr_gdb(core, port, argv[2], argc > 3 ? argv[3] : NULL, true)) {
+ 		return RZ_CMD_STATUS_ERROR;
+@@ -97,6 +110,10 @@ RZ_IPI RzCmdStatus rz_remote_del_handler(RzCore *core, int argc, const char **ar
+ 
+ // "R="
+ RZ_IPI RzCmdStatus rz_remote_open_handler(RzCore *core, int argc, const char **argv) {
++	if (!rz_cons_is_interactive(core->cons)) {
++		RZ_LOG_ERROR("core: a remote session requires scr.interactive=true.\n");
++		return RZ_CMD_STATUS_ERROR;
++	}
+ 	char *args = rz_str_array_join(argv + 1, argc - 1, " ");
+ 	rz_core_rtr_session(core, args);
+ 	free(args);
+@@ -105,6 +122,7 @@ RZ_IPI RzCmdStatus rz_remote_open_handler(RzCore *core, int argc, const char **a
+ 
+ // "R!="
+ RZ_IPI RzCmdStatus rz_remote_mode_enable_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_NETWORK();
+ 	const char *cmdremote = rz_str_trim_dup(argc > 1 ? argv[1] : "0");
+ 	rz_core_rtr_enable(core, cmdremote);
+ 	RZ_FREE(cmdremote);
+diff --git a/librz/debug/debug.c b/librz/debug/debug.c
+index 807c6d6..39822d3 100644
+--- a/librz/debug/debug.c
++++ b/librz/debug/debug.c
+@@ -1736,7 +1736,7 @@ static bool debug_is_not_remote_debugger(RzDebug *dbg) {
+ 
+ RZ_API bool rz_debug_is_dead(RzDebug *dbg) {
+ 	if (!dbg->cur) {
+-		return false;
++		return true;
+ 	}
+ 	// workaround for debug.io.. should be generic
+ 	if (!strcmp(dbg->cur->name, "io")) {
