@@ -361,7 +361,7 @@ index 07fb95b..64e088c 100644
  
  	pj_ka(j, "bbs");
  	rz_pvector_foreach (function->bbs, vit) {
-@@ -1176,12 +1202,24 @@ enum {
+@@ -1176,12 +1202,30 @@ enum {
  	FUNCTION_FIELD_BP_FRAME,
  	FUNCTION_FIELD_BP_OFF,
  	FUNCTION_FIELD_NORETURN,
@@ -373,20 +373,26 @@ index 07fb95b..64e088c 100644
  	FUNCTION_FIELD_LABELS
  };
  
-+static bool has_automatic_name(char *name) {
++static bool has_automatic_name(const RzAnalysisFunction *function) {
++	char *name = function->name;
 +	static const char *const prefixes[] = { "entry.", "method.", "flirt.", "stub.", "case.", "section.", "segment.", "reloc." };
 +	for (size_t i = 0; i < RZ_ARRAY_SIZE(prefixes); i++) {
 +		if (rz_str_startswith(name, prefixes[i])) {
 +			return true;
 +		}
 +	}
-+	return !strcmp(name, "main") || !strcmp(name, "entry0") || rz_analysis_function_is_autonamed(name);
++	// the functions of a compiled lua file are proto1, proto2... and __index, __len...
++	if (function->type == RZ_ANALYSIS_FCN_TYPE_IMP && rz_str_startswith(name, "__")) {
++		return true;
++	}
++	return !strcmp(name, "main") || (rz_str_startswith(name, "entry") && rz_str_isnumber(name + 5)) ||
++		(rz_str_startswith(name, "proto") && rz_str_isnumber(name + 5)) || rz_analysis_function_is_autonamed(name);
 +}
 +
  static bool function_load_cb(void *user, const SdbKv *kv) {
  	RzSerializeAnalysisFunctionLoadCtx *ctx = user;
  
-@@ -1271,6 +1309,12 @@ static bool function_load_cb(void *user, const SdbKv *kv) {
+@@ -1271,6 +1315,12 @@ static bool function_load_cb(void *user, const SdbKv *kv) {
  			}
  			noreturn = child->num.u_value ? true : false;
  			break;
@@ -399,19 +405,19 @@ index 07fb95b..64e088c 100644
  		case FUNCTION_FIELD_BBS: {
  			if (child->type != RZ_JSON_ARRAY) {
  				break;
-@@ -1336,6 +1380,11 @@ static bool function_load_cb(void *user, const SdbKv *kv) {
+@@ -1336,6 +1386,11 @@ static bool function_load_cb(void *user, const SdbKv *kv) {
  			break;
  	})
  
 +	// projects from earlier releases have no marks, there the name itself has to tell
-+	if (function->name && !has_automatic_name(function->name)) {
++	if (function->name && !has_automatic_name(function)) {
 +		function->manual_name = true;
 +	}
 +
  	bool ret = true;
  	errno = 0;
  	function->addr = strtoull(sdbkv_key(kv), NULL, 0);
-@@ -1384,6 +1433,8 @@ RZ_API bool rz_serialize_analysis_functions_load(RZ_NONNULL Sdb *db, RZ_NONNULL
+@@ -1384,6 +1439,8 @@ RZ_API bool rz_serialize_analysis_functions_load(RZ_NONNULL Sdb *db, RZ_NONNULL
  	rz_key_parser_add(ctx.parser, "bp_frame", FUNCTION_FIELD_BP_FRAME);
  	rz_key_parser_add(ctx.parser, "bp_off", FUNCTION_FIELD_BP_OFF);
  	rz_key_parser_add(ctx.parser, "noreturn", FUNCTION_FIELD_NORETURN);

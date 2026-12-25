@@ -153,7 +153,7 @@ def accept(rows, manifest, reason, pattern, path):
         for name, row in cells.items():
             chosen = re.search(pattern, f'{name}, {suite}, {stage}, {cmd}')
             if chosen and row['status'] == 'different' and row.get('answer') is not None and name in fixed:
-                job = 'reports' if suite in ENGINES else suite
+                job = 'reports' if suite in (*ENGINES, 'targets') else suite
                 known.setdefault(reason, {}).setdefault(job, {}).setdefault(name, {}).setdefault(stage, {})[cmd] = row['answer']
     path.write_text(json.dumps(known, indent=1, ensure_ascii=False) + '\n')
 
