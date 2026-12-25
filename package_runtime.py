@@ -35,8 +35,19 @@ def digest(path):
 
 def abi_manifest():
     abi = json.loads((ROOT / 'session-abi.json').read_text())
+    # the contract is for readers. its text can change without another digest.
+    del abi['contract']
     return {'version': abi['version'], 'functions': sorted(abi['functions']),
             'sha256': hashlib.sha256(json.dumps(abi, separators=(',', ':'), sort_keys=True).encode()).hexdigest()}
+
+
+def abi_table():
+    """the table of README.md, from the contract."""
+    contract = json.loads((ROOT / 'session-abi.json').read_text())['contract']
+    rows = ['| function | since | returns | contract |', '|---|---|---|---|']
+    for name, entry in [*contract['functions'].items(), *contract['hooks'].items()]:
+        rows.append(f"| `{name.removeprefix('rzweb_')}` | {entry['since']} | {entry['returns']} | {entry['about']} |")
+    return '\n'.join(rows)
 
 
 def build_inputs(version):
@@ -44,8 +55,16 @@ def build_inputs(version):
     patches = [name for name in (ROOT / 'patches/series').read_text().split()
                if not name.startswith('rizin-') or name.startswith(f'rizin-{version}-')]
     return ['build.sh', 'package_runtime.py', 'session-abi.json', *(f'patches/{name}' for name in (
-        'series', 'rzweb_session_api.c', 'rzweb_emscripten_stubs.c', 'rzweb_mmap.js', 'patch_threads.py',
-        'rz_emscripten_thread_stubs.h', *patches))]
+        'series', 'rzweb_session_api.c', 'rzweb_emscripten_stubs.c', 'rzweb_mmap.js', 'edit_sources.py',
+        'patch_threads.py', 'rz_emscripten_thread_stubs.h', *patches))]
+
+
+def build_folder(version, variant, *tools):
+    """name of the patched copy. it differs with everything that shapes a build."""
+    inputs = hashlib.sha256('\0'.join(tools).encode())
+    for name in build_inputs(version):
+        inputs.update((ROOT / name).read_bytes())
+    return f'.rizin-build-{version}-{variant}-{inputs.hexdigest()[:8]}'
 
 
 def revision(repository):
@@ -227,4 +246,9 @@ def package(build, dist, variant):
 
 
 if __name__ == "__main__":
-    package(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])
+    if sys.argv[1] == '--folder':
+        print(build_folder(*sys.argv[2:]))
+    elif sys.argv[1] == '--abi-table':
+        print(abi_table())
+    else:
+        package(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])

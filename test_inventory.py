@@ -136,6 +136,10 @@ class InventoryTests(unittest.TestCase):
             rows = records({}, {}, run(), {'databases': []}, 'id', funcs)
             self.assertEqual((rows['project/rzdb']['status'], rows['project/rzdb']['reason']), ('verified', 'saved'))
             self.assertEqual(coverage(rows)['cli/tools']['verified'], 7)
+            # every program of the native release has a row.
+            programs = 'rizin rz-ar rz-asm rz-ax rz-bin rz-diff rz-find rz-gg rz-hash rz-run rz-sign rz-test'.split()
+            self.assertEqual(sorted(row for row in rows if row.startswith('tool/')), ['tool/' + program for program in programs])
+            self.assertEqual(rows['tool/rz-run']['status'], 'unsupported')
             self.assertEqual(rows['tool/rz-ax']['reason'], 'one case, another')
             self.assertEqual(rows['tool/rz-ax']['checks'][0]['command'], 'rz-ax -a x')
             damaged = run()
