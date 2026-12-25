@@ -277,7 +277,7 @@ Run `python3 verify_runtime.py dist --compare /path/to/second/dist` to validate 
 
 ### Object selection fixtures
 
-Run `python3 containers.py fixtures containers` after generating the comparison fixtures. Keep the two directories separate so the fixed suite retains its original coverage. On x86-64 Linux, the compiler also creates `high.elf` with an entry at `0xffff800000001000`. The web tests compare bytes and an instruction one byte past that entry with native Rizin. GNU ar combines the 64-bit and 32-bit ELF samples in `samples.a`. The universal Mach-O fixture combines the Arm64 object with a new x86-64 object, both aligned to 4 KiB. RzWeb's native test runner checks each selected payload against its standalone file and compares section records with native Rizin.
+Run `python3 containers.py fixtures containers` after generating the comparison fixtures. Keep the two directories separate so the fixed suite retains its original coverage. On x86-64 Linux, the compiler also creates `high.elf` with an entry at `0xffff800000001000`. The web tests compare bytes and an instruction one byte past that entry with native Rizin. GNU ar combines the 64-bit and 32-bit ELF samples in `samples.a`. The universal Mach-O fixture combines the Arm64 object with a new x86-64 object, both aligned to 4 KiB. more samples come with other files: `two-utils` with two sources called `util.c`, `greeter` with `libgreet.so`, `split.dwo`, `point.exe` with a PDB, and `point.macho` with the file of its dSYM. RzWeb's native test runner checks each selected payload against its standalone file and compares section records with native Rizin.
 
 
 ### Profile verification
