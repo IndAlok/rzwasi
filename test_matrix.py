@@ -48,6 +48,11 @@ class JudgeTests(unittest.TestCase):
         self.assertEqual(verdict('nop', 'nop', (None, 0))[0], 'equal')
         self.assertEqual(judge(Answer(0, b'nop'), None)[0], 'different')
 
+    def test_only_the_last_digit_of_a_number_may_differ(self):
+        self.assertEqual(verdict('[{"value":0.12200376874054462}]', '[{"value":0.12200376874054461}]'), ('equal', None))
+        self.assertEqual(verdict('[0.12200376874054462]', '[0.12200376874064462]')[0], 'different')
+        self.assertEqual(verdict('[0.12200376874054462]', '[ 0.12200376874054462]')[0], 'different')
+
     def test_answers_without_data_are_not_equal(self):
         table = 'addr size name \n----------------\n'
         for text, status in [
@@ -351,8 +356,11 @@ class ProjectTests(unittest.TestCase):
             self.assertEqual([row['status'] for row in found if row['cmd'] == 'Ps'], ['equal', status])
 
     def test_a_renamed_function_keeps_its_debug_information(self):
+        placed = renamed('sum', 'int sum(int n, char **v)', [Step('renamed', 'pdf', 'pdf')], [
+            Answer(0, b'/ renamed(int n @ rdi, char **v @ stack - 0x10);\n')], 'sum=func\n')[0]
+        self.assertEqual(placed[0].text, b'/ int renamed(int n @ rdi, char **v @ stack - 0x10);\n')
         steps = [Step('renamed', 'afl', 'afl'), Step('linked', 'pdf', 'pdf')]
-        native = [Answer(0, b'0x10 renamed'), Answer(0, b'/ renamed(int count);\n')]
+        native = [Answer(0, b'0x10 renamed'), Answer(0, b'/ renamed(int count @ rdi);\n')]
         shown, known = renamed('sum', 'int sum(int n)', steps, native, 'sum=func\nsummary=func\nfunc.sum.args=1\nfunc.sum.ret=int\nsum={}\n')
         self.assertEqual([answer.text for answer in shown], [b'0x10 renamed', b'/ int renamed(int n);\n'])
         self.assertEqual({key: answer for key, (answer, _) in known.items()}, {
