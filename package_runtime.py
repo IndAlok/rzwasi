@@ -1,5 +1,4 @@
-"""Add Rizin's installed data to the classic glue before the first core starts."""
-import base64
+"""Add Rizin's installed data to each program. The classic glue mounts it before the first core starts."""
 from configparser import ConfigParser
 import hashlib
 import json
@@ -26,7 +25,63 @@ TOOL_DATA = {
 }
 LICENSES = 'LICENSES.txt'
 LICENSE_NAME = re.compile(r'(copying|copyright|licen[cs]e|notice)(?!.*\.(sh|jinja2)$)', re.I)
-PACK_START = 'var Module = typeof Module !== "undefined" ? Module : {};\n(function (module, files) {'
+# the data travels in a section of the module: the names and sizes as json, then the files.
+DATA_SECTION = 'rizin-data'
+# emscripten reads preRun in both node and the browser worker.
+MOUNT = 'var Module = typeof Module !== "undefined" ? Module : {};' + f"""
+(function (module) {{
+  const previous = module.preRun || [];
+  module.preRun = [function () {{
+    const fs = module.FS;
+    const [data] = WebAssembly.Module.customSections(module.compiled, "{DATA_SECTION}");
+    delete module.compiled;
+    const folders = new Map();
+    const index = new DataView(data).getUint32(0, true);
+    let offset = 4 + index;
+    for (const [name, size] of JSON.parse(new TextDecoder().decode(new Uint8Array(data, 4, index)))) {{
+      const at = name.lastIndexOf("/");
+      const folder = "/usr/local/share/rizin/" + name.slice(0, Math.max(at, 0));
+      if (!folders.has(folder)) {{
+        fs.mkdirTree(folder);
+        folders.set(folder, fs.lookupPath(folder).node);
+      }}
+      const parent = folders.get(folder);
+      const file = parent.node_ops.mknod(parent, name.slice(at + 1), 0o100666, 0);
+      file.contents = new Uint8Array(data, offset, size);
+      file.usedBytes = size;
+      offset += size;
+    }}
+  }}].concat(previous);
+}})(Module);
+"""
+# the glue does not keep the module it starts.
+KEPT_MODULE = (
+    (r"""receiveInstance\(result\[["']instance["']\]\);""", "receiveInstance(result['instance'], result['module']);"),
+    (r"function receiveInstance\(instance, module\) {", "function receiveInstance(instance, module) {\n  Module['compiled'] = module;"),
+)
+
+
+def leb(value):
+    out = bytearray()
+    while value > 127:
+        out.append(value & 127 | 128)
+        value >>= 7
+    return bytes([*out, value])
+
+
+def data_section(files):
+    index = json.dumps([[name, len(content)] for name, content in files.items()], separators=(',', ':')).encode()
+    name = DATA_SECTION.encode()
+    body = leb(len(name)) + name + len(index).to_bytes(4, 'little') + index + b''.join(files.values())
+    return b'\0' + leb(len(body)) + body
+
+
+def mounted(glue):
+    for pattern, kept in KEPT_MODULE:
+        glue, count = re.subn(pattern, kept, glue)
+        if count != 1:
+            raise SystemExit(f'Emscripten changed its glue: {pattern}')
+    return MOUNT + glue
 
 
 def digest(path):
@@ -186,43 +241,21 @@ def package(build, dist, variant):
                 # Meson excludes build definitions from installed themes.
                 if entry.is_file() and entry.name != "meson.build":
                     name = (Path(relative) / entry.relative_to(path)).as_posix()
-                    files[name] = base64.b64encode(entry.read_bytes()).decode("ascii")
+                    files[name] = entry.read_bytes()
         else:
-            files[relative] = base64.b64encode(path.read_bytes()).decode("ascii")
+            files[relative] = path.read_bytes()
     for required in ("types/types-atomic.sdb", "types/cc-x86-64.sdb"):
         if required not in files:
             raise SystemExit(f"Missing required Rizin database: {required}")
 
-    # Emscripten consumes preRun in both Node and the browser worker.
-    prefix = PACK_START + """
-  const previous = module.preRun || [];
-  module.preRun = [function () {
-    const fs = module.FS;
-    const directories = new Set();
-    for (const [name, encoded] of Object.entries(files)) {
-      const path = "/usr/local/share/rizin/" + name;
-      let directory = "";
-      for (const part of path.split("/").slice(1, -1)) {
-        directory += "/" + part;
-        if (!directories.has(directory)) {
-          if (!fs.analyzePath(directory).exists) fs.mkdir(directory);
-          directories.add(directory);
-        }
-      }
-      const text = atob(encoded);
-      const bytes = new Uint8Array(text.length);
-      for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
-      fs.writeFile(path, bytes);
-    }
-  }].concat(previous);
-})(Module, """
     for tool, groups in TOOL_DATA.items():
         glue = dist / f"{tool}.js"
-        script = glue.read_bytes()
-        if script.startswith(PACK_START.encode()):
-            raise ValueError(f"{glue.name} already contains an installed data pack")
-        pack = {name: files[name] for name in files if name.split("/")[0] in groups}
-        glue.write_bytes((prefix + json.dumps(pack, separators=(",", ":")) + ");\n").encode() + script)
+        script = glue.read_bytes().decode()
+        if script.startswith(MOUNT):
+            raise ValueError(f"{glue.name} already mounts installed data")
+        glue.write_bytes(mounted(script).encode())
+        with (dist / f"{tool}.wasm").open("ab") as module:
+            module.write(data_section({name: files[name] for name in files if name.split("/")[0] in groups}))
     version = (dist / "VERSION").read_text().strip()
     origin = provenance(build, variant, version)
     terms = dist / LICENSES
@@ -233,11 +266,11 @@ def package(build, dist, variant):
         "sessionAbi": abi_manifest(),
         "provenance": origin,
         "licenses": {"sha256": digest(terms), "bytes": terms.stat().st_size},
-        "databaseHashes": {name: hashlib.sha256(base64.b64decode(files[name])).hexdigest()
-                           for name in sorted(files)},
+        "databaseHashes": {name: hashlib.sha256(files[name]).hexdigest() for name in sorted(files)},
         "source": revision(build),
         "variant": variant,
         "databases": sorted(files),
+        "dataSection": DATA_SECTION,
         "toolData": {tool: sorted(groups) for tool, groups in TOOL_DATA.items()},
         "assets": {p.name: {"sha256": digest(p), "bytes": p.stat().st_size}
                    for p in sorted(dist.iterdir()) if p.suffix in (".wasm", ".js")},
