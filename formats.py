@@ -360,7 +360,8 @@ handler:
 
 
 def imports(program):
-    # ld leaves an empty import directory in the last section. describe one module and two functions there.
+    # ld leaves an empty import directory in the last section. describe one module and two functions there, and one address that
+    # moves with the image.
     data = bytearray(program)
     header = unpack_from('<I', data, 0x3c)[0]
     count, size = unpack_from('<H', data, header + 6)[0], unpack_from('<H', data, header + 20)[0]
@@ -374,6 +375,12 @@ def imports(program):
         pack_into('<QQ', data, start + table, rva + 0x90, rva + 0xa0)
     for at, text in ((0x80, b'KERNEL32.dll'), (0x92, b'ExitProcess'), (0xa2, b'GetTickCount')):
         data[start + at:start + at + len(text)] = text
+    base = unpack_from('<Q', data, header + 24 + 24)[0]
+    pack_into('<Q', data, start + 0xb0, base + rva + 0x92)
+    pack_into('<IIHH', data, start + 0xc0, rva, 12, 10 << 12 | 0xb0, 0)
+    pack_into('<II', data, header + 24 + 112 + 5 * 8, rva + 0xc0, 12)
+    flags = unpack_from('<H', data, header + 22)[0]
+    pack_into('<H', data, header + 22, flags & ~1)
     return data
 
 
