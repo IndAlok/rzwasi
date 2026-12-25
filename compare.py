@@ -23,8 +23,8 @@ from time import monotonic
 from formats import NEWER
 
 HERE = Path(__file__).resolve().parent
-# bin/rizin of the official static release. another build of the same commit has the same version line.
-RELEASE = 'ab5614cf137608cffc5a3f4f471a91c995cfa7c0c35465bfb73876e5b95561ba'
+# the sha256 of bin/rizin in the official static release. a commit between two releases has none, there every build that names it will do.
+RELEASE = None
 # nothing of the person who runs this gets into an answer.
 ENVIRONMENT = {'HOME': '/nonexistent', 'TERM': 'dumb', 'PATH': os.environ['PATH']}
 MARK = 'rzweb_report_boundary'
@@ -78,8 +78,8 @@ SETTINGS = {
     'http.homeroot': ('/home/web_user/.local/share/rizin/www', BROWSER_PATH),
     'http.root': ('/usr/local/share/rizin/www', BROWSER_PATH),
     'pdb.symstore': ('/home/web_user/.local/share/rizin/pdb', BROWSER_PATH),
-    'scr.fgets': ('true', 'Rizin 0.9.1 selects fgets for Emscripten at compile time. Native uses dietline.'),
-    'search.str.max_region_size': ('0x06400000', 'One thread reads the whole file, so the limit for a thread is 100 MiB'),
+    'scr.fgets': ('true', 'Rizin selects fgets for Emscripten at compile time. Native uses dietline.'),
+    'search.str.max_region_size': ('0x20000000', 'The search reads a region in pieces and ends when its strings take too much memory, so regions up to 512 MiB are searched'),
 }
 # host settings are left out: processes, command hooks, environment and paths.
 READ_GROUPS = ('analysis', 'asm', 'bin', 'elf', 'graph', 'hex', 'str', 'zoom', 'diff', 'time', 'io', 'scr',
@@ -129,7 +129,7 @@ def apart(commands, macho, run):
 
 class Engines:
     def __init__(self, rizin, dist):
-        if digest(Path(rizin).read_bytes()) != RELEASE:
+        if RELEASE and digest(Path(rizin).read_bytes()) != RELEASE:
             raise ValueError(f'{rizin} is not the program of the official static release')
         self.rizin, self.dist, self.worker, self.log = Path(rizin).resolve(), Path(dist).resolve(), None, TemporaryFile()
         metadata = (self.dist / 'manifest.json').read_bytes()
@@ -279,13 +279,18 @@ def same_status(reference, answer):
     return None in (reference.status, answer.status) or reference.status == answer.status
 
 
+def fifteen_digits(text):
+    """c libraries round the last digit of a logarithm differently, and rizin prints all 17 digits of a number."""
+    return re.sub(rb'(?<![\w.])\d+\.\d{15,}(?:e[-+]?\d+)?', lambda number: b'%.15g' % float(number[0]), text)
+
+
 def judge(reference, answer):
     """compare two answers byte for byte. returns the outcome and, when they differ, where."""
     if answer is None:
         return 'different', ['engine', 'answers', 'stopped']
     if not same_status(reference, answer):
         return 'different', ['command status', reference.status, answer.status]
-    if reference.text != answer.text:
+    if reference.text != answer.text and fifteen_digits(reference.text) != fifteen_digits(answer.text):
         try:
             return 'different', parting(json.loads(reference.text), json.loads(answer.text))
         except ValueError:
@@ -479,8 +484,16 @@ def opened(names, steps, reopened, shown, browser):
 def renamed(name, signature, steps, official, project):
     """a function with debug information keeps its signature when it gets the name renamed. the pinned release drops it.
     returns what the official answers are with the signature, and the same as recorded answers."""
-    kept = signature.replace(name + '(', 'renamed(', 1).encode() + b';'
-    shown = [Answer(status, re.sub(rb'\brenamed\([^)]*\);', kept, text)) for status, text in official]
+    returned, declared = (part.encode() for part in signature.split(name + '(', 1))
+
+    def kept(listed):
+        # a listing says where each argument is. one with another name or type than in the signature has a line of its own.
+        if re.sub(rb' @ [^,)]*', b'', listed[1]) == declared:
+            return returned + b'renamed(' + listed[1] + b';'
+        placed = [part for part in listed[1][:-1].split(b', ') if b' @ ' in part and part.split(b' @ ')[0] not in declared[:-1].split(b', ')]
+        return returned + b'renamed(' + declared + b';' + b''.join(b'\n|           ; arg ' + part for part in placed)
+
+    shown = [Answer(status, re.sub(rb'\brenamed\(([^)]*\));', kept, text)) for status, text in official]
     lines = re.findall(rf'(?m)^(?:{re.escape(name)}=func|func\.{re.escape(name)}\..*)$', project)
     known = {step[:2]: written([want.text]) for step, theirs, want in zip(steps, official, shown) if theirs != want}
     known[steps[-1].stage, 'Ps'] = written(['\n'.join(sorted('+' + line.replace(name, 'renamed', 1) for line in lines)).encode()])
@@ -705,7 +718,7 @@ def writes(engines, sample, recorded):
         saved[0] = Answer(None, copy.read_bytes())
         found = browser[len(cached):]
         yield from rows('writes', [Step('cached', 'the file', 'p8')], [Answer(None, original)], found[:1], recorded)
-        emptied = {('committed', 'wcj'): ('\n', 'A commit empties the cache, so a later change of the file is not covered by an old one')}
+        emptied = {('committed', 'wcj'): ('[]\n', 'A commit empties the cache, so a later change of the file is not covered by an old one')}
         yield from rows('writes', [Step('committed', 'wci (the file)', 'wci'), *(Step('committed', cmd, cmd) for cmd in CACHED)],
                         saved, found[2:], emptied)
 

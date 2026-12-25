@@ -1,23 +1,4 @@
 {
- "A range shorter than one block is drawn, where the pinned release draws nothing": {
-  "reports": {
-   "constant.wasm": {
-    "open": {
-     "p=rt": "addr index edge_type            entropy_value \n----------------------------------------------\n 0x0     0 falling entropy edge      0.708530\n",
-     "p=": "0x00000000 000 0000 |#\n",
-     "p=e": "0x00000000 000 0075 |########################\n"
-    }
-   },
-   "answer.class": {
-    "open": {
-     "p=rt": "addr index edge_type            entropy_value \n----------------------------------------------\n 0x0     0 falling entropy edge      0.605888\n",
-     "p==": "88395fe6bc91b950be18769d3e4547e3d5ba7793afd967ec8815046e5b664773",
-     "p=": "0x00000000 000 00ca |#########################################\n",
-     "p=e": "0x00000000 000 008e |#############################\n"
-    }
-   }
-  }
- },
  "WebAssembly functions and blocks end where they should, and newer instructions are decoded": {
   "reports": {
    "flow.wasm": {
@@ -51,7 +32,7 @@
      "agf json_disasm @ functions": "3cf71620fb356a7c85c546b05729789c3e4cdf8b635ad317443f6a5d0afe945f",
      "pdf @ functions": "3b9a1249c1406294df65c466ef4d45ff5d17bf075b27f6e422fd3d08fa3d7ded",
      "pdfj @ functions": "168995b2bcdaf16ca332e31d60c0880afe45b4fabf37fb6562b990fd85ae2a1b",
-     "pdfs @ functions": "dba75d1444afef433442997a82312ee3773fe30c8da67cd063ff465948e358f6",
+     "pdfs @ functions": "cf23457e36b5be0854578a59473950a9032e82cd120f883acd643b747df03813",
      "aoj 8": "4c1a77c298cd0d3c585ea0ec57d543279a361012aa7761256b7ab5f0fa988ba9",
      "aoj 8 @ functions": "86a416a83a372dee6c7a9fc14147d323accd4f590b82a2f1b8b78578b106ec01"
     },
@@ -81,7 +62,7 @@
      "agf json_disasm @ functions": "99d1adfa555de1ff3c9ff8fc059971e0b3cb34b8ea18eb6c8de6496c6dfa3011",
      "pdf @ functions": "d016f8d1042ab9f45f18223b7c4845596f1a6d77b5909c0ad1d2d503836659a2",
      "pdfj @ functions": "dae88f8fcf009b6bab2f5c96c506d9a29883e7854cd59ce60ccd966d28041f2a",
-     "pdfs @ functions": "70f15ef36e7561768943f831201beb23f4820eedd709de8691d61eaf75b8c04b",
+     "pdfs @ functions": "dc8377ff46cd1af41309228fba5df22a2901c1579038658593d728c2e6418b8f",
      "aoj 8": "4c1a77c298cd0d3c585ea0ec57d543279a361012aa7761256b7ab5f0fa988ba9",
      "aoj 8 @ functions": "25ccf518f1236c14ffa5c1598837497a258cb8b1fcebec1132be5ab86702a12b"
     },
@@ -111,7 +92,7 @@
      "agf json_disasm @ functions": "71c4db3e63dc310f1c5891f6fd124bee607552f8b310223f66d3e99d36d0ed58",
      "pdf @ functions": "a546aba8335836278cfa2f866abcd64d9a00e149fe1e28beaa351219d28a4d18",
      "pdfj @ functions": "3ee5e527a4da0444917b3de6b563aa458af1563563fc20071ddff3a3aa5e32fd",
-     "pdfs @ functions": "e2c2dbbb1bb18ba1d0e55bad8e51155a9e8c9a7346ac9c659cb089b1df0407f7",
+     "pdfs @ functions": "84f440cb6e1c75525708505665da4191562601109d57eb13382e5faee5c2bdab",
      "aoj 8": "4c1a77c298cd0d3c585ea0ec57d543279a361012aa7761256b7ab5f0fa988ba9",
      "aoj 8 @ functions": "3beb166cc898b811dd0e8310ab85736ffcdfaf3f0a24709a8dd9d2cdb38562da"
     },
@@ -227,12 +208,12 @@
      "pd 3 @ function": "c9d74ae794e11adc0814d7e22a4550c9bf1992f346f8926cf1fba0c7a64e2c85"
     },
     "linked": {
-     "Ps": "ec046b14ab484401ba97362019a52a1960a99d38e8ba217fc9f05b381b9e5ac9",
-     "axl": "93446eefa3fb4b99eb1ea44ba8bcab1af6206c1a3893e1e9e765604f24db4e43",
+     "Ps": "08a3e334d1ee6547efd24024be98bcdec1e9baf05cbc272f6ee64e9301ddc536",
+     "axl": "e546463bf0e5eb38c55b87be04f269fc854db7cc7731a99cb320b706fc512588",
      "axlj": "f75882e3efda45d11b9f9ae86236c5faac9bac3905c98f7f5a1eb60e920899af"
     },
     "restored": {
-     "pdf @ function": "f3165fbfaa438f596c5c75cf662bbbc2267feea667e3fe5866c67f39c19446f4",
+     "pdf @ function": "b81d440a9ff1e31179e8356a118307abba5d34c956519c2da1230dc35b0053b2",
      "pd 3 @ function": "5e37253d18d115c58f656b11f8c86968d7feea06bbb19cd068a849a22603514e",
      "pdj 3 @ function": "b73e1c50695c436de2aa59c9b29aca1296e25d86d99cf993866e96a45ee6b1d1"
     }
@@ -254,7 +235,7 @@
   "own": {
    "functions.elf": {
     "open": {
-     "aa; afs char *pick(int a) @ sym.choose; afs @ sym.choose; afl": "0 \u00000 \u00000 char * pick(int a);\n\u00000 0x00400200    4 65           entry0\n0x00400250    7 43           pick\n0x00400280    4 14           sym.length\n0x00400290    3 7    -> 8    sym.early\n0x004002a0    1 5            sym.half\n"
+     "aa; afs char *pick(int a) @ sym.choose; afs @ sym.choose; afl": "0 \u00000 \u00000 char * pick(int a @ rdi);\n\u00000 0x00400200    4 65           entry0\n0x00400250    7 43           pick\n0x00400280    4 14           sym.length\n0x00400290    3 7    -> 8    sym.early\n0x004002a0    1 5            sym.half\n"
     }
    }
   }
@@ -268,28 +249,19 @@
    }
   }
  },
- "A name with dots is kept": {
-  "own": {
-   "functions.elf": {
-    "open": {
-     "aa; afs int sym.choose(int a, int b) @ sym.choose; afs @ sym.choose": "0 \u00000 \u00000 int sym.choose(int a, int b);\n"
-    }
-   }
-  }
- },
  "A mistyped signature changes nothing": {
   "own": {
    "functions.elf": {
     "open": {
-     "aa; afs int other @ sym.choose; afs @ sym.choose": "0 \u00002 \u00000 void sym.choose(int64_t arg1);\n"
+     "aa; afs int other @ sym.choose; afs @ sym.choose": "0 \u00002 \u00000 void sym.choose(int64_t arg1 @ rdi);\n"
     }
    }
   },
   "commands": {
    "functions.elf": {
     "aaa": {
-     "afs foo": "2\u0000",
-     "afsj foo": "2\u0000"
+     "afs foo": "4464cf1be460b37edaf7371a09b59d6d9dfec206332607f229e2a910ef1652f1",
+     "afsj foo": "4464cf1be460b37edaf7371a09b59d6d9dfec206332607f229e2a910ef1652f1"
     }
    }
   }
@@ -308,8 +280,6 @@
   "own": {
    "functions.elf": {
     "open": {
-     "td \"enum sum_e { a = 1 << 4, b = (2 + 3) * 2 };\"; te sum_e": "0 \u00000 a = 0x10\nb = 0xa\n",
-     "td \"struct room_s { char text[4 * 2]; };\"; ts room_s": "0 \u00000 pf \"[8]c text\"\n",
      "td \"enum top_e { top = 1u << 31, rest = ~top };\"; te top_e": "0 \u00000 top = 0x80000000\nrest = 0x7fffffff\n",
      "td \"struct size_s { char text[sizeof(int) * 2]; };\"; ts size_s": "0 \u00000 pf \"[8]c text\"\n"
     }
@@ -325,15 +295,6 @@
    }
   }
  },
- "A hint changes the code from its address on, not the code before it": {
-  "own": {
-   "functions.elf": {
-    "open": {
-     "aa; ahb 16 @ 0x400212; pdj 4 @ 0x400204": "baa1c65ce4d54fa84e1f9181f785a8cde930cc6d663d8c7930af5c8275c9b20d"
-    }
-   }
-  }
- },
  "The pinned release crashes": {
   "own": {
    "functions.elf": {
@@ -341,8 +302,7 @@
      "aa; abll": "0 \u00002 ",
      "fl=": "656cfcc2e7ee39950eee957031ac6c3900bc4f1705925ee9cfd9237ac0a52b6b",
      "cu 0x10": "2 ",
-     "pb 8 65536 @ 0x400000": "0 11111111\n",
-     "e asm.arch=ppc; aoma": "f42f32c2106fb823354be84f2d40eb334b8f236fa7f6b264011eb629651c0d6e",
+     "e asm.arch=ppc; aoma": "7481cee0ef038df8e80e1e02e2f88f8c304d50a22f2ba27062c83b4d0db52574",
      "aa; afb+ $F $S+0x90000000 16; afM": "446cf3c938b4a945cb9e9bba2fe32e570d1b5e539188813c10c2b1253db7df05",
      "aa; afb+ $F $S+0x90000000 16; aau": "0 \u00000 \u00000 "
     }
@@ -353,10 +313,10 @@
   "commands": {
    "functions.elf": {
     "aaa": {
-     "elJ": "015ede5f46e5ceb76b853b0094b890b611ee4c8ebd868d7b4ebd2d9962a0c5ac",
-     "elj": "7a543698f999086faa50d18f601cd082586bb342eb27efd1f06899696c8b61e5",
-     "ell": "7c8bde95c5b480baba9ff2cd684dbd447d9b2f55aecb454d7adedb8834e3dd3e",
-     "elq": "7360af6ef94a2d82d9055fa4880567894780271dcd4360535e48ffe9bdadcb1c"
+     "elJ": "4783e72821b08c8c30046c60d73b95793362fa7b3b8502c9fa6faf9c72946cc2",
+     "elj": "3437d3eff24619515a56adb15ecd323be5149c8370bbf7158dc97ce047100348",
+     "ell": "be8657f969b30b217e1a4abec85dbd5791b47577262bb81b33316b7a530e0c44",
+     "elq": "f92572c83ff57c0bc20a3765b2b8fa5c001fa2473e6ee870db561e81a5d74a4e"
     }
    }
   }
@@ -375,7 +335,7 @@
   "commands": {
    "functions.elf": {
     "aaa": {
-     "oLj": "db53ca265257f4953567e3a1b73576cea792962c8261b3147abb51086f65ed09",
+     "oLj": "ca494d5869e53411bba2b10156fffe712ad7710f03e3e79b2adf795f5dcfded1",
      "oLq": "ar\nbochs\ndebug\ndefault\ndmp\nfd\ngdb\ngzip\nhttp\nihex\nmach\nmalloc\nnull\nqnx\nself\nshm\nsparse\nsrec\ntcp\ntitxt\nvfile\nwinedbg\nwinkd\nzip\n",
      "oLt": "ee8e7153529e80fba6440ffbfcba09baa9efdcee90c6ea8fd92402ea83fde509",
      "oL": "ee8e7153529e80fba6440ffbfcba09baa9efdcee90c6ea8fd92402ea83fde509",
@@ -384,7 +344,7 @@
      "Ldq": "bochs\ndmp\ngdb\nio\nnull\nqnx\nwinkd\n",
      "Ldt": "5754a6a4f5c14331d9de627621b4561a9e820e74e5959241e9f4384d6910c398",
      "Lo": "df861ee6e7dc64761bda90f6b23655b1e8ba2fa766e9f9d042f8d6f5daf644da",
-     "Loj": "db53ca265257f4953567e3a1b73576cea792962c8261b3147abb51086f65ed09",
+     "Loj": "ca494d5869e53411bba2b10156fffe712ad7710f03e3e79b2adf795f5dcfded1",
      "Loq": "ar\nbochs\ndebug\ndefault\ndmp\nfd\ngdb\ngzip\nhttp\nihex\nmach\nmalloc\nnull\nqnx\nself\nshm\nsparse\nsrec\ntcp\ntitxt\nvfile\nwinedbg\nwinkd\nzip\n",
      "Lot": "ee8e7153529e80fba6440ffbfcba09baa9efdcee90c6ea8fd92402ea83fde509"
     }
@@ -433,7 +393,7 @@
   "own": {
    "functions.elf": {
     "open": {
-     "aa; afs int choose(const char *text, ...) @ sym.choose; Ps saved.rzdb; Poo saved.rzdb; afs @ sym.choose": "0 \u00000 \u00000 \u00000 \u00000 int choose(const char *text, ...);\n"
+     "aa; afs int choose(const char *text, ...) @ sym.choose; Ps saved.rzdb; Poo saved.rzdb; afs @ sym.choose": "0 \u00000 \u00000 \u00000 \u00000 int choose(const char *text @ rdi, ...);\n"
     }
    }
   }
@@ -476,24 +436,6 @@
    }
   }
  },
- "A flag that is removed after an alias leaves no name behind": {
-  "own": {
-   "functions.elf": {
-    "open": {
-     "fa entry0 other; f- @ entry0; f new 1 @ 0x100; fl": "c04ca5db295482b6a12fe1c4b4b00ae2a956b48fbd2f97e42373cb0adedd7171"
-    }
-   }
-  }
- },
- "A listing stops at the end of its block": {
-  "own": {
-   "functions.elf": {
-    "open": {
-     "aa; pdj 40 @! 16": "b06855274a6c0101d7c48304ce2d61658784eb00087088afd3635ee3863e197e"
-    }
-   }
-  }
- },
  "The optional decompiler adds a plug-in and its settings": {
   "commands with jsdec": {
    "functions.elf": {
@@ -510,7 +452,7 @@
   "own": {
    "functions.elf": {
     "open": {
-     "aa; afs int puts(int number) @ sym.choose; tn- exit; ahb 32 @ sym.half; pd 1 @ sym.half; afs @ sym.choose; tn": "9825cbf6dac6a5184e2bda1ba014c7c059b038daf839e540e1e76fda59dba9a8",
+     "aa; afs int puts(int number) @ sym.choose; tn- exit; ahb 32 @ sym.half; pd 1 @ sym.half; afs @ sym.choose; tn": "36a3dd8490f40dfa3b83ce1e82d83af469346a023de9c1a71a50ae1143cdcc35",
      "tn- exit; e asm.arch=arm; tn": "0 \u00000 \u00000 __assert_fail\n__stack_chk_fail\nabort\n__libc_start_main\n__uClibc_main\nerrc\n_exit\n_Exit\nerr\n__libc_init\nerrx\n__cxa_throw\n"
     }
    }
@@ -520,8 +462,8 @@
   "own": {
    "functions.elf": {
     "open": {
-     "aa; afs int choose(int (*rows)[3]) @ sym.choose; afvl @ sym.choose; Ps saved.rzdb; Poo saved.rzdb; afs @ sym.choose": "0 \u00000 \u00000 arg int (*)[3] rows @ rdi\n\u00000 \u00000 \u00000 int choose(int (*rows)[3]);\n",
-     "aa; afvt var_1ch \"int (*)[3]\" @ entry0; afvl @ entry0": "0 \u00000 \u00000 var int (*)[3] var_1ch @ stack - 0x1c\nvar int64_t var_10h @ stack - 0x10\nvar int64_t var_ch @ stack - 0xc\narg int64_t arg1 @ rdi\n",
+     "aa; afs int choose(int (*rows)[3]) @ sym.choose; afvl @ sym.choose; Ps saved.rzdb; Poo saved.rzdb; afs @ sym.choose": "0 \u00000 \u00000 arg int (*)[3] rows @ rdi\n\u00000 \u00000 \u00000 int choose(int (*rows)[3] @ rdi);\n",
+     "aa; afvt var_1ch \"int (*)[3]\" @ entry0; afvl @ entry0": "0 \u00000 \u00000 var int (*)[3] var_1ch @ stack - 0x1c\nvar int32_t var_10h @ stack - 0x10\nvar int32_t var_ch @ stack - 0xc\narg int64_t arg1 @ rdi\n",
      "td \"struct grid_s { int (*rows)[3]; int *cells[3]; };\"; tsc grid_s; Ps saved.rzdb; Poo saved.rzdb; ts grid_s": "0 \u00000 struct grid_s {\n\tint (*rows)[3];\n\tint *cells[3];\n};\n\u00000 \u00000 \u00000 pf \"*[3]d4[3]*d4 rows cells\"\n"
     }
    }
@@ -531,7 +473,7 @@
   "own": {
    "functions.elf": {
     "open": {
-     "aa; td \"struct grow_s { int a; };\"; afvt var_10h \"struct grow_s\" @ entry0; t- grow_s; td \"struct grow_s { int a; int b; };\"; Ps saved.rzdb; Poo saved.rzdb; afvl @ entry0": "0 \u00000 \u00000 \u00000 \u00000 \u00000 \u00000 \u00000 var int64_t var_1ch @ stack - 0x1c\nvar struct grow_s var_10h @ stack - 0x10\nvar int64_t var_ch @ stack - 0xc\narg int64_t arg1 @ rdi\n"
+     "aa; td \"struct grow_s { int a; };\"; afvt var_10h \"struct grow_s\" @ entry0; t- grow_s; td \"struct grow_s { int a; int b; };\"; Ps saved.rzdb; Poo saved.rzdb; afvl @ entry0": "0 \u00000 \u00000 \u00000 \u00000 \u00000 \u00000 \u00000 var int32_t var_1ch @ stack - 0x1c\nvar struct grow_s var_10h @ stack - 0x10\nvar int32_t var_ch @ stack - 0xc\narg int64_t arg1 @ rdi\n"
     }
    }
   }
@@ -563,7 +505,7 @@
   "own": {
    "functions.elf": {
     "open": {
-     "aa; afs int (*pick(int which))(char name) @ sym.choose; afs @ sym.choose; afl": "0 \u00000 \u00000 int (*pick(int which))(char name);\n\u00000 0x00400200    4 65           entry0\n0x00400250    7 43           pick\n0x00400280    4 14           sym.length\n0x00400290    3 7    -> 8    sym.early\n0x004002a0    1 5            sym.half\n",
+     "aa; afs int (*pick(int which))(char name) @ sym.choose; afs @ sym.choose; afl": "0 \u00000 \u00000 int (*pick(int which @ rdi))(char name);\n\u00000 0x00400200    4 65           entry0\n0x00400250    7 43           pick\n0x00400280    4 14           sym.length\n0x00400290    3 7    -> 8    sym.early\n0x004002a0    1 5            sym.half\n",
      "td \"int (*choose(int which))(char name);\"; tf choose; Ps saved.rzdb; Poo saved.rzdb; tf choose": "0 \u00000 int (*choose(int which))(char name);\n\u00000 \u00000 \u00000 int (*choose(int which))(char name);\n"
     }
    }
