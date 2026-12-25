@@ -55,14 +55,10 @@ jobs:
 
       - name: Prepare Nightly Archive
         if: github.ref == 'refs/heads/main'
-        # another version, asked for by hand, is not the nightly one.
-        run: |
-          if [[ "$RIZIN_VERSION" == "$(tr -d '\r\n' < VERSION)" ]]; then
-            cp -- "rizin-${RIZIN_VERSION}-wasm.zip" rizin-nightly-wasm.zip
-          fi
+        run: cp -- "rizin-${RIZIN_VERSION}-wasm.zip" rizin-nightly-wasm.zip
 
       - name: Update Nightly Release
-        if: github.ref == 'refs/heads/main' && hashFiles('rizin-nightly-wasm.zip') != ''
+        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v3
         with:
           name: Nightly Build
