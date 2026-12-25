@@ -130,10 +130,10 @@ index eabf4c6..257cb98 100644
  
  	RzCallable *callable = rz_type_func_get(analysis->typedb, fcn_name + 4);
 diff --git a/librz/core/canalysis.c b/librz/core/canalysis.c
-index bbd076c..abe66a5 100644
+index 5aaa5e4..be8d1c7 100644
 --- a/librz/core/canalysis.c
 +++ b/librz/core/canalysis.c
-@@ -5351,33 +5351,47 @@ RZ_IPI bool rz_core_analysis_types_propagation(RzCore *core) {
+@@ -5349,33 +5349,47 @@ RZ_IPI bool rz_core_analysis_types_propagation(RzCore *core) {
  }
  
  RZ_IPI bool rz_core_analysis_function_set_signature(RzCore *core, RzAnalysisFunction *fcn, const char *newsig) {
