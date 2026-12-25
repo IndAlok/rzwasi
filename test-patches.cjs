@@ -17,6 +17,8 @@ function engine(mod) {
   return {
     fs: mod.FS,
     heap: () => mod.HEAPU8.length,
+    // the memory at address 0 can be read and is zero, so reading through a null pointer goes unnoticed. 255 makes it trap.
+    null(value) { mod.HEAPU8.fill(value, 0, 16); },
     malloc: mod._malloc,
     // answers the engine's question whether to stop.
     stop(answer) { mod.breakRequested = answer; },
@@ -768,6 +770,24 @@ const checks = {
     const variables = rz.text('afvll @ dbg.area');
     rz.text('oob');
     assert.equal(rz.text('afvll @ dbg.area'), variables);
+    // a listing that is stopped has no lines to draw for its jumps.
+    rz.open('/tiny', readFileSync(sample));
+    rz.text('aaa');
+    const looped = 'pdf @ ' + JSON.parse(rz.text('aflj')).find((fn) => fn.nbbs > 2).offset, listing = rz.text(looped);
+    let asked = 0;
+    rz.stop(() => { asked += 1; return false; });
+    rz.text(looped);
+    const questions = asked;
+    assert.ok(questions > 10, 'the listing asks ' + questions + ' times');
+    for (let count = 1; count <= questions; count += 1) {
+      asked = 0;
+      rz.stop(() => ++asked === count);
+      rz.null(255);
+      rz.run(looped);
+      rz.null(0);
+      rz.stop();
+      assert.equal(rz.text(looped), listing, 'listing stopped at ' + count);
+    }
   },
   'table-order'(rz) {
     // the first two share a group of sixteen slots with the third. groups of eight move the first behind it.

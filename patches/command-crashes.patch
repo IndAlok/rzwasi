@@ -1531,7 +1531,7 @@ index 7fdcd7f..a1ef496 100644
  	void **it;
  	RzILEvent *evt;
 diff --git a/librz/core/disasm.c b/librz/core/disasm.c
-index 5c032e6..1e94036 100644
+index 5c032e6..5c8fd03 100644
 --- a/librz/core/disasm.c
 +++ b/librz/core/disasm.c
 @@ -222,8 +222,7 @@ typedef struct {
@@ -1544,6 +1544,15 @@ index 5c032e6..1e94036 100644
  	bool esil_likely;
  
  	int nlines;
+@@ -378,7 +377,7 @@ static const char *get_utf8_char(const char line, RzDisasmState *ds) {
+ }
+ 
+ static void ds_print_ref_lines(RzCons *cons, char *line, char *line_col, RzDisasmState *ds) {
+-	if (ds->suppress_ref_lines) {
++	if (ds->suppress_ref_lines || !line) {
+ 		return;
+ 	}
+ 	int i;
 @@ -545,14 +544,12 @@ static void ds_print_esil_analysis_fini(RzDisasmState *ds) {
  		RzRegSet *regset = rz_reg_regset_get(rreg, RZ_REG_TYPE_GPR);
  		if (!regset) {
@@ -1562,7 +1571,44 @@ index 5c032e6..1e94036 100644
  	}
  	RzAnalysisEsil *esil = rz_analysis_get_esil(core->analysis);
  	if (esil) {
-@@ -4845,7 +4842,7 @@ static void ds_print_esil_analysis_init(RzDisasmState *ds) {
+@@ -1398,8 +1395,10 @@ static void ds_begin_cont(RzDisasmState *ds) {
+ 	if (!ds->linesright && ds->show_lines_bb && ds->line) {
+ 		RzAnalysisRefStr *refstr = rz_analysis_reflines_str(ds->core, ds->at,
+ 			ds->linesopts | RZ_ANALYSIS_REFLINE_TYPE_MIDDLE_AFTER);
+-		ds_print_ref_lines(ds->core->cons, refstr->str, refstr->cols, ds);
+-		rz_analysis_reflines_str_free(refstr);
++		if (refstr) {
++			ds_print_ref_lines(ds->core->cons, refstr->str, refstr->cols, ds);
++			rz_analysis_reflines_str_free(refstr);
++		}
+ 	}
+ }
+ 
+@@ -2683,9 +2682,10 @@ static void ds_update_ref_lines(RzDisasmState *ds) {
+ 	if (ds->show_lines_bb) {
+ 		free(ds->line);
+ 		free(ds->line_col);
++		// there are no lines after a stop
+ 		RzAnalysisRefStr *line = rz_analysis_reflines_str(ds->core, ds->at, ds->linesopts);
+-		ds->line = line->str;
+-		ds->line_col = line->cols;
++		ds->line = line ? line->str : NULL;
++		ds->line_col = line ? line->cols : NULL;
+ 		free(ds->refline);
+ 		ds->refline = ds->line ? rz_str_dup(ds->line) : NULL;
+ 		free(ds->refline2);
+@@ -2693,8 +2693,8 @@ static void ds_update_ref_lines(RzDisasmState *ds) {
+ 		free(line);
+ 		line = rz_analysis_reflines_str(ds->core, ds->at,
+ 			ds->linesopts | RZ_ANALYSIS_REFLINE_TYPE_MIDDLE_BEFORE);
+-		ds->refline2 = line->str;
+-		ds->prev_line_col = line->cols;
++		ds->refline2 = line ? line->str : NULL;
++		ds->prev_line_col = line ? line->cols : NULL;
+ 		if (ds->line) {
+ 			if (strchr(ds->line, '<')) {
+ 				ds->indent_level++;
+@@ -4845,7 +4845,7 @@ static void ds_print_esil_analysis_init(RzDisasmState *ds) {
  		const bool no_null = esil_config->no_null;
  		esil_config->no_null = true;
  		if (!(esil = rz_analysis_esil_new(esil_config))) {
@@ -1571,7 +1617,7 @@ index 5c032e6..1e94036 100644
  			return;
  		}
  		rz_analysis_esil_setup(esil, core->analysis, core);
-@@ -4853,20 +4850,16 @@ static void ds_print_esil_analysis_init(RzDisasmState *ds) {
+@@ -4853,20 +4853,16 @@ static void ds_print_esil_analysis_init(RzDisasmState *ds) {
  		esil_config->no_null = no_null;
  	}
  	esil->user = ds;
@@ -1595,7 +1641,7 @@ index 5c032e6..1e94036 100644
  
  	// TODO: emulate N instructions BEFORE the current offset to get proper full function emulation
  	ds_pre_emulation(ds);
-@@ -5081,7 +5074,7 @@ static void ds_print_esil_analysis(RzDisasmState *ds) {
+@@ -5081,7 +5077,7 @@ static void ds_print_esil_analysis(RzDisasmState *ds) {
  			if (pcv == UT64_MAX || !pcv) {
  				rz_analysis_esil_reg_read(esil, "$jt", &pcv, NULL);
  				if (pcv == UT64_MAX || !pcv) {
@@ -1604,7 +1650,7 @@ index 5c032e6..1e94036 100644
  				}
  			}
  		}
-@@ -6856,8 +6849,8 @@ RZ_API int rz_core_disasm_pde(RzCore *core, int nb_opcodes, RzCmdStateOutput *st
+@@ -6856,8 +6852,8 @@ RZ_API int rz_core_disasm_pde(RzCore *core, int nb_opcodes, RzCmdStateOutput *st
  	}
  	RzAnalysisEsil *esil = rz_analysis_get_esil(core->analysis);
  	RzReg *reg = rz_analysis_get_reg(core->analysis);
@@ -1615,7 +1661,7 @@ index 5c032e6..1e94036 100644
  		return -1;
  	}
  	rz_cmd_state_output_array_start(state);
-@@ -6890,11 +6883,11 @@ RZ_API int rz_core_disasm_pde(RzCore *core, int nb_opcodes, RzCmdStateOutput *st
+@@ -6890,11 +6886,11 @@ RZ_API int rz_core_disasm_pde(RzCore *core, int nb_opcodes, RzCmdStateOutput *st
  	min_op_size = min_op_size > 0 ? min_op_size : 1;
  	const ut64 read_len = max_op_size > 0 ? max_op_size : 32;
  	size_t buf_sz = 0x100, block_sz = 0, block_instr = 0;
@@ -1629,7 +1675,7 @@ index 5c032e6..1e94036 100644
  		if (!read_ahead(core->io, &buf, &buf_sz, op_addr, block_sz, read_len)) {
  			break;
  		}
-@@ -6950,7 +6943,7 @@ RZ_API int rz_core_disasm_pde(RzCore *core, int nb_opcodes, RzCmdStateOutput *st
+@@ -6950,7 +6946,7 @@ RZ_API int rz_core_disasm_pde(RzCore *core, int nb_opcodes, RzCmdStateOutput *st
  			break;
  		}
  		rz_analysis_esil_set_pc(esil, op_addr);
@@ -1638,7 +1684,7 @@ index 5c032e6..1e94036 100644
  		const char *e = rz_strbuf_get(&op.esil);
  		if (RZ_STR_ISNOTEMPTY(e)) {
  			rz_analysis_esil_parse(esil, e);
-@@ -6958,8 +6951,9 @@ RZ_API int rz_core_disasm_pde(RzCore *core, int nb_opcodes, RzCmdStateOutput *st
+@@ -6958,8 +6954,9 @@ RZ_API int rz_core_disasm_pde(RzCore *core, int nb_opcodes, RzCmdStateOutput *st
  		rz_analysis_op_fini(&op);
  
  		if (end_of_block) {

@@ -753,10 +753,10 @@ index f721aa9..60fcd86 100644
  RZ_IPI void rz_core_disasm_comments_print(RZ_NONNULL RzCore *core, int nb_opcodes, RZ_NONNULL RzCmdStateOutput *state);
  
 diff --git a/librz/core/disasm.c b/librz/core/disasm.c
-index 1e94036..7ed6b99 100644
+index 5c8fd03..30e33b7 100644
 --- a/librz/core/disasm.c
 +++ b/librz/core/disasm.c
-@@ -6225,7 +6225,9 @@ static int core_print_disasm_json(RzCore *core, ut64 addr, ut8 *buf, int nb_byte
+@@ -6228,7 +6228,9 @@ static int core_print_disasm_json(RzCore *core, ut64 addr, ut8 *buf, int nb_byte
  	if (backward && !nb_opcodes && !nb_bytes) {
  		return true;
  	}
