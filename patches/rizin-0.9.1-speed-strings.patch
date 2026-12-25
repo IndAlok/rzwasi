@@ -1,0 +1,143 @@
+diff --git a/librz/util/str_search.c b/librz/util/str_search.c
+index aeacea2..daa14ea 100644
+--- a/librz/util/str_search.c
++++ b/librz/util/str_search.c
+@@ -136,11 +136,8 @@ static FalsePositiveResult reduce_false_positives(const RzUtilStrScanOptions *op
+ 	switch (str_type) {
+ 	case RZ_STRING_ENC_8BIT: {
+ 		for (int i = 0; i < size; i++) {
+-			char ch = str[i];
+-			if (!is_c_escape_sequence(ch)) {
+-				if (!IS_PRINTABLE(str[i])) {
+-					return SKIP_STRING;
+-				}
++			if (!IS_PRINTABLE(str[i]) && !is_c_escape_sequence(str[i])) {
++				return SKIP_STRING;
+ 			}
+ 		}
+ 		break;
+@@ -300,6 +297,17 @@ static RzDetectedString *process_one_string(const ut8 *buf, const ut64 from, ut6
+ 		// Decoded Unicode code point
+ 		RzCodePoint ucp = 0;
+ 
++		// most characters are plain ascii.
++		const ut8 byte = buf[needle - from];
++		if ((str_type == RZ_STRING_ENC_8BIT || str_type == RZ_STRING_ENC_UTF8) && IS_PRINTABLE(byte) && byte != '\\' &&
++			!opt->user_unprintable && (heap_alloc || i + RZ_UNICODE_MAX_BYTES_PER_CHAR <= sizeof(stack_alloc))) {
++			output_buf[i] = byte;
++			char_bytes = 1;
++			char_count++;
++			needle++;
++			continue;
++		}
++
+ 		switch (str_type) {
+ 		case RZ_STRING_ENC_UTF32LE:
+ 			char_bytes = rz_utf32le_decode(buf + needle - from, to - needle, &ucp, false);
+@@ -417,7 +425,7 @@ static RzDetectedString *process_one_string(const ut8 *buf, const ut64 from, ut6
+ 		ds->addr -= off_adj;
+ 		ds->size += off_adj;
+ 		output_buf[strbuf_size] = '\0';
+-		ds->string = heap_alloc ? (char *)output_buf : rz_str_ndup((char *)stack_alloc, sizeof(stack_alloc));
++		ds->string = heap_alloc ? realloc(heap_alloc, strbuf_size + 1) : rz_str_ndup((char *)stack_alloc, sizeof(stack_alloc));
+ 		return ds;
+ 	}
+ 
+@@ -483,6 +491,76 @@ static inline bool can_be_ebcdic(const ut8 *buf, ut64 size) {
+ 	return buf[0] < 0x20 || buf[0] > 0x3f;
+ }
+ 
++// what single bytes can be in a string
++typedef struct {
++	bool ascii[0x80];
++	ut8 ibm037[256]; ///< The printable character, or 0
++} ByteClasses;
++
++static void classify_bytes(ByteClasses *classes) {
++	for (int i = 0; i < 0x80; i++) {
++		classes->ascii[i] = rz_unicode_code_point_is_printable(i) || (i && is_c_escape_sequence(i));
++	}
++	for (int i = 0; i < 256; i++) {
++		RzCodePoint cp = 0;
++		rz_str_ibm037_to_unicode(i, &cp);
++		classes->ibm037[i] = rz_unicode_code_point_is_printable(cp) ? cp : 0;
++	}
++}
++
++static inline bool can_be_utf8_sequence(const ut8 *p) {
++	return p[0] >= 0xc2 && p[0] < 0xf8 && (p[1] & 0xc0) == 0x80;
++}
++
++// a string of single bytes ends too early if one of its first characters cannot be part of it.
++static inline bool can_be_long_enough(const ByteClasses *classes, const ut8 *p, size_t min_length) {
++	for (size_t i = 0; i < min_length; i++) {
++		if (p[i] >= 0x80) {
++			return can_be_utf8_sequence(p + i);
++		} else if (!classes->ascii[p[i]]) {
++			return false;
++		}
++	}
++	return true;
++}
++
++static inline bool can_be_ibm037(const ByteClasses *classes, const ut8 *p, int *length) {
++	RzCodePoint code_points[15];
++	int n = 0;
++	while (n < 15 && classes->ibm037[p[n]]) {
++		code_points[n] = classes->ibm037[p[n]];
++		n++;
++	}
++	*length = n;
++	return n > 2 && score(code_points, n) >= 36;
++}
++
++// number of bytes that no string of any encoding starts at. it stops where the bytes alone do not tell.
++static ut64 count_noise(const ByteClasses *classes, const ut8 *buf, ut64 size, size_t min_length, int *skip_ibm037) {
++	ut64 n = 0;
++	ut32 zeros = 0;
++	for (int i = 0; i < 7 && size >= 16; i++) {
++		zeros |= buf[i] ? 0 : 2u << i;
++	}
++	for (; n + 16 <= size; n++) {
++		const ut8 *p = buf + n;
++		zeros = zeros >> 1 | (p[7] ? 0 : 0x80);
++		// the zeros of utf-16 and utf-32 in both byte orders, and a run of them.
++		if ((zeros & 0x3e) == 0x2e || (zeros & 0x3e) == 0x2a || (zeros & 0x7f) == 0x77 || (zeros & 0x7f) == 0x55 || zeros == 0xff) {
++			break;
++		}
++		if (p[0] < 0x80 ? can_be_long_enough(classes, p, min_length) : can_be_utf8_sequence(p)) {
++			break;
++		}
++		int skip = *skip_ibm037 - 1;
++		if (skip < 0 && can_be_ebcdic(p, size) && can_be_ibm037(classes, p, &skip)) {
++			break;
++		}
++		*skip_ibm037 = skip;
++	}
++	return n;
++}
++
+ #define SCAN_WINDOW (1ull << 24)
+ 
+ // a scan that goes on where it stopped
+@@ -635,7 +713,20 @@ static int scan_strings(const ut8 *buf, RzList /*<RzDetectedString *>*/ *list, c
+ 	const ut8 *ptr = NULL;
+ 	ut64 size = 0;
+ 	int skip_ibm037 = state->skip_ibm037;
++	// it takes longer to classify all bytes than to look at a few of them.
++	ByteClasses classes;
++	const bool classified = type == RZ_STRING_ENC_GUESS && opt->min_str_length && !opt->user_unprintable &&
++		needle < state->stop && state->stop - needle >= 0x1000;
++	if (classified) {
++		classify_bytes(&classes);
++	}
+ 	while (needle < state->stop && !(count && state->first_only)) {
++		if (classified) {
++			needle += count_noise(&classes, buf + needle - from, state->stop - needle, RZ_MIN(opt->min_str_length, 8), &skip_ibm037);
++			if (needle >= state->stop) {
++				break;
++			}
++		}
+ 		ptr = buf + needle - from;
+ 		size = to - needle;
+ 		if (type == RZ_STRING_ENC_GUESS && opt->min_str_length) {
