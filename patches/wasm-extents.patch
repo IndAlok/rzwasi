@@ -1,5 +1,5 @@
 diff --git a/librz/arch/fcn.c b/librz/arch/fcn.c
-index c13da95..3018852 100644
+index 45a92ae..336eaa8 100644
 --- a/librz/arch/fcn.c
 +++ b/librz/arch/fcn.c
 @@ -910,6 +910,7 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
@@ -52,7 +52,7 @@ index c13da95..3018852 100644
  			RZ_LOG_DEBUG("Invalid instruction at 0x%" PFMT64x " with %d bits\n", at, analysis->bits);
  			// gotoBeach (RZ_ANALYSIS_RET_ERROR);
  			// RET_END causes infinite loops somehow
-@@ -1897,6 +1907,7 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
+@@ -1898,6 +1908,7 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
  	}
  beach:
  	rz_analysis_op_fini(&op);
