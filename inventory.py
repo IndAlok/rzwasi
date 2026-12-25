@@ -168,6 +168,16 @@ def classify(key, wasm, native, checks):
     return 'unverified', 'Matching declarations alone do not test behavior'
 
 
+# the other programs of the native release, and why they are not in the package.
+NOT_PACKAGED = {
+    'rz-ar': 'Not packaged. The page and the MCP server open the members of archives themselves.',
+    'rz-gg': 'Not packaged. It writes small programs for injection, which is outside of this port.',
+    'rz-run': 'Not packaged. It starts programs of the computer, which a browser cannot do.',
+    'rz-sign': 'Not packaged. The commands Fc, Fd and Fs of a session create, show and apply signatures.',
+    'rz-test': 'Not packaged. It runs the tests of the rizin sources.',
+}
+
+
 def records(wasm, native, proofs, manifest, build, functions):
     rows = {}
     for key in sorted(wasm.keys() | native.keys()):
@@ -209,6 +219,8 @@ def records(wasm, native, proofs, manifest, build, functions):
                 row.update(status='verified', lastPassingBuild=build, checks=passed,
                            reason=listed(check['assertion'] for check in passed if 'assertion' in check))
             rows[prefix + name] = row
+    for name, reason in NOT_PACKAGED.items():
+        rows['tool/' + name] = dict(family='tools', interface='cli', status='unsupported', reason=reason)
     return rows
 
 
