@@ -1,8 +1,8 @@
 diff --git a/librz/core/canalysis.c b/librz/core/canalysis.c
-index abe66a5..a0a41fc 100644
+index be8d1c7..8eef380 100644
 --- a/librz/core/canalysis.c
 +++ b/librz/core/canalysis.c
-@@ -5311,6 +5311,7 @@ RZ_IPI bool rz_core_analysis_types_propagation(RzCore *core) {
+@@ -5309,6 +5309,7 @@ RZ_IPI bool rz_core_analysis_types_propagation(RzCore *core) {
  		rz_config_set_b(core->config, "io.pcache.write", true);
  	}
  	const bool delete_regs = !rz_flag_space_count(core->flags, RZ_FLAGS_FS_REGISTERS);
@@ -10,7 +10,7 @@ index abe66a5..a0a41fc 100644
  	seek = core->offset;
  	rz_reg_arena_push(rreg);
  	rz_reg_arena_zero(rreg, RZ_REG_TYPE_ANY);
-@@ -5340,6 +5341,7 @@ RZ_IPI bool rz_core_analysis_types_propagation(RzCore *core) {
+@@ -5338,6 +5339,7 @@ RZ_IPI bool rz_core_analysis_types_propagation(RzCore *core) {
  	if (delete_regs) {
  		rz_core_debug_clear_register_flags(core);
  	}
@@ -52,7 +52,7 @@ index a44f5bb..f78d457 100644
  }
  
 diff --git a/librz/core/ctypes.c b/librz/core/ctypes.c
-index 51910ff..a3b70be 100644
+index 9cb12d0..4c2206d 100644
 --- a/librz/core/ctypes.c
 +++ b/librz/core/ctypes.c
 @@ -788,6 +788,7 @@ RZ_API void rz_core_global_vars_propagate_types(RzCore *core, RzAnalysisFunction
@@ -63,7 +63,7 @@ index 51910ff..a3b70be 100644
  	bool stack_set = false;
  	bool resolved = false;
  	int dbg_follow = rz_config_get_i(core->config, "dbg.follow");
-@@ -931,7 +932,7 @@ RZ_API void rz_core_global_vars_propagate_types(RzCore *core, RzAnalysisFunction
+@@ -932,7 +933,7 @@ RZ_API void rz_core_global_vars_propagate_types(RzCore *core, RzAnalysisFunction
  		}
  	}
  beach:
