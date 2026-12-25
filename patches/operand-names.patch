@@ -1,0 +1,55 @@
+diff --git a/librz/arch/filter.c b/librz/arch/filter.c
+index 20b7364..241bb6b 100644
+--- a/librz/arch/filter.c
++++ b/librz/arch/filter.c
+@@ -215,6 +215,16 @@ static bool is_lea(const char *asm_str) {
+ 	return res;
+ }
+ 
++/// Whether \p text still has the address itself, whose name belongs there and not to a number before it
++static bool has_subrel_addr(RzParse *p, char *text) {
++	while ((text = find_next_number(text))) {
++		if (strtoull(text, &text, 0) == p->subrel_addr) {
++			return true;
++		}
++	}
++	return false;
++}
++
+ static bool filter(RzParse *p, ut64 addr, RzFlag *f, RzAnalysisHint *hint, char *data, char *str, int len, bool big_endian) {
+ 	char *ptr = data, *ptr2, *ptr_backup;
+ 	RzAnalysisFunction *fcn;
+@@ -289,7 +299,8 @@ static bool filter(RzParse *p, ut64 addr, RzFlag *f, RzAnalysisHint *hint, char
+ 		*ptr2 = '\0';
+ 		off = rz_num_math(NULL, ptr);
+ 		*ptr2 = saved_sep;
+-		if (off >= p->minval) {
++		// flags of things without an address, such as classes, are at the last one
++		if (off >= p->minval && off != UT64_MAX) {
+ 			fcn = p->analb.get_fcn_in(p->analb.analysis, off, 0);
+ 			if (fcn && fcn->addr == off) {
+ 				*ptr = 0;
+@@ -315,7 +326,7 @@ static bool filter(RzParse *p, ut64 addr, RzFlag *f, RzAnalysisHint *hint, char
+ 				bool lea = x86 && is_lea(data);
+ 				bool remove_brackets = false;
+ 				flag = p->flag_get(f, off);
+-				if ((!flag || arm) && p->subrel_addr) {
++				if ((!flag || arm) && p->subrel_addr && !has_subrel_addr(p, ptr2)) {
+ 					remove_brackets = lea || (arm && p->subrel_addr);
+ 					flag2 = p->flag_get(f, p->subrel_addr);
+ 					if (!flag || arm) {
+diff --git a/librz/core/disasm.c b/librz/core/disasm.c
+index 89dedd6..3153122 100644
+--- a/librz/core/disasm.c
++++ b/librz/core/disasm.c
+@@ -1099,7 +1099,9 @@ RZ_IPI void rz_core_calc_subrel_addr(RZ_NONNULL RzCore *core, RZ_NONNULL const R
+ 		ut64 sub_address = UT64_MAX;
+ 		const int be = rz_asm_is_big_endian_set(core->rasm);
+ 		rz_io_read_i(core->io, op->ptr, &sub_address, op->refptr, be);
+-		parser->subrel_addr = sub_address;
++		if (sub_address != UT64_MAX) {
++			parser->subrel_addr = sub_address;
++		}
+ 	}
+ }
+ 

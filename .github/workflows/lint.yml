@@ -40,6 +40,9 @@ jobs:
         with:
           python-version: '3.x'
 
+      - name: Install meson, which unpacks the sources that rizin only names
+        run: pip install meson==1.7.0
+
       - name: Compile-check
         run: python -m py_compile *.py patches/*.py
 
