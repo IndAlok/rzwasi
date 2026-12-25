@@ -1,0 +1,604 @@
+diff --git a/librz/type/parser/c_cpp_parser.c b/librz/type/parser/c_cpp_parser.c
+index 72d4379..f3548dc 100644
+--- a/librz/type/parser/c_cpp_parser.c
++++ b/librz/type/parser/c_cpp_parser.c
+@@ -540,6 +540,16 @@ static RzType *type_parse_expression(RzTypeParser *parser, const char *code, cha
+  */
+ RZ_API RZ_OWN RzType *rz_type_parse_string_single(RzTypeParser *parser, const char *code, char **error_msg) {
+ 	rz_return_val_if_fail(parser && code, NULL);
++	ParserTypePair *tpair = NULL;
++	if (!parser->state->verbose && !strstr(code, ODD_NAME) && parse_plain_type(parser->state, code, &tpair)) {
++		if (error_msg) {
++			*error_msg = NULL;
++		}
++		c_parser_state_reset_keep_ht(parser->state);
++		RzType *plain = tpair->type;
++		free(tpair);
++		return plain;
++	}
+ 	char *text = hide_odd_names(parser->state, code);
+ 	if (!text) {
+ 		return NULL;
+diff --git a/librz/type/parser/types_parser.c b/librz/type/parser/types_parser.c
+index 57fd623..9359e3e 100644
+--- a/librz/type/parser/types_parser.c
++++ b/librz/type/parser/types_parser.c
+@@ -554,165 +554,215 @@ static bool is_type_declarator(const char *declarator) {
+ 		!strcmp(declarator, "type_identifier");
+ }
+ 
+-// Parses primitive type - like "int", "char", "size_t"
+-int parse_primitive_type(CParserState *state, TSNode node, const char *text, ParserTypePair **tpair, bool is_const) {
+-	rz_return_val_if_fail(state && text && tpair, -1);
+-	rz_return_val_if_fail(!ts_node_is_null(node), -1);
+-	rz_return_val_if_fail(ts_node_is_named(node), -1);
++static int predefined_struct(CParserState *state, const char *name, ParserTypePair **tpair) {
++	parser_debug(state, "Fetching predefined structure: \"%s\"\n", name);
++	if ((*tpair = c_parser_get_structure_type(state, name))) {
++		return 0;
++	}
++	parser_warning(state, "Cannot find \"%s\" structure in the context\n", name);
++	// At first we check if there is a forward definion already
++	if (c_parser_base_type_is_forward_definition(state, name)) {
++		parser_debug(state, "Structure \"%s\" was forward-defined before\n", name);
++		if (!(*tpair = c_parser_new_structure_naked_type(state, name))) {
++			parser_error(state, "Cannot create \"%s\" naked structure type in the context\n", name);
++			return -1;
++		}
++		return 0;
++	}
++	// We still could create the "forward looking struct declaration"
++	// The parser then can augment the definition
++	if (!(*tpair = c_parser_new_structure_forward_definition(state, name))) {
++		parser_error(state, "Cannot create \"%s\" forward structure definition in the context\n", name);
++		return -1;
++	}
++	return 0;
++}
+ 
+-	parser_debug(state, "parse_primitive_type(): %s\n", is_const ? "const" : "not const");
+-	if (strcmp(ts_node_type(node), "primitive_type")) {
+-		node_malformed_error(state, node, text, "not primitive type");
++static int predefined_union(CParserState *state, const char *name, ParserTypePair **tpair) {
++	parser_debug(state, "Fetching predefined union: \"%s\"\n", name);
++	if ((*tpair = c_parser_get_union_type(state, name))) {
++		return 0;
++	}
++	parser_warning(state, "Cannot find \"%s\" union in the context\n", name);
++	// At first we check if there is a forward definion already
++	if (c_parser_base_type_is_forward_definition(state, name)) {
++		parser_debug(state, "Union \"%s\" was forward-defined before\n", name);
++		if (!(*tpair = c_parser_new_union_naked_type(state, name))) {
++			parser_error(state, "Cannot create \"%s\" naked union type in the context\n", name);
++			return -1;
++		}
++		return 0;
++	}
++	// We still could create the "forward looking union declaration"
++	// The parser then can augment the definition
++	if (!(*tpair = c_parser_new_union_forward_definition(state, name))) {
++		parser_error(state, "Cannot create \"%s\" forward union definition in the context\n", name);
+ 		return -1;
+ 	}
+-	char *real_type = ts_node_sub_string(node, text);
+-	if (!real_type) {
+-		node_malformed_error(state, node, text, "primitive type");
+-		parser_error(state, "Primitive type name cannot be NULL\n");
++	return 0;
++}
++
++static int predefined_enum(CParserState *state, const char *name, ParserTypePair **tpair) {
++	parser_debug(state, "Fetching predefined enum: \"%s\"\n", name);
++	if ((*tpair = c_parser_get_enum_type(state, name))) {
++		return 0;
++	}
++	parser_warning(state, "Cannot find \"%s\" enum in the context\n", name);
++	// At first we check if there is a forward definion already
++	if (c_parser_base_type_is_forward_definition(state, name)) {
++		parser_debug(state, "Enum \"%s\" was forward-defined before\n", name);
++		if (!(*tpair = c_parser_new_enum_naked_type(state, name))) {
++			parser_error(state, "Cannot create \"%s\" naked enum type in the context\n", name);
++			return -1;
++		}
++		return 0;
++	}
++	// We still could create the "forward looking enum declaration"
++	// The parser then can augment the definition
++	if (!(*tpair = c_parser_new_enum_forward_definition(state, name))) {
++		parser_error(state, "Cannot create \"%s\" forward enum definition in the context\n", name);
+ 		return -1;
+ 	}
++	return 0;
++}
++
++static int primitive_type(CParserState *state, const char *name, ParserTypePair **tpair, bool is_const) {
+ 	// At first we search if the type is already presented in the state
+-	if ((*tpair = c_parser_get_primitive_type(state, real_type, is_const))) {
+-		parser_debug(state, "Fetched primitive type: \"%s\"\n", real_type);
+-		free(real_type);
++	if ((*tpair = c_parser_get_primitive_type(state, name, is_const))) {
++		parser_debug(state, "Fetched primitive type: \"%s\"\n", name);
+ 		return 0;
+ 	}
+-	if ((*tpair = c_parser_get_typedef(state, real_type))) {
++	if ((*tpair = c_parser_get_typedef(state, name))) {
+ 		(*tpair)->type->identifier.is_const = is_const;
+-		parser_debug(state, "Fetched type alias: \"%s\"\n", real_type);
+-		free(real_type);
++		parser_debug(state, "Fetched type alias: \"%s\"\n", name);
+ 		return 0;
+ 	}
+ 	// If not - we form both RzType and RzBaseType to store in the Types database
+-	ParserTypePair *type_pair = c_parser_new_primitive_type(state, real_type, is_const);
++	ParserTypePair *type_pair = c_parser_new_primitive_type(state, name, is_const);
+ 	if (!type_pair) {
+ 		parser_error(state, "Error forming RzType and RzBaseType pair out of primitive type\n");
+-		free(real_type);
+ 		return -1;
+ 	}
+-	c_parser_base_type_store(state, real_type, type_pair);
++	c_parser_base_type_store(state, name, type_pair);
+ 	*tpair = type_pair;
+-	free(real_type);
+ 	return 0;
+ }
+ 
+-// Parses sized primitive type - like "long int", "unsigned char", "short", "unsigned long long", etc
+-int parse_sized_primitive_type(CParserState *state, TSNode node, const char *text, ParserTypePair **tpair, bool is_const) {
++// Parses primitive type - like "int", "char", "size_t"
++int parse_primitive_type(CParserState *state, TSNode node, const char *text, ParserTypePair **tpair, bool is_const) {
+ 	rz_return_val_if_fail(state && text && tpair, -1);
+ 	rz_return_val_if_fail(!ts_node_is_null(node), -1);
+ 	rz_return_val_if_fail(ts_node_is_named(node), -1);
+ 
+-	if (strcmp(ts_node_type(node), "sized_type_specifier")) {
+-		node_malformed_error(state, node, text, "not sized primitive type");
++	parser_debug(state, "parse_primitive_type(): %s\n", is_const ? "const" : "not const");
++	if (strcmp(ts_node_type(node), "primitive_type")) {
++		node_malformed_error(state, node, text, "not primitive type");
+ 		return -1;
+ 	}
+ 	char *real_type = ts_node_sub_string(node, text);
+ 	if (!real_type) {
+ 		node_malformed_error(state, node, text, "primitive type");
+ 		parser_error(state, "Primitive type name cannot be NULL\n");
+-		free(real_type);
+ 		return -1;
+ 	}
+-	// At first we search if the type is already presented in the state
+-	if ((*tpair = c_parser_get_primitive_type(state, real_type, is_const))) {
+-		parser_debug(state, "Fetched primitive type: \"%s\"\n", real_type);
+-		free(real_type);
+-		return 0;
+-	}
+-	if ((*tpair = c_parser_get_typedef(state, real_type))) {
+-		(*tpair)->type->identifier.is_const = is_const;
+-		parser_debug(state, "Fetched type alias: \"%s\"\n", real_type);
+-		free(real_type);
+-		return 0;
+-	}
+-	// If not - we form both RzType and RzBaseType to store in the Types database
+-	ParserTypePair *type_pair = c_parser_new_primitive_type(state, real_type, is_const);
+-	if (!type_pair) {
+-		parser_error(state, "Error forming RzType and RzBaseType pair out of primitive type\n");
+-		free(real_type);
+-		return -1;
+-	}
+-	c_parser_base_type_store(state, real_type, type_pair);
+-	*tpair = type_pair;
++	int result = primitive_type(state, real_type, tpair, is_const);
+ 	free(real_type);
+-	return 0;
++	return result;
+ }
+ 
+-// Parses primitive type or type alias mention - like "socklen_t", etc
+-int parse_sole_type_name(CParserState *state, TSNode node, const char *text, ParserTypePair **tpair, bool is_const) {
++// Parses sized primitive type - like "long int", "unsigned char", "short", "unsigned long long", etc
++int parse_sized_primitive_type(CParserState *state, TSNode node, const char *text, ParserTypePair **tpair, bool is_const) {
+ 	rz_return_val_if_fail(state && text && tpair, -1);
+ 	rz_return_val_if_fail(!ts_node_is_null(node), -1);
+ 	rz_return_val_if_fail(ts_node_is_named(node), -1);
+ 
+-	if (strcmp(ts_node_type(node), "type_identifier")) {
+-		node_malformed_error(state, node, text, "just a type name");
++	if (strcmp(ts_node_type(node), "sized_type_specifier")) {
++		node_malformed_error(state, node, text, "not sized primitive type");
+ 		return -1;
+ 	}
+ 	char *real_type = ts_node_sub_string(node, text);
+-	// At first we search if the type is already presented in the state and is a primitive one
+-	if ((*tpair = c_parser_get_primitive_type(state, real_type, is_const))) {
+-		parser_debug(state, "Fetched type: \"%s\"\n", real_type);
++	if (!real_type) {
++		node_malformed_error(state, node, text, "primitive type");
++		parser_error(state, "Primitive type name cannot be NULL\n");
+ 		free(real_type);
++		return -1;
++	}
++	int result = primitive_type(state, real_type, tpair, is_const);
++	free(real_type);
++	return result;
++}
++
++static int type_name(CParserState *state, const char *name, ParserTypePair **tpair, bool is_const) {
++	// At first we search if the type is already presented in the state and is a primitive one
++	if ((*tpair = c_parser_get_primitive_type(state, name, is_const))) {
++		parser_debug(state, "Fetched type: \"%s\"\n", name);
+ 		return 0;
+ 	}
+ 	// After that we search if the type is already presented in the state and is a type alias
+-	if ((*tpair = c_parser_get_typedef(state, real_type))) {
+-		parser_debug(state, "Fetched type: \"%s\"\n", real_type);
+-		free(real_type);
++	if ((*tpair = c_parser_get_typedef(state, name))) {
++		parser_debug(state, "Fetched type: \"%s\"\n", name);
+ 		return 0;
+ 	}
+ 	// Then we check if the type is already forward-defined
+-	if (c_parser_base_type_is_forward_definition(state, real_type)) {
+-		parser_debug(state, "Already has forward definition of type: \"%s\"\n", real_type);
+-		*tpair = c_parser_new_unspecified_naked_type(state, real_type, is_const);
++	if (c_parser_base_type_is_forward_definition(state, name)) {
++		parser_debug(state, "Already has forward definition of type: \"%s\"\n", name);
++		*tpair = c_parser_new_unspecified_naked_type(state, name, is_const);
+ 		if (!*tpair) {
+-			parser_error(state, "Error forming naked RzType pair out of simple forward-looking type: \"%s\"\n", real_type);
+-			free(real_type);
++			parser_error(state, "Error forming naked RzType pair out of simple forward-looking type: \"%s\"\n", name);
+ 			return -1;
+ 		}
+-		free(real_type);
+ 		return 0;
+ 	}
+ 	// Before resorting to create a new forward type, check if there is some union, struct or enum with the same name already.
+ 	// This will e.g. catch cases like referring to `struct MyStruct` by just `MyStruct`.
+-	if ((*tpair = c_parser_get_structure_type(state, real_type))) {
+-		parser_debug(state, "Fetched type as struct: \"%s\"\n", real_type);
+-		free(real_type);
++	if ((*tpair = c_parser_get_structure_type(state, name))) {
++		parser_debug(state, "Fetched type as struct: \"%s\"\n", name);
+ 		return 0;
+ 	}
+-	if ((*tpair = c_parser_get_union_type(state, real_type))) {
+-		parser_debug(state, "Fetched type as union: \"%s\"\n", real_type);
+-		free(real_type);
++	if ((*tpair = c_parser_get_union_type(state, name))) {
++		parser_debug(state, "Fetched type as union: \"%s\"\n", name);
+ 		return 0;
+ 	}
+-	if ((*tpair = c_parser_get_enum_type(state, real_type))) {
+-		parser_debug(state, "Fetched type as enum: \"%s\"\n", real_type);
+-		free(real_type);
++	if ((*tpair = c_parser_get_enum_type(state, name))) {
++		parser_debug(state, "Fetched type as enum: \"%s\"\n", name);
+ 		return 0;
+ 	}
+ 	// If not - we form both RzType and RzBaseType to store in the Types database
+ 	// as a forward-looking definition
+-	*tpair = c_parser_new_primitive_type(state, real_type, is_const);
++	*tpair = c_parser_new_primitive_type(state, name, is_const);
+ 	if (!*tpair) {
+ 		parser_error(state, "Error forming RzType and RzBaseType pair out of simple forward-looking type\n");
+-		free(real_type);
+ 		return -1;
+ 	}
+ 	// Do allow forward-looking definitions we just add the type into the forward hashtable
+-	if (c_parser_forward_definition_store(state, real_type)) {
+-		parser_debug(state, "Added forward definition of type: \"%s\"\n", real_type);
++	if (c_parser_forward_definition_store(state, name)) {
++		parser_debug(state, "Added forward definition of type: \"%s\"\n", name);
+ 		rz_type_base_type_free((*tpair)->btype);
+ 		(*tpair)->btype = NULL;
+-		free(real_type);
+ 		return 0;
+ 	}
+ 	rz_type_free((*tpair)->type);
+ 	rz_type_base_type_free((*tpair)->btype);
+ 	RZ_FREE(*tpair);
+-	free(real_type);
+ 	return -1;
+ }
+ 
++// Parses primitive type or type alias mention - like "socklen_t", etc
++int parse_sole_type_name(CParserState *state, TSNode node, const char *text, ParserTypePair **tpair, bool is_const) {
++	rz_return_val_if_fail(state && text && tpair, -1);
++	rz_return_val_if_fail(!ts_node_is_null(node), -1);
++	rz_return_val_if_fail(ts_node_is_named(node), -1);
++
++	if (strcmp(ts_node_type(node), "type_identifier")) {
++		node_malformed_error(state, node, text, "just a type name");
++		return -1;
++	}
++	char *real_type = ts_node_sub_string(node, text);
++	int result = type_name(state, real_type, tpair, is_const);
++	free(real_type);
++	return result;
++}
++
+ // Parses parameter declarations - they are part of the parameter list, e.g.
+ // in the function definition/type as arguments
+ int parse_parameter_declaration_node(CParserState *state, TSNode node, const char *text, ParserTypePair **tpair, char **identifier) {
+@@ -830,30 +880,8 @@ int parse_struct_node(CParserState *state, TSNode node, const char *text, Parser
+ 	// e.g. "const struct tm* a;"
+ 	TSNode struct_body = ts_node_child_by_field_name(node, "body", 4);
+ 	if (ts_node_is_null(struct_body) && !ts_node_is_null(struct_name)) {
+-		parser_debug(state, "Fetching predefined structure: \"%s\"\n", name);
+-		if (!(*tpair = c_parser_get_structure_type(state, name))) {
+-			parser_warning(state, "Cannot find \"%s\" structure in the context\n", name);
+-			// At first we check if there is a forward definion already
+-			if (c_parser_base_type_is_forward_definition(state, name)) {
+-				parser_debug(state, "Structure \"%s\" was forward-defined before\n", name);
+-				if (!(*tpair = c_parser_new_structure_naked_type(state, name))) {
+-					parser_error(state, "Cannot create \"%s\" naked structure type in the context\n", name);
+-					result = -1;
+-					goto snexit;
+-				}
+-				goto snexit;
+-			}
+-			// We still could create the "forward looking struct declaration"
+-			// The parser then can augment the definition
+-			if (!(*tpair = c_parser_new_structure_forward_definition(state, name))) {
+-				parser_error(state, "Cannot create \"%s\" forward structure definition in the context\n", name);
+-				result = -1;
+-				goto snexit;
+-			}
+-			goto snexit;
+-		} else {
+-			goto snexit;
+-		}
++		result = predefined_struct(state, name, tpair);
++		goto snexit;
+ 	}
+ 
+ 	// If it's the type definition - we proceed further
+@@ -1138,30 +1166,8 @@ int parse_union_node(CParserState *state, TSNode node, const char *text, ParserT
+ 	// e.g. "const union tm* a;"
+ 	TSNode union_body = ts_node_child_by_field_name(node, "body", 4);
+ 	if (ts_node_is_null(union_body) && !ts_node_is_null(union_name)) {
+-		parser_debug(state, "Fetching predefined union: \"%s\"\n", name);
+-		if (!(*tpair = c_parser_get_union_type(state, name))) {
+-			parser_warning(state, "Cannot find \"%s\" union in the context\n", name);
+-			// At first we check if there is a forward definion already
+-			if (c_parser_base_type_is_forward_definition(state, name)) {
+-				parser_debug(state, "Union \"%s\" was forward-defined before\n", name);
+-				if (!(*tpair = c_parser_new_union_naked_type(state, name))) {
+-					parser_error(state, "Cannot create \"%s\" naked union type in the context\n", name);
+-					result = -1;
+-					goto unexit;
+-				}
+-				goto unexit;
+-			}
+-			// We still could create the "forward looking union declaration"
+-			// The parser then can augment the definition
+-			if (!(*tpair = c_parser_new_union_forward_definition(state, name))) {
+-				parser_error(state, "Cannot create \"%s\" forward union definition in the context\n", name);
+-				result = -1;
+-				goto unexit;
+-			}
+-			goto unexit;
+-		} else {
+-			goto unexit;
+-		}
++		result = predefined_union(state, name, tpair);
++		goto unexit;
+ 	}
+ 
+ 	// If it's the type definition - we proceed further
+@@ -1439,30 +1445,8 @@ int parse_enum_node(CParserState *state, TSNode node, const char *text, ParserTy
+ 	// e.g. "const enum FOO a;"
+ 	TSNode enum_body = ts_node_child_by_field_name(node, "body", 4);
+ 	if (ts_node_is_null(enum_body) && !ts_node_is_null(enum_name)) {
+-		parser_debug(state, "Fetching predefined enum: \"%s\"\n", name);
+-		if (!(*tpair = c_parser_get_enum_type(state, name))) {
+-			parser_warning(state, "Cannot find \"%s\" enum in the context\n", name);
+-			// At first we check if there is a forward definion already
+-			if (c_parser_base_type_is_forward_definition(state, name)) {
+-				parser_debug(state, "Enum \"%s\" was forward-defined before\n", name);
+-				if (!(*tpair = c_parser_new_enum_naked_type(state, name))) {
+-					parser_error(state, "Cannot create \"%s\" naked enum type in the context\n", name);
+-					result = -1;
+-					goto rexit;
+-				}
+-				goto rexit;
+-			}
+-			// We still could create the "forward looking enum declaration"
+-			// The parser then can augment the definition
+-			if (!(*tpair = c_parser_new_enum_forward_definition(state, name))) {
+-				parser_error(state, "Cannot create \"%s\" forward enum definition in the context\n", name);
+-				result = -1;
+-				goto rexit;
+-			}
+-			goto rexit;
+-		} else {
+-			goto rexit;
+-		}
++		result = predefined_enum(state, name, tpair);
++		goto rexit;
+ 	}
+ 
+ 	parser_debug(state, "enum name: %s\n", name);
+@@ -1730,6 +1714,13 @@ int parse_typedef_node(CParserState *state, TSNode node, const char *text, Parse
+ 	return 0;
+ }
+ 
++// native forgets the const of named types, its libraries are still read that way
++static void keep_const(CParserState *state, ParserTypePair *tpair, bool is_const) {
++	if (is_const && !state->library && tpair->type->kind == RZ_TYPE_KIND_IDENTIFIER) {
++		tpair->type->identifier.is_const = true;
++	}
++}
++
+ // Parses the node that represents just one type
+ // Despite the name could parse multiple types at once, if the share the type definition
+ int parse_type_node_single(CParserState *state, TSNode node, const char *text, ParserTypePair **tpair, bool is_const) {
+@@ -1781,9 +1772,8 @@ int parse_type_node_single(CParserState *state, TSNode node, const char *text, P
+ 			return -1;
+ 		}
+ 	}
+-	// native forgets the const of named types, its libraries are still read that way
+-	if (!result && is_const && !state->library && (*tpair)->type->kind == RZ_TYPE_KIND_IDENTIFIER) {
+-		(*tpair)->type->identifier.is_const = true;
++	if (!result) {
++		keep_const(state, *tpair, is_const);
+ 	}
+ 	// Another case where there is a declaration clause
+ 	// In this case we should drop the declaration itself
+@@ -2339,6 +2329,145 @@ int parse_type_descriptor_single(CParserState *state, TSNode node, const char *t
+ 	return result;
+ }
+ 
++static size_t word_length(const char *text) {
++	size_t length = 0;
++	while (isalnum((ut8)text[length]) || text[length] == '_') {
++		length++;
++	}
++	return isdigit((ut8)*text) ? 0 : length;
++}
++
++static bool is_one_of(const char *const *words, size_t count, const char *word, size_t length) {
++	for (size_t i = 0; i < count; i++) {
++		if (*words[i] == *word && !strncmp(words[i], word, length) && !words[i][length]) {
++			return true;
++		}
++	}
++	return false;
++}
++
++/**
++ * \brief Parses a type that is only named, like `const struct tm *` or `char [16]`, without the grammar
++ *
++ * Nearly all types in the libraries are like that.
++ *
++ * \return false if the grammar has to read the text
++ */
++bool parse_plain_type(CParserState *state, const char *text, ParserTypePair **tpair) {
++	static const char *const sizes[] = { "signed", "unsigned", "long", "short" };
++	// the names and all other words that the grammar knows
++	static const char *const primitives[] = {
++		"bool", "char", "int", "float", "double", "void", "size_t", "ssize_t", "ptrdiff_t", "intptr_t", "uintptr_t",
++		"charptr_t", "nullptr_t", "max_align_t", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t",
++		"uint32_t", "uint64_t", "char8_t", "char16_t", "char32_t", "char64_t"
++	};
++	static const char *const reserved[] = {
++		"FALSE", "NULL", "TRUE", "_Alignas", "_Alignof", "_Atomic", "_Generic", "_Nonnull", "_Noreturn",
++		"__TYPE_EXPRESSION", "__VANILLA_C", "__alignof", "__alignof__", "__asm", "__asm__", "__attribute",
++		"__attribute__", "__based", "__cdecl", "__clrcall", "__declspec", "__except", "__extension__", "__fastcall",
++		"__finally", "__forceinline", "__inline", "__inline__", "__leave", "__restrict", "__restrict__", "__sptr",
++		"__stdcall", "__thiscall", "__thread", "__try", "__unaligned", "__uptr", "__vectorcall", "__volatile__",
++		"_alignof", "_unaligned", "alignas", "alignof", "asm", "auto", "break", "case", "const", "constexpr",
++		"continue", "default", "defined", "do", "else", "enum", "extern", "false", "for", "goto", "if", "inline",
++		"noreturn", "nullptr", "offsetof", "register", "restrict", "return", "sizeof", "static", "struct", "switch",
++		"thread_local", "true", "typedef", "union", "volatile", "while"
++	};
++	int (*predefined)(CParserState *, const char *, ParserTypePair **) = NULL;
++	RzBaseTypeKind kind = RZ_BASE_TYPE_KIND_ATOMIC;
++	bool is_const = false;
++	if (rz_str_startswith(text, "const ")) {
++		is_const = true;
++		text += strlen("const ");
++	}
++	if (rz_str_startswith(text, "struct ")) {
++		predefined = predefined_struct;
++		kind = RZ_BASE_TYPE_KIND_STRUCT;
++		text += strlen("struct ");
++	} else if (rz_str_startswith(text, "union ")) {
++		predefined = predefined_union;
++		kind = RZ_BASE_TYPE_KIND_UNION;
++		text += strlen("union ");
++	} else if (rz_str_startswith(text, "enum ")) {
++		predefined = predefined_enum;
++		kind = RZ_BASE_TYPE_KIND_ENUM;
++		text += strlen("enum ");
++	}
++
++	size_t length = word_length(text);
++	const bool is_sized = is_one_of(sizes, RZ_ARRAY_SIZE(sizes), text, length);
++	const bool is_primitive = is_sized || is_one_of(primitives, RZ_ARRAY_SIZE(primitives), text, length);
++	if (!length || (predefined && is_primitive) || is_one_of(reserved, RZ_ARRAY_SIZE(reserved), text, length)) {
++		return false;
++	}
++	for (bool more = is_sized; more && text[length] == ' ';) {
++		const char *word = text + length + 1;
++		const size_t next = word_length(word);
++		more = is_one_of(sizes, RZ_ARRAY_SIZE(sizes), word, next);
++		if (more || is_one_of(primitives, RZ_ARRAY_SIZE(primitives), word, next)) {
++			length += 1 + next;
++		}
++	}
++	size_t pointers = 0;
++	const char *rest = text + length;
++	for (; *rest == ' ' || *rest == '*'; rest++) {
++		pointers += *rest == '*';
++	}
++	ut64 count = 0;
++	if (*rest == '[' && rest[1] != '0') {
++		for (rest++; isdigit((ut8)*rest) && count < 100000000; rest++) {
++			count = count * 10 + (*rest - '0');
++		}
++		if (!count || *rest++ != ']') {
++			return false;
++		}
++	}
++	if (*rest || pointers > 8) {
++		return false;
++	}
++
++	char *name = rz_str_ndup(text, length);
++	const RzBaseType *known = c_parser_base_type_find(state, name);
++	int result = -1;
++	if (known && known->kind != kind && (predefined || (is_primitive && known->kind != RZ_BASE_TYPE_KIND_TYPEDEF))) {
++		// the name stands for something else, and the grammar says so
++	} else if (predefined) {
++		result = predefined(state, name, tpair);
++	} else if (is_primitive) {
++		result = primitive_type(state, name, tpair, is_const);
++	} else {
++		result = type_name(state, name, tpair, is_const);
++	}
++	free(name);
++	if (result || !*tpair) {
++		return false;
++	}
++	keep_const(state, *tpair, is_const);
++	while (pointers--) {
++		RzType *type = RZ_NEW0(RzType);
++		if (!type) {
++			rz_type_free((*tpair)->type);
++			RZ_FREE(*tpair);
++			return false;
++		}
++		type->kind = RZ_TYPE_KIND_POINTER;
++		type->pointer.type = (*tpair)->type;
++		(*tpair)->type = type;
++	}
++	if (count) {
++		RzType *type = RZ_NEW0(RzType);
++		if (!type) {
++			rz_type_free((*tpair)->type);
++			RZ_FREE(*tpair);
++			return false;
++		}
++		type->kind = RZ_TYPE_KIND_ARRAY;
++		type->array.count = count;
++		type->array.type = (*tpair)->type;
++		(*tpair)->type = type;
++	}
++	return true;
++}
++
+ // Parses the declaration node
+ int parse_declaration_node(CParserState *state, TSNode node, const char *text, ParserTypePair **tpair) {
+ 	rz_return_val_if_fail(state && text && tpair, -1);
+diff --git a/librz/type/parser/types_parser.h b/librz/type/parser/types_parser.h
+index 4769c6a..58cd63d 100644
+--- a/librz/type/parser/types_parser.h
++++ b/librz/type/parser/types_parser.h
+@@ -37,6 +37,7 @@ int parse_type_nodes_save(CParserState *state, TSNode node, const char *text);
+ int parse_type_node_single(CParserState *state, TSNode node, const char *text, ParserTypePair **tpair, bool is_const);
+ int parse_declaration_node(CParserState *state, TSNode node, const char *text, ParserTypePair **tpair);
+ int parse_type_descriptor_single(CParserState *state, TSNode node, const char *text, ParserTypePair **tpair);
++bool parse_plain_type(CParserState *state, const char *text, ParserTypePair **tpair);
+ int parse_type_declarator_node(CParserState *state, TSNode node, const char *text, ParserTypePair **tpair, char **identifier);
+ int parse_type_abstract_declarator_node(CParserState *state, TSNode node, const char *text, ParserTypePair **tpair);
+ 

@@ -24,11 +24,11 @@ from fixtures import FACTS
 from formats import NEWER
 from kinds import ELSEWHERE, READERS, WRITTEN
 from package_runtime import data_section
-from verify_runtime import split_section
+from verify_runtime import read_section
 
 HERE = Path(__file__).resolve().parent
-# the sha256 of bin/rizin in the official static release. a commit between two releases has none, there every build that names it will do.
-RELEASE = None
+# bin/rizin of the official static release. another build of the same commit has the same version line.
+RELEASE = 'ab5614cf137608cffc5a3f4f471a91c995cfa7c0c35465bfb73876e5b95561ba'
 # nothing of the person who runs this gets into an answer.
 ENVIRONMENT = {'HOME': '/nonexistent', 'TERM': 'dumb', 'PATH': os.environ['PATH']}
 MARK = 'rzweb_report_boundary'
@@ -75,8 +75,8 @@ READ_KEYS = ('cfg.bigendian', 'cfg.seek.histsize', 'cfg.seek.silent', 'cfg.wseek
              'prj.compress', 'log.colors', 'log.events', 'log.level', 'log.show.sources')
 
 # the settings of the optional decompiler, which the official program does not have.
-JSDEC = ''.join(f'jsdec.{setting}\n' for setting in ('asm=false', 'blocks=false', 'casts=false', 'debug=false', 'highlight=false',
-                                                     'il=false', 'il.sh.fixed.bank=true', 'paddr=false', 'xrefs=false'))
+JSDEC = ''.join(f'jsdec.{setting}\n' for setting in ('asm=false', 'blocks=false', 'casts=false', 'debug=false', 'highlight=default',
+                                                     'paddr=false', 'slow=false', 'xrefs=false'))
 
 Answer = namedtuple('Answer', 'status text')
 # steps with one label answer one row together.
@@ -117,17 +117,19 @@ def apart(commands, macho, run):
 def without_data(dist, manifest, folder):
     """a copy of the packaged engine that has none of the databases of Rizin."""
     folder.mkdir()
-    module = split_section((dist / 'rizin.wasm').read_bytes())[1] + data_section({})
-    Path(folder, 'rizin.wasm').write_bytes(module)
-    Path(folder, 'rizin.js').symlink_to(dist / 'rizin.js')
-    assets = {'rizin.js': manifest['assets']['rizin.js'], 'rizin.wasm': dict(bytes=len(module), sha256=digest(module))}
+    module = (dist / 'rizin.wasm').read_bytes()
+    bare = module.replace(data_section(read_section(module, 'rizin')), data_section({}))
+    Path(folder, 'rizin.wasm').write_bytes(bare)
+    # node looks for the module beside the real path of the script.
+    copyfile(dist / 'rizin.js', folder / 'rizin.js')
+    assets = {'rizin.js': manifest['assets']['rizin.js'], 'rizin.wasm': dict(bytes=len(bare), sha256=digest(bare))}
     Path(folder, 'manifest.json').write_text(json.dumps(dict(manifest, assets=assets)))
     return folder
 
 
 class Engines:
     def __init__(self, rizin, dist, patched=False, bare=False):
-        if RELEASE and (digest(Path(rizin).read_bytes()) == RELEASE) == patched:
+        if (digest(Path(rizin).read_bytes()) == RELEASE) == patched:
             raise ValueError(f'{rizin} is {"" if patched else "not "}the program of the official static release')
         # the program has the patches of the package, so nothing differs on purpose.
         self.patched, self.bare = patched, bare
@@ -289,18 +291,13 @@ def same_status(reference, answer):
     return None in (reference.status, answer.status) or reference.status == answer.status
 
 
-def fifteen_digits(text):
-    """c libraries round the last digit of a logarithm differently, and rizin prints all 17 digits of a number."""
-    return re.sub(rb'(?<![\w.])\d+\.\d{15,}(?:e[-+]?\d+)?', lambda number: b'%.15g' % float(number[0]), text)
-
-
 def judge(reference, answer):
     """compare two answers byte for byte. returns the outcome and, when they differ, where."""
     if answer is None:
         return 'different', ['engine', 'answers', 'stopped']
     if not same_status(reference, answer):
         return 'different', ['command status', reference.status, answer.status]
-    if reference.text != answer.text and fifteen_digits(reference.text) != fifteen_digits(answer.text):
+    if reference.text != answer.text:
         try:
             return 'different', parting(json.loads(reference.text), json.loads(answer.text))
         except ValueError:
@@ -511,16 +508,8 @@ def opened(names, steps, reopened, shown, browser):
 def renamed(name, signature, steps, official, project):
     """a function with debug information keeps its signature when it gets the name renamed. the pinned release drops it.
     returns what the official answers are with the signature, and the same as recorded answers."""
-    returned, declared = (part.encode() for part in signature.split(name + '(', 1))
-
-    def kept(listed):
-        # a listing says where each argument is. one with another name or type than in the signature has a line of its own.
-        if re.sub(rb' @ [^,)]*', b'', listed[1]) == declared:
-            return returned + b'renamed(' + listed[1] + b';'
-        placed = [part for part in listed[1][:-1].split(b', ') if b' @ ' in part and part.split(b' @ ')[0] not in declared[:-1].split(b', ')]
-        return returned + b'renamed(' + declared + b';' + b''.join(b'\n|           ; arg ' + part for part in placed)
-
-    shown = [Answer(status, re.sub(rb'\brenamed\(([^)]*\));', kept, text)) for status, text in official]
+    kept = signature.replace(name + '(', 'renamed(', 1).encode() + b';'
+    shown = [Answer(status, re.sub(rb'\brenamed\([^)]*\);', kept, text)) for status, text in official]
     lines = re.findall(rf'(?m)^(?:{re.escape(name)}=func|func\.{re.escape(name)}\..*)$', project)
     known = {step[:2]: written([want.text]) for step, theirs, want in zip(steps, official, shown) if theirs != want}
     known[steps[-1].stage, 'Ps'] = written(['\n'.join(sorted('+' + line.replace(name, 'renamed', 1) for line in lines)).encode()])
@@ -761,7 +750,7 @@ def writes(engines, sample, recorded):
         saved[0] = Answer(None, copy.read_bytes())
         found = browser[len(cached):]
         yield from rows('writes', [Step('cached', 'the file', 'p8')], [Answer(None, original)], found[:1], recorded)
-        emptied = {('committed', 'wcj'): ('[]\n', 'A commit empties the cache, so a later change of the file is not covered by an old one')}
+        emptied = {('committed', 'wcj'): ('\n', 'A commit empties the cache, so a later change of the file is not covered by an old one')}
         yield from rows('writes', [Step('committed', 'wci (the file)', 'wci'), *(Step('committed', cmd, cmd) for cmd in CACHED)],
                         saved, found[2:], accepted(engines, emptied))
 
@@ -962,7 +951,7 @@ def run(rizin, dist, jobs, patched=False, bare=False):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--suite', choices=SUITES, action='append', help='run only this one. it can be given more than once')
-    parser.add_argument('--patched', action='store_true', help='rizin is the program of build.sh --patched')
+    parser.add_argument('--patched', action='store_true', help='rizin is the program of build.sh --native')
     parser.add_argument('--bare', action='store_true', help='ask the package without its databases')
     parser.add_argument('rizin', type=Path)
     parser.add_argument('dist', type=Path)
