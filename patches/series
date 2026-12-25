@@ -13,7 +13,6 @@ rizin-0.9.1-grep-scope.patch
 rizin-0.9.1-command-crashes.patch
 wasm-analysis-speedup.patch
 rizin-0.9.1-wasm-simd.patch
-rizin-0.9.1-wasm-extents.patch
 rizin-0.9.1-wasm-opcodes.patch
 rizin-0.9.1-string-limit.patch
 rizin-0.9.1-table-order.patch
