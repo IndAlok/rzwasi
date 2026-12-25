@@ -60,10 +60,10 @@ index 8acc21f..4baa0a2 100644
  
  	if (size < 4) {
 diff --git a/librz/arch/fcn.c b/librz/arch/fcn.c
-index 41eb565..b8d2859 100644
+index d6d4aa9..569249a 100644
 --- a/librz/arch/fcn.c
 +++ b/librz/arch/fcn.c
-@@ -2608,6 +2608,24 @@ RZ_API ut32 rz_analysis_fcn_count(RzAnalysis *analysis, ut64 from, ut64 to) {
+@@ -2609,6 +2609,24 @@ RZ_API ut32 rz_analysis_fcn_count(RzAnalysis *analysis, ut64 from, ut64 to) {
  
  /* return the basic block in fcn found at the given address.
   * NULL is returned if such basic block doesn't exist. */
@@ -88,7 +88,7 @@ index 41eb565..b8d2859 100644
  RZ_API RzAnalysisBlock *rz_analysis_fcn_bbget_in(const RzAnalysis *analysis, RzAnalysisFunction *fcn, ut64 addr) {
  	rz_return_val_if_fail(analysis && fcn, NULL);
  	if (addr == UT64_MAX) {
-@@ -2619,6 +2637,12 @@ RZ_API RzAnalysisBlock *rz_analysis_fcn_bbget_in(const RzAnalysis *analysis, RzA
+@@ -2620,6 +2638,12 @@ RZ_API RzAnalysisBlock *rz_analysis_fcn_bbget_in(const RzAnalysis *analysis, RzA
  		bool is_dalvik = !strncmp(analysis->cur->arch, "dalvik", 6);
  		can_jmpmid = analysis->opt.jmpmid && (is_dalvik || is_x86);
  	}
@@ -497,7 +497,7 @@ index ccd38a6..73012bb 100644
  	}
  	// TODO: Remove it once the switch to `rz_config_get_b()` is complete
 diff --git a/librz/core/canalysis.c b/librz/core/canalysis.c
-index b869cf4..63f427e 100644
+index 080df16..f0b8e4c 100644
 --- a/librz/core/canalysis.c
 +++ b/librz/core/canalysis.c
 @@ -66,15 +66,9 @@ static char *getFunctionNamePrefix(RzCore *core, ut64 off, const char *name) {
@@ -545,7 +545,7 @@ index b869cf4..63f427e 100644
  }
  
  RZ_IPI bool rz_core_get_string_at(RzCore *core, ut64 address, char **string, size_t *length, RzStrEnc *encoding, bool can_search) {
-@@ -6002,6 +5989,8 @@ RZ_API bool rz_core_analysis_op_chunk_iter(
+@@ -6005,6 +5992,8 @@ RZ_API bool rz_core_analysis_op_chunk_iter(
  
  typedef struct core_decoded_bytes_s {
  	RzCore *core;
@@ -554,7 +554,7 @@ index b869cf4..63f427e 100644
  	bool asm_sub_var;
  	bool big_endian;
  	RzInterval itv; ///< Byte range to decode, empty for no byte limit when reading from io
-@@ -6049,6 +6038,11 @@ static void core_decoded_bytes_set_mnemonic(RzCoreDecodedBytes *cdb, bool is_x86
+@@ -6052,6 +6041,11 @@ static void core_decoded_bytes_set_mnemonic(RzCoreDecodedBytes *cdb, bool is_x86
  	cdb->mnemonic = rz_str_ndup(opcode, space - opcode);
  }
  
@@ -566,7 +566,7 @@ index b869cf4..63f427e 100644
  static void analysis_bytes_iter_fini(RzCoreDecodedBytes *cdb);
  
  /**
-@@ -6081,8 +6075,15 @@ static RzCoreDecodedBytes *core_decoded_bytes_next(RzIterator *it) {
+@@ -6084,8 +6078,15 @@ static RzCoreDecodedBytes *core_decoded_bytes_next(RzIterator *it) {
  	// release the data produced for the previous element before reusing the buffer
  	analysis_bytes_iter_fini(&ctx->cdb);
  
@@ -583,7 +583,7 @@ index b869cf4..63f427e 100644
  	RzCoreDecodedBytes *cdb = &ctx->cdb;
  	char disasm[512] = { 0 };
  
-@@ -6126,7 +6127,15 @@ static RzCoreDecodedBytes *core_decoded_bytes_next(RzIterator *it) {
+@@ -6129,7 +6130,15 @@ static RzCoreDecodedBytes *core_decoded_bytes_next(RzIterator *it) {
  	char *opcode = rz_strbuf_get(&cdb->as_op.buf_asm);
  	size_t opcode_len = rz_strbuf_length(&cdb->as_op.buf_asm);
  	cdb->opcode = rz_str_ndup(opcode, opcode_len);
@@ -600,7 +600,7 @@ index b869cf4..63f427e 100644
  
  	if (ctx->asm_sub_var) {
  		RzAnalysisFunction *fcn = rz_analysis_get_fcn_in(core->analysis, ctx->current, RZ_ANALYSIS_FCN_TYPE_NULL);
-@@ -6144,17 +6153,21 @@ static RzCoreDecodedBytes *core_decoded_bytes_next(RzIterator *it) {
+@@ -6147,17 +6156,21 @@ static RzCoreDecodedBytes *core_decoded_bytes_next(RzIterator *it) {
  	core->parser->subrel_addr = 0;
  	free(tmp);
  
@@ -630,7 +630,7 @@ index b869cf4..63f427e 100644
  	cdb->disasm = rz_str_ndup(disasm, sizeof(disasm));
  
  	// if the next op is in the middle, then we should shorten oplen.
-@@ -6192,7 +6205,7 @@ static void core_decoded_bytes_free(CoreDecodedBytes *ctx) {
+@@ -6195,7 +6208,7 @@ static void core_decoded_bytes_free(CoreDecodedBytes *ctx) {
  	free(ctx);
  }
  
@@ -639,7 +639,7 @@ index b869cf4..63f427e 100644
  	if (buf && n_bytes < 1) {
  		RZ_LOG_ERROR("core: n_bytes must be > 0.");
  		return false;
-@@ -6216,6 +6229,8 @@ static bool core_decoded_bytes_init(CoreDecodedBytes *ctx, RzCore *core, ut64 st
+@@ -6219,6 +6232,8 @@ static bool core_decoded_bytes_init(CoreDecodedBytes *ctx, RzCore *core, ut64 st
  	ctx->max_ops = max_ops;
  	ctx->ops_count = 0;
  	ctx->bytes = buf;
@@ -648,7 +648,7 @@ index b869cf4..63f427e 100644
  
  	ctx->asm_sub_var = rz_config_get_i(core->config, "asm.sub.var");
  	ctx->big_endian = rz_asm_is_big_endian_set(core->rasm);
-@@ -6223,6 +6238,21 @@ static bool core_decoded_bytes_init(CoreDecodedBytes *ctx, RzCore *core, ut64 st
+@@ -6226,6 +6241,21 @@ static bool core_decoded_bytes_init(CoreDecodedBytes *ctx, RzCore *core, ut64 st
  	return true;
  }
  
@@ -670,7 +670,7 @@ index b869cf4..63f427e 100644
  /**
   *
   * Analyze and disassemble bytes use rz_analysis_op and rz_asm_disassemble
-@@ -6240,19 +6270,17 @@ static bool core_decoded_bytes_init(CoreDecodedBytes *ctx, RzCore *core, ut64 st
+@@ -6243,19 +6273,17 @@ static bool core_decoded_bytes_init(CoreDecodedBytes *ctx, RzCore *core, ut64 st
  RZ_API bool rz_core_analysis_bytes(
  	RZ_NONNULL RzCore *core, ut64 start_addr, RZ_NULLABLE const ut8 *buf, ut64 n_bytes, ut64 max_ops, RZ_NONNULL RZ_OUT RzIterator *iterator) {
  	rz_return_val_if_fail(core, false);
@@ -753,10 +753,10 @@ index f721aa9..60fcd86 100644
  RZ_IPI void rz_core_disasm_comments_print(RZ_NONNULL RzCore *core, int nb_opcodes, RZ_NONNULL RzCmdStateOutput *state);
  
 diff --git a/librz/core/disasm.c b/librz/core/disasm.c
-index 1e94036..7ed6b99 100644
+index 2ddb722..a54ca0c 100644
 --- a/librz/core/disasm.c
 +++ b/librz/core/disasm.c
-@@ -6225,7 +6225,9 @@ static int core_print_disasm_json(RzCore *core, ut64 addr, ut8 *buf, int nb_byte
+@@ -6227,7 +6227,9 @@ static int core_print_disasm_json(RzCore *core, ut64 addr, ut8 *buf, int nb_byte
  	if (backward && !nb_opcodes && !nb_bytes) {
  		return true;
  	}

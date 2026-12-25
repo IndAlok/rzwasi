@@ -313,6 +313,24 @@ class RuntimePackageTest(unittest.TestCase):
         for message in filter(None, (text for row in quoted for text in row)):
             self.assertIn(message, sources)
 
+    def test_documented_facts(self):
+        readme, guide = (ROOT / 'README.md').read_text(), (ROOT / 'CONTRIBUTING.md').read_text()
+        version = (ROOT / 'VERSION').read_text().strip()
+        build = (ROOT / 'build.sh').read_text()
+        self.assertEqual(set(re.findall(r'rizin-(\d[\d.]*\d)-', readme)), {version})
+        self.assertIn(f'all {len(FILES)} packaged files', readme)
+        sdk = re.search(r'EMSDK_VERSION:-([\d.]+)', build)[1]
+        self.assertIn(f'Emscripten SDK {sdk}, exactly', readme)
+        self.assertIn(f'Emscripten SDK **{sdk}**', guide)
+        self.assertIn('jsdec, commit ' + re.search(r'JSDEC_PIN=(\w{7})', build)[1], readme)
+        for page, text in (('README.md', readme), ('CONTRIBUTING.md', guide), ('patches/README.md', (ROOT / 'patches/README.md').read_text())):
+            for link in re.findall(r'\]\((?!https?:|#)([^)#\s]+)', text):
+                self.assertTrue((ROOT / page).parent.joinpath(link).exists(), f'{page}: {link}')
+            anchors = {re.sub(r'[^\w\s-]', '', title.lower()).strip().replace(' ', '-') for title in re.findall(r'^#+ (.+)$', text, re.M)}
+            self.assertLessEqual(set(re.findall(r'\]\(#([^)]+)\)', text)), anchors)
+            for name in re.findall(r'(?:python3|node|\./)\s?([\w-]+\.(?:py|cjs|sh))', text):
+                self.assertTrue((ROOT / name).is_file(), f'{page}: {name}')
+
     def test_lost_edit(self):
         with TemporaryDirectory() as folder:
             target = Path(folder, 'librz/io/p/io_default.c')
