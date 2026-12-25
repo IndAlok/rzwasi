@@ -149,9 +149,9 @@ static int break_requested(void) {
 
 // ctrl-c for a thread that cannot receive signals. rizin asks here wherever it checks for one.
 static void poll_break(void *user) {
-	RzInterrupt *intr = ((RzCore *)user)->intr;
-	if (!intr->is_breaked && break_requested()) {
-		rz_interrupt_raise(intr);
+	RzConsContext *context = rz_cons_singleton()->context;
+	if (!context->breaked && break_requested()) {
+		rz_cons_context_break(context);
 	}
 }
 
@@ -183,8 +183,8 @@ static void keep_io_settings(RzwebSession *session) {
 // `oc` starts the core over and `e-` the settings, and then none of this is left.
 static void prepare_core(RzwebSession *session) {
 	RzCore *core = session->core;
-	if (core->intr->cb_break != poll_break) {
-		core->intr->cb_break = poll_break;
+	if (core->cons->cb_break != poll_break) {
+		core->cons->cb_break = poll_break;
 #ifdef RZWEB_ENABLE_JSDEC
 		// the plugin is linked in. without it only `pdd` is missing.
 		rz_core_plugin_add(core, &rz_core_plugin_jsdec);
@@ -643,7 +643,7 @@ static const char *status_message(RzCmdStatus status) {
 	}
 }
 
-// mirror core_cmd_raw from rizin but preserve RzCmdStatus and the raw
+// mirror core_cmd_raw from rizin 0.9.1 but preserve RzCmdStatus and the raw
 // byte length. the cap applies to the copy out of the console, not to rizin's
 // own working memory. the caller must decode at most min(size, max_bytes).
 EMSCRIPTEN_KEEPALIVE const unsigned char *rzweb_cmd_checked(int session_id, const char *command, int max_bytes) {
@@ -659,17 +659,17 @@ EMSCRIPTEN_KEEPALIVE const unsigned char *rzweb_cmd_checked(int session_id, cons
 	}
 	RzCore *core = session->core;
 	RZ_FREE(session->logged_error);
-	rz_interrupt_set_breaked(core->intr, false);
-	rz_cons_push(core->cons);
+	core->cons->context->breaked = false;
+	rz_cons_push();
 	RzCmdStatus status = rz_core_cmd_rzshell(core, command, 0);
 	char *warning;
 	while ((warning = rz_list_pop_head(core->warnings_after))) {
 		RZ_LOG_WARN("%s", warning);
 		free(warning);
 	}
-	rz_cons_filter(core->cons);
-	const char *buffer = rz_cons_get_buffer(core->cons);
-	int size = buffer ? rz_cons_get_buffer_len(core->cons) : 0;
+	rz_cons_filter();
+	const char *buffer = rz_cons_get_buffer();
+	int size = buffer ? rz_cons_get_buffer_len() : 0;
 	int count = size < max_bytes ? size : max_bytes;
 	char *output = count >= 0 ? malloc((size_t)count + 1) : NULL;
 	if (output) {
@@ -678,8 +678,8 @@ EMSCRIPTEN_KEEPALIVE const unsigned char *rzweb_cmd_checked(int session_id, cons
 		}
 		output[count] = 0;
 	}
-	rz_cons_pop(core->cons);
-	rz_cons_echo(core->cons, NULL);
+	rz_cons_pop();
+	rz_cons_echo(NULL);
 	prepare_core(session);
 	free(session->last_output);
 	session->last_output = output;

@@ -1,7 +1,30 @@
 {
+ "A range shorter than one block is drawn, where the pinned release draws nothing": {
+  "owner": "command-crashes",
+  "review": "0.9.2",
+  "answers": {
+   "reports": {
+    "constant.wasm": {
+     "open": {
+      "p=rt": "addr index edge_type            entropy_value \n----------------------------------------------\n 0x0     0 falling entropy edge      0.708530\n",
+      "p=": "0x00000000 000 0000 |#\n",
+      "p=e": "0x00000000 000 0075 |########################\n"
+     }
+    },
+    "answer.class": {
+     "open": {
+      "p=rt": "addr index edge_type            entropy_value \n----------------------------------------------\n 0x0     0 falling entropy edge      0.605888\n",
+      "p==": "88395fe6bc91b950be18769d3e4547e3d5ba7793afd967ec8815046e5b664773",
+      "p=": "0x00000000 000 00ca |#########################################\n",
+      "p=e": "0x00000000 000 008e |#############################\n"
+     }
+    }
+   }
+  }
+ },
  "WebAssembly functions and blocks end where they should, and newer instructions are decoded": {
   "owner": "wasm-extents, wasm-opcodes",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "reports": {
     "flow.wasm": {
@@ -35,7 +58,7 @@
       "agf json_disasm @ functions": "3cf71620fb356a7c85c546b05729789c3e4cdf8b635ad317443f6a5d0afe945f",
       "pdf @ functions": "3b9a1249c1406294df65c466ef4d45ff5d17bf075b27f6e422fd3d08fa3d7ded",
       "pdfj @ functions": "168995b2bcdaf16ca332e31d60c0880afe45b4fabf37fb6562b990fd85ae2a1b",
-      "pdfs @ functions": "cf23457e36b5be0854578a59473950a9032e82cd120f883acd643b747df03813",
+      "pdfs @ functions": "dba75d1444afef433442997a82312ee3773fe30c8da67cd063ff465948e358f6",
       "aoj 8": "4c1a77c298cd0d3c585ea0ec57d543279a361012aa7761256b7ab5f0fa988ba9",
       "aoj 8 @ functions": "86a416a83a372dee6c7a9fc14147d323accd4f590b82a2f1b8b78578b106ec01"
      },
@@ -65,7 +88,7 @@
       "agf json_disasm @ functions": "99d1adfa555de1ff3c9ff8fc059971e0b3cb34b8ea18eb6c8de6496c6dfa3011",
       "pdf @ functions": "d016f8d1042ab9f45f18223b7c4845596f1a6d77b5909c0ad1d2d503836659a2",
       "pdfj @ functions": "dae88f8fcf009b6bab2f5c96c506d9a29883e7854cd59ce60ccd966d28041f2a",
-      "pdfs @ functions": "dc8377ff46cd1af41309228fba5df22a2901c1579038658593d728c2e6418b8f",
+      "pdfs @ functions": "70f15ef36e7561768943f831201beb23f4820eedd709de8691d61eaf75b8c04b",
       "aoj 8": "4c1a77c298cd0d3c585ea0ec57d543279a361012aa7761256b7ab5f0fa988ba9",
       "aoj 8 @ functions": "25ccf518f1236c14ffa5c1598837497a258cb8b1fcebec1132be5ab86702a12b"
      },
@@ -95,7 +118,7 @@
       "agf json_disasm @ functions": "71c4db3e63dc310f1c5891f6fd124bee607552f8b310223f66d3e99d36d0ed58",
       "pdf @ functions": "a546aba8335836278cfa2f866abcd64d9a00e149fe1e28beaa351219d28a4d18",
       "pdfj @ functions": "3ee5e527a4da0444917b3de6b563aa458af1563563fc20071ddff3a3aa5e32fd",
-      "pdfs @ functions": "84f440cb6e1c75525708505665da4191562601109d57eb13382e5faee5c2bdab",
+      "pdfs @ functions": "e2c2dbbb1bb18ba1d0e55bad8e51155a9e8c9a7346ac9c659cb089b1df0407f7",
       "aoj 8": "4c1a77c298cd0d3c585ea0ec57d543279a361012aa7761256b7ab5f0fa988ba9",
       "aoj 8 @ functions": "3beb166cc898b811dd0e8310ab85736ffcdfaf3f0a24709a8dd9d2cdb38562da"
      },
@@ -124,12 +147,6 @@
     "strings.wasm": {
      "open": {
       "pD 16": "d77a71f0765a07bf179c6ea5fbcec1908c7e59a40d5a492e85926bf597331d02"
-     }
-    },
-    "random.bin": {
-     "open": {
-      "wasm 32 little": "76d9f102719f71783ffb79655182301efd950a922ec7d964329e3cae6deb6df1",
-      "wasm 32 big": "76d9f102719f71783ffb79655182301efd950a922ec7d964329e3cae6deb6df1"
      }
     }
    },
@@ -217,12 +234,12 @@
       "pd 3 @ function": "c9d74ae794e11adc0814d7e22a4550c9bf1992f346f8926cf1fba0c7a64e2c85"
      },
      "linked": {
-      "Ps": "08a3e334d1ee6547efd24024be98bcdec1e9baf05cbc272f6ee64e9301ddc536",
-      "axl": "e546463bf0e5eb38c55b87be04f269fc854db7cc7731a99cb320b706fc512588",
+      "Ps": "ec046b14ab484401ba97362019a52a1960a99d38e8ba217fc9f05b381b9e5ac9",
+      "axl": "93446eefa3fb4b99eb1ea44ba8bcab1af6206c1a3893e1e9e765604f24db4e43",
       "axlj": "f75882e3efda45d11b9f9ae86236c5faac9bac3905c98f7f5a1eb60e920899af"
      },
      "restored": {
-      "pdf @ function": "b81d440a9ff1e31179e8356a118307abba5d34c956519c2da1230dc35b0053b2",
+      "pdf @ function": "f3165fbfaa438f596c5c75cf662bbbc2267feea667e3fe5866c67f39c19446f4",
       "pd 3 @ function": "5e37253d18d115c58f656b11f8c86968d7feea06bbb19cd068a849a22603514e",
       "pdj 3 @ function": "b73e1c50695c436de2aa59c9b29aca1296e25d86d99cf993866e96a45ee6b1d1"
      }
@@ -243,12 +260,12 @@
  },
  "The star belongs to the return type": {
   "owner": "signatures",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "own": {
     "functions.elf": {
      "open": {
-      "aa; afs char *pick(int a) @ sym.choose; afs @ sym.choose; afl": "0 \u00000 \u00000 char * pick(int a @ rdi);\n\u00000 0x00400200    4 65           entry0\n0x00400250    7 43           pick\n0x00400280    4 14           sym.length\n0x00400290    3 7    -> 8    sym.early\n0x004002a0    1 5            sym.half\n"
+      "aa; afs char *pick(int a) @ sym.choose; afs @ sym.choose; afl": "0 \u00000 \u00000 char * pick(int a);\n\u00000 0x00400200    4 65           entry0\n0x00400250    7 43           pick\n0x00400280    4 14           sym.length\n0x00400290    3 7    -> 8    sym.early\n0x004002a0    1 5            sym.half\n"
      }
     }
    }
@@ -256,7 +273,7 @@
  },
  "A function with (void) takes no arguments": {
   "owner": "signatures",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "own": {
     "functions.elf": {
@@ -267,22 +284,35 @@
    }
   }
  },
- "A mistyped signature changes nothing": {
+ "A name with dots is kept": {
   "owner": "signatures",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "own": {
     "functions.elf": {
      "open": {
-      "aa; afs int other @ sym.choose; afs @ sym.choose": "0 \u00002 \u00000 void sym.choose(int64_t arg1 @ rdi);\n"
+      "aa; afs int sym.choose(int a, int b) @ sym.choose; afs @ sym.choose": "0 \u00000 \u00000 int sym.choose(int a, int b);\n"
+     }
+    }
+   }
+  }
+ },
+ "A mistyped signature changes nothing": {
+  "owner": "signatures",
+  "review": "0.9.2",
+  "answers": {
+   "own": {
+    "functions.elf": {
+     "open": {
+      "aa; afs int other @ sym.choose; afs @ sym.choose": "0 \u00002 \u00000 void sym.choose(int64_t arg1);\n"
      }
     }
    },
    "commands": {
     "functions.elf": {
      "aaa": {
-      "afs foo": "4464cf1be460b37edaf7371a09b59d6d9dfec206332607f229e2a910ef1652f1",
-      "afsj foo": "4464cf1be460b37edaf7371a09b59d6d9dfec206332607f229e2a910ef1652f1"
+      "afs foo": "2\u0000",
+      "afsj foo": "2\u0000"
      }
     }
    }
@@ -290,7 +320,7 @@
  },
  "A variable that was renamed by hand keeps its name in the next analysis": {
   "owner": "manual-names",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "own": {
     "functions.elf": {
@@ -304,11 +334,13 @@
  },
  "Values and sizes written as expressions are computed": {
   "owner": "type-constants",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "own": {
     "functions.elf": {
      "open": {
+      "td \"enum sum_e { a = 1 << 4, b = (2 + 3) * 2 };\"; te sum_e": "0 \u00000 a = 0x10\nb = 0xa\n",
+      "td \"struct room_s { char text[4 * 2]; };\"; ts room_s": "0 \u00000 pf \"[8]c text\"\n",
       "td \"enum top_e { top = 1u << 31, rest = ~top };\"; te top_e": "0 \u00000 top = 0x80000000\nrest = 0x7fffffff\n",
       "td \"struct size_s { char text[sizeof(int) * 2]; };\"; ts size_s": "0 \u00000 pf \"[8]c text\"\n"
      }
@@ -318,7 +350,7 @@
  },
  "A saved enum keeps its negative values": {
   "owner": "project-types",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "own": {
     "functions.elf": {
@@ -329,9 +361,22 @@
    }
   }
  },
+ "A hint changes the code from its address on, not the code before it": {
+  "owner": "hint-bits",
+  "review": "0.9.2",
+  "answers": {
+   "own": {
+    "functions.elf": {
+     "open": {
+      "aa; ahb 16 @ 0x400212; pdj 4 @ 0x400204": "baa1c65ce4d54fa84e1f9181f785a8cde930cc6d663d8c7930af5c8275c9b20d"
+     }
+    }
+   }
+  }
+ },
  "The pinned release crashes": {
   "owner": "command-crashes",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "own": {
     "functions.elf": {
@@ -339,7 +384,8 @@
       "aa; abll": "0 \u00002 ",
       "fl=": "656cfcc2e7ee39950eee957031ac6c3900bc4f1705925ee9cfd9237ac0a52b6b",
       "cu 0x10": "2 ",
-      "e asm.arch=ppc; aoma": "7481cee0ef038df8e80e1e02e2f88f8c304d50a22f2ba27062c83b4d0db52574",
+      "pb 8 65536 @ 0x400000": "0 11111111\n",
+      "e asm.arch=ppc; aoma": "f42f32c2106fb823354be84f2d40eb334b8f236fa7f6b264011eb629651c0d6e",
       "aa; afb+ $F $S+0x90000000 16; afM": "446cf3c938b4a945cb9e9bba2fe32e570d1b5e539188813c10c2b1253db7df05",
       "aa; afb+ $F $S+0x90000000 16; aau": "0 \u00000 \u00000 "
      }
@@ -349,15 +395,15 @@
  },
  "Settings name the user and the folders of the browser": {
   "owner": "browser",
-  "review": "0.11.0",
+  "review": "0.10.0",
   "answers": {
    "commands": {
     "functions.elf": {
      "aaa": {
-      "elJ": "4783e72821b08c8c30046c60d73b95793362fa7b3b8502c9fa6faf9c72946cc2",
-      "elj": "3437d3eff24619515a56adb15ecd323be5149c8370bbf7158dc97ce047100348",
-      "ell": "be8657f969b30b217e1a4abec85dbd5791b47577262bb81b33316b7a530e0c44",
-      "elq": "f92572c83ff57c0bc20a3765b2b8fa5c001fa2473e6ee870db561e81a5d74a4e"
+      "elJ": "3a1d575d340dbb00320510effe26ed81e01663043b3ae00ef2de5c50ba958d3d",
+      "elj": "9653ad400cedeefea4868e843c9867a92036ead4c1ec2a19ae3986607bcfc2aa",
+      "ell": "df014ad0d4797bdc650fddc8fd98b3aeb2d476c3341e795a15206a5cd3e17ea3",
+      "elq": "80489db9b05cb9d3b4157b11bdaa8e9fcd4d87687c5d9a78f9a9290aa9e22054"
      }
     }
    }
@@ -365,7 +411,7 @@
  },
  "The pinned release prints text that it has already freed": {
   "owner": "report-text",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "commands": {
     "functions.elf": {
@@ -379,12 +425,12 @@
  },
  "Plug-ins that need a host process are left out": {
   "owner": "browser",
-  "review": "0.11.0",
+  "review": "0.10.0",
   "answers": {
    "commands": {
     "functions.elf": {
      "aaa": {
-      "oLj": "ca494d5869e53411bba2b10156fffe712ad7710f03e3e79b2adf795f5dcfded1",
+      "oLj": "db53ca265257f4953567e3a1b73576cea792962c8261b3147abb51086f65ed09",
       "oLq": "ar\nbochs\ndebug\ndefault\ndmp\nfd\ngdb\ngzip\nhttp\nihex\nmach\nmalloc\nnull\nqnx\nself\nshm\nsparse\nsrec\ntcp\ntitxt\nvfile\nwinedbg\nwinkd\nzip\n",
       "oLt": "ee8e7153529e80fba6440ffbfcba09baa9efdcee90c6ea8fd92402ea83fde509",
       "oL": "ee8e7153529e80fba6440ffbfcba09baa9efdcee90c6ea8fd92402ea83fde509",
@@ -393,7 +439,7 @@
       "Ldq": "bochs\ndmp\ngdb\nio\nnull\nqnx\nwinkd\n",
       "Ldt": "5754a6a4f5c14331d9de627621b4561a9e820e74e5959241e9f4384d6910c398",
       "Lo": "df861ee6e7dc64761bda90f6b23655b1e8ba2fa766e9f9d042f8d6f5daf644da",
-      "Loj": "ca494d5869e53411bba2b10156fffe712ad7710f03e3e79b2adf795f5dcfded1",
+      "Loj": "db53ca265257f4953567e3a1b73576cea792962c8261b3147abb51086f65ed09",
       "Loq": "ar\nbochs\ndebug\ndefault\ndmp\nfd\ngdb\ngzip\nhttp\nihex\nmach\nmalloc\nnull\nqnx\nself\nshm\nsparse\nsrec\ntcp\ntitxt\nvfile\nwinedbg\nwinkd\nzip\n",
       "Lot": "ee8e7153529e80fba6440ffbfcba09baa9efdcee90c6ea8fd92402ea83fde509"
      }
@@ -403,7 +449,7 @@
  },
  "The pinned release prints a column without its name": {
   "owner": "report-text",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "commands": {
     "functions.elf": {
@@ -416,7 +462,7 @@
  },
  "Each name in a declaration has its own type": {
   "owner": "project-types",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "own": {
     "functions.elf": {
@@ -429,7 +475,7 @@
  },
  "A member can have the name of a library function": {
   "owner": "project-types",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "own": {
     "functions.elf": {
@@ -442,7 +488,7 @@
  },
  "A saved callback keeps its type": {
   "owner": "project-types",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "own": {
     "functions.elf": {
@@ -457,12 +503,12 @@
  },
  "A saved signature keeps its variable arguments": {
   "owner": "project-types",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "own": {
     "functions.elf": {
      "open": {
-      "aa; afs int choose(const char *text, ...) @ sym.choose; Ps saved.rzdb; Poo saved.rzdb; afs @ sym.choose": "0 \u00000 \u00000 \u00000 \u00000 int choose(const char *text @ rdi, ...);\n"
+      "aa; afs int choose(const char *text, ...) @ sym.choose; Ps saved.rzdb; Poo saved.rzdb; afs @ sym.choose": "0 \u00000 \u00000 \u00000 \u00000 int choose(const char *text, ...);\n"
      }
     }
    }
@@ -470,7 +516,7 @@
  },
  "A typedef can have the name of its struct": {
   "owner": "project-types",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "own": {
     "functions.elf": {
@@ -485,7 +531,7 @@
  },
  "A pointer to a const struct stays const": {
   "owner": "project-types",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "own": {
     "functions.elf": {
@@ -498,7 +544,7 @@
  },
  "A saved struct without a name keeps its typedef": {
   "owner": "project-types",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "own": {
     "functions.elf": {
@@ -511,7 +557,7 @@
  },
  "Listing the types of a block keeps the block": {
   "owner": "command-crashes",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "own": {
     "functions.elf": {
@@ -522,17 +568,43 @@
    }
   }
  },
+ "A flag that is removed after an alias leaves no name behind": {
+  "owner": "command-crashes",
+  "review": "0.9.2",
+  "answers": {
+   "own": {
+    "functions.elf": {
+     "open": {
+      "fa entry0 other; f- @ entry0; f new 1 @ 0x100; fl": "c04ca5db295482b6a12fe1c4b4b00ae2a956b48fbd2f97e42373cb0adedd7171"
+     }
+    }
+   }
+  }
+ },
+ "A listing stops at the end of its block": {
+  "owner": "command-crashes",
+  "review": "0.9.2",
+  "answers": {
+   "own": {
+    "functions.elf": {
+     "open": {
+      "aa; pdj 40 @! 16": "b06855274a6c0101d7c48304ce2d61658784eb00087088afd3635ee3863e197e"
+     }
+    }
+   }
+  }
+ },
  "The optional decompiler adds a plug-in and its settings": {
   "owner": "browser",
-  "review": "0.11.0",
+  "review": "0.10.0",
   "answers": {
    "commands with jsdec": {
     "functions.elf": {
      "aaa": {
-      "elJ": "281f28a227710886e652c4fdffa09fa49d37ca3118442f875ee3a8df9575f336",
-      "elj": "c2b4955ed898e2f5ef8c653d3bb2d1add4c7fb0fb284501729913ba4e89c77f0",
-      "ell": "a622b2a01644e3c8a96011809e3642766d3978022ae6d457784cbc36d49f5c16",
-      "elq": "e659bafaea1909f5da6ab03244bddde6c7582ee8e3e202bb2076fb9da4418387"
+      "elJ": "3189e230e688fa24fb6d5cced03c3e76d36deb52fb44d414af404c5339648380",
+      "elj": "b5d2ec9a7f550fd52eed5aec65d34f81235ec701f3ebae0177b87a44834de26b",
+      "ell": "0caba597abc437054fdd9711e29b85a921e5cff24800f7b8497b6c1cfd9f8298",
+      "elq": "e3e6b8ffbd1e8c3284c9d917b6a627c4f316a7e606cff034d879e15bc1431059"
      }
     }
    }
@@ -540,12 +612,12 @@
  },
  "A switch of the architecture or its bits keeps changed signatures and noreturn marks": {
   "owner": "target-types",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "own": {
     "functions.elf": {
      "open": {
-      "aa; afs int puts(int number) @ sym.choose; tn- exit; ahb 32 @ sym.half; pd 1 @ sym.half; afs @ sym.choose; tn": "36a3dd8490f40dfa3b83ce1e82d83af469346a023de9c1a71a50ae1143cdcc35",
+      "aa; afs int puts(int number) @ sym.choose; tn- exit; ahb 32 @ sym.half; pd 1 @ sym.half; afs @ sym.choose; tn": "9825cbf6dac6a5184e2bda1ba014c7c059b038daf839e540e1e76fda59dba9a8",
       "tn- exit; e asm.arch=arm; tn": "0 \u00000 \u00000 __assert_fail\n__stack_chk_fail\nabort\n__libc_start_main\n__uClibc_main\nerrc\n_exit\n_Exit\nerr\n__libc_init\nerrx\n__cxa_throw\n"
      }
     }
@@ -554,13 +626,13 @@
  },
  "A pointer to an array is written as in C": {
   "owner": "project-types",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "own": {
     "functions.elf": {
      "open": {
-      "aa; afs int choose(int (*rows)[3]) @ sym.choose; afvl @ sym.choose; Ps saved.rzdb; Poo saved.rzdb; afs @ sym.choose": "0 \u00000 \u00000 arg int (*)[3] rows @ rdi\n\u00000 \u00000 \u00000 int choose(int (*rows)[3] @ rdi);\n",
-      "aa; afvt var_1ch \"int (*)[3]\" @ entry0; afvl @ entry0": "0 \u00000 \u00000 var int (*)[3] var_1ch @ stack - 0x1c\nvar int32_t var_10h @ stack - 0x10\nvar int32_t var_ch @ stack - 0xc\narg int64_t arg1 @ rdi\n",
+      "aa; afs int choose(int (*rows)[3]) @ sym.choose; afvl @ sym.choose; Ps saved.rzdb; Poo saved.rzdb; afs @ sym.choose": "0 \u00000 \u00000 arg int (*)[3] rows @ rdi\n\u00000 \u00000 \u00000 int choose(int (*rows)[3]);\n",
+      "aa; afvt var_1ch \"int (*)[3]\" @ entry0; afvl @ entry0": "0 \u00000 \u00000 var int (*)[3] var_1ch @ stack - 0x1c\nvar int64_t var_10h @ stack - 0x10\nvar int64_t var_ch @ stack - 0xc\narg int64_t arg1 @ rdi\n",
       "td \"struct grid_s { int (*rows)[3]; int *cells[3]; };\"; tsc grid_s; Ps saved.rzdb; Poo saved.rzdb; ts grid_s": "0 \u00000 struct grid_s {\n\tint (*rows)[3];\n\tint *cells[3];\n};\n\u00000 \u00000 \u00000 pf \"*[3]d4[3]*d4 rows cells\"\n"
      }
     }
@@ -569,12 +641,12 @@
  },
  "A saved variable that another one covers in part is kept": {
   "owner": "project-types",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "own": {
     "functions.elf": {
      "open": {
-      "aa; td \"struct grow_s { int a; };\"; afvt var_10h \"struct grow_s\" @ entry0; t- grow_s; td \"struct grow_s { int a; int b; };\"; Ps saved.rzdb; Poo saved.rzdb; afvl @ entry0": "0 \u00000 \u00000 \u00000 \u00000 \u00000 \u00000 \u00000 var int32_t var_1ch @ stack - 0x1c\nvar struct grow_s var_10h @ stack - 0x10\nvar int32_t var_ch @ stack - 0xc\narg int64_t arg1 @ rdi\n"
+      "aa; td \"struct grow_s { int a; };\"; afvt var_10h \"struct grow_s\" @ entry0; t- grow_s; td \"struct grow_s { int a; int b; };\"; Ps saved.rzdb; Poo saved.rzdb; afvl @ entry0": "0 \u00000 \u00000 \u00000 \u00000 \u00000 \u00000 \u00000 var int64_t var_1ch @ stack - 0x1c\nvar struct grow_s var_10h @ stack - 0x10\nvar int64_t var_ch @ stack - 0xc\narg int64_t arg1 @ rdi\n"
      }
     }
    }
@@ -582,7 +654,7 @@
  },
  "An instruction that crosses the end of a block is decoded with its own bytes": {
   "owner": "command-crashes",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "own": {
     "functions.elf": {
@@ -595,7 +667,7 @@
  },
  "What a person names or types is marked, so that another analysis keeps it": {
   "owner": "manual-names",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "commands": {
     "functions.elf": {
@@ -613,12 +685,12 @@
  },
  "A function that returns a callback is written as in C": {
   "owner": "project-types",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "own": {
     "functions.elf": {
      "open": {
-      "aa; afs int (*pick(int which))(char name) @ sym.choose; afs @ sym.choose; afl": "0 \u00000 \u00000 int (*pick(int which @ rdi))(char name);\n\u00000 0x00400200    4 65           entry0\n0x00400250    7 43           pick\n0x00400280    4 14           sym.length\n0x00400290    3 7    -> 8    sym.early\n0x004002a0    1 5            sym.half\n",
+      "aa; afs int (*pick(int which))(char name) @ sym.choose; afs @ sym.choose; afl": "0 \u00000 \u00000 int (*pick(int which))(char name);\n\u00000 0x00400200    4 65           entry0\n0x00400250    7 43           pick\n0x00400280    4 14           sym.length\n0x00400290    3 7    -> 8    sym.early\n0x004002a0    1 5            sym.half\n",
       "td \"int (*choose(int which))(char name);\"; tf choose; Ps saved.rzdb; Poo saved.rzdb; tf choose": "0 \u00000 int (*choose(int which))(char name);\n\u00000 \u00000 \u00000 int (*choose(int which))(char name);\n"
      }
     }
@@ -627,7 +699,7 @@
  },
  "An enum is printed to its end": {
   "owner": "report-text",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "own": {
     "functions.elf": {
@@ -640,7 +712,7 @@
  },
  "A saved struct can have names that are not ASCII": {
   "owner": "project-types",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "own": {
     "functions.elf": {
@@ -653,7 +725,7 @@
  },
  "The setting for the write cache is put back as true, where the pinned release leaves 1": {
   "owner": "emulated-writes",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "commands": {
     "functions.elf": {
@@ -666,7 +738,7 @@
  },
  "Code that an analysis emulates leaves no writes in the cache": {
   "owner": "emulated-writes",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "own": {
     "functions.elf": {
@@ -679,7 +751,7 @@
  },
  "The analysis of WebAssembly leaves no hints of its own in the project": {
   "owner": "wasm-analysis-speedup",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "edits": {
     "constant.wasm": {
@@ -704,41 +776,67 @@
    }
   }
  },
+ "An instruction is decoded without the code behind it": {
+  "owner": "hint-bits",
+  "review": "0.9.2",
+  "answers": {
+   "reports": {
+    "random.bin": {
+     "open": {
+      "arm 16 big arm": "17f94841c71e3a7e5223d03e72f17282574507500149cc4662b76241c9090801",
+      "arm 16 big arm1176": "17f94841c71e3a7e5223d03e72f17282574507500149cc4662b76241c9090801",
+      "arm 16 big cortexA72": "17f94841c71e3a7e5223d03e72f17282574507500149cc4662b76241c9090801",
+      "arm 16 big cortexA8": "17f94841c71e3a7e5223d03e72f17282574507500149cc4662b76241c9090801",
+      "arm 16 big cortexm": "17f94841c71e3a7e5223d03e72f17282574507500149cc4662b76241c9090801",
+      "arm 16 big v8": "db919a9150ffe2abb09d5e3df8864a058d72c76c0be9ca8f36b5685d61086f63",
+      "c166 16 little c166-generic": "01bcdce52cf952976012bddce781dc9c3b083bf1c4be1b622b6fba6d714e20d3",
+      "c166 16 little c166v1": "01bcdce52cf952976012bddce781dc9c3b083bf1c4be1b622b6fba6d714e20d3",
+      "c166 16 little c166v2": "01bcdce52cf952976012bddce781dc9c3b083bf1c4be1b622b6fba6d714e20d3",
+      "c166 16 big c166-generic": "01bcdce52cf952976012bddce781dc9c3b083bf1c4be1b622b6fba6d714e20d3",
+      "c166 16 big c166v1": "01bcdce52cf952976012bddce781dc9c3b083bf1c4be1b622b6fba6d714e20d3",
+      "c166 16 big c166v2": "01bcdce52cf952976012bddce781dc9c3b083bf1c4be1b622b6fba6d714e20d3",
+      "java 32 little": "523714937b82ea8e45233c2b1d65eff5bae507f6dfd7a97110634dcbce26961c",
+      "java 32 big": "523714937b82ea8e45233c2b1d65eff5bae507f6dfd7a97110634dcbce26961c",
+      "wasm 32 little": "76d9f102719f71783ffb79655182301efd950a922ec7d964329e3cae6deb6df1",
+      "wasm 32 big": "76d9f102719f71783ffb79655182301efd950a922ec7d964329e3cae6deb6df1"
+     }
+    }
+   },
+   "kinds": {
+    "answer.luac": {
+     "open": {
+      "pdj 8": "b84badca97bce1c14c96107312a2fd05937b996f2355f8ce900e998def6dbe63"
+     }
+    }
+   }
+  }
+ },
  "The pinned release cannot open its own project of this file": {
   "owner": "project-types",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "edits": {
     "answer.pyc": {
      "restored": {
       "Ps": "-io.va=0\n+io.va=true",
       "agC json": "{\"nodes\":[{\"id\":0,\"title\":\"sym._module_.answer\",\"offset\":100,\"out_nodes\":[]},{\"id\":1,\"title\":\"renamed\",\"offset\":46,\"out_nodes\":[]}]}\n",
-      "pdf @ function": "37396f02469e008924ff5bcc1bbca194b3686076d38094d3bde68982ff470ed0",
-      "pd 2 @ function": "85a31c06598025b771a80ac4985484e26b3b78cf295c5cbbfc8353617e57b060",
-      "pdj 2 @ function": "fd84c19d6d26664b2d8b0d91c2cef773c498ab0d09a463a47df9d8bd62ad4751",
-      "pd 3 @ function": "1caeda15de211a20ad3dd03fb7f395607a2b0637c0587336042b7b760649adb2",
-      "pdj 3 @ function": "894b2d1eb4230f3a97c6a747a2fe13fba68f690d83c22a83a6b93938f98de630",
-      "Poo": "exit status -11",
-      "fl": "f4daa9ee742d1e2e7204c6cb1107b2701d7c9749ba916535af131a7ba883fbfa",
-      "flj": "e1b734fcc2576792e138d5593e8b3725536269421552d6f3a937be7e36a1fddc",
-      "flt": "e33a78d09689a2f26e4b77fe825bb42ba0cb0f94f329c432724e2185dcee33ed",
-      "fdj @ function+2": "{\"offset\":46,\"name\":\"section.module\",\"realname\":\"section.module\"}\n",
-      "axl": "d49185cdffcb7505e39d1d349e99d13718c8691e4d073c80dda1dd63750fcba1"
+      "pdf @ function": "a7d2836f7b325ab569402c9a262b951013410045ecadea4d641e27737822e9c6",
+      "pd 2 @ function": "60fe6640b06b480c9c3add0c64ced9960ee21994caa0cc8e2d7c482c5797bc95",
+      "pdj 2 @ function": "42fa3691d6886f0fafb77ba06ee588210048eb42d6c8b4085ddcf0473dbe8eac",
+      "pd 3 @ function": "c5cb13ca6c7f506959dd4258b906ee15cddb051d07a4aaf063f139853dd189a8",
+      "pdj 3 @ function": "4fb118345a4a129e17e2b3163ab87e1a972a075f7b7e73db655d9cdd6983580d",
+      "Poo": "exit status -11"
      }
     },
     "answer.luac": {
      "restored": {
       "agC json": "cb62809c5837eeb061676a72137aa4a034fcd44097da8b27555e815b7bde956f",
-      "pdf @ function": "ec2dc771667b2080f239ffabbf5355780c4446aa50682e7dcc9866c682e2cabc",
-      "pd 2 @ function": "55b305cf3a9c8183b85cddaf03f75a33035c9a703ba6ddcb21ca330ce5931ba8",
+      "pdf @ function": "caa0b29dd8dbd6ec652b797203adbbcab842ea59cc1a2dcf6912f6752f9d08d0",
+      "pd 2 @ function": "c1c187fc287abb03c8cc02f8c86f0622846a7f2a8b786ae2a90c519f5d819826",
       "pdj 2 @ function": "e64a5cb495af8f62c7da8dbe2096acf3d8df2fdec1ee513699c8ab22651b9fe2",
-      "pd 3 @ function": "e5e1c86eec071e305ce35aa7c2a8a12229f91a5e5a0825c16920bd86a2d51220",
+      "pd 3 @ function": "7ed4eca6e685a0e124f340e566c7f2c80c1d788f3d7e69fba0f9c2e2187494de",
       "pdj 3 @ function": "6d66067e8cbc6b4dd7585fccc35e9486a47c39bfc4bb3910d998e53cb73f1d1a",
-      "Poo": "ERROR: core: Failed to load project: invalid content encountered\n",
-      "fl": "65714a2f6c88cc3a8beddaf6c7d8779803cb83fe99554fd7d20a72d6b63b7d74",
-      "flj": "cbfc574e61ca98ffa5ca32b82545242cd4ac62ec4ac836fe840a93d13a3cc905",
-      "flt": "1c2aea217d88e7beb087d2610dc0fea6b8450d3f1a99793125bdf30d877e9dd4",
-      "axl": "b4e73a317701d8eae1fed8129978fa6bd79e3cdbc8a4d7f94865e8f9c235497a"
+      "Poo": "ERROR: core: Failed to load project: invalid content encountered\n"
      }
     }
    },
@@ -746,7 +844,7 @@
     "answer.pyc": {
      "restored": {
       "Ps": "-io.va=0\n+io.va=true",
-      "flj": "01768a5a073f2553eb5724ee0ca6cd8d361eba724511dd4bc0c760ab2fc05454",
+      "flj": "c500df2b7a5e93d11bee12337b5ddb74ded817fee45282980550546896504735",
       "agf json": "5c811c23b7a4669711742e5da2a1881f96dd78e6d91d762c0647188bf74b8f59",
       "agC json": "{\"nodes\":[{\"id\":0,\"title\":\"sym._module_.answer\",\"offset\":100,\"out_nodes\":[]},{\"id\":1,\"title\":\"entry0\",\"offset\":46,\"out_nodes\":[]}]}\n",
       "pd 8": "20f16a0859d09df19889de2a3f1e5232a4bbab26e7b4d040876cb3cafb2339bb",
@@ -756,8 +854,8 @@
       "Poo": "exit status -11"
      },
      "aaa": {
-      "flj": "18eaea41093d1d0075a62e0c617cf7c3216c1006ec1ee8f9c5dd694c18aa8ba1",
-      "axl": "b8cef36abb128a4530b3468eb9dc9c3c998ad8e74c959df2016d4f77de70df41",
+      "flj": "6678a9fb17d1b0a0680001dd96043240435ad6f0a842f015794f611a2e3503c1",
+      "axl": "c51b27bd8802578203e20e759ba1dcf381ed104ca1fc450f70aa3c25493de2e0",
       "agf json": "9593b3c301b1d838c20f14252bd1f9de43cc4a9ab507ff2c4cdff71381ebae58",
       "agC json": "{\"nodes\":[{\"id\":0,\"title\":\"sym._module_.answer\",\"offset\":100,\"out_nodes\":[]},{\"id\":1,\"title\":\"entry0\",\"offset\":46,\"out_nodes\":[]}]}\n",
       "pd 8": "20f16a0859d09df19889de2a3f1e5232a4bbab26e7b4d040876cb3cafb2339bb",
@@ -766,8 +864,8 @@
       "pdfj": "71c0f2357109c175c965276ecdc12f5aaec0742dfa561dd0e9ad852c261971e1"
      },
      "aaaa": {
-      "flj": "18eaea41093d1d0075a62e0c617cf7c3216c1006ec1ee8f9c5dd694c18aa8ba1",
-      "axl": "b8cef36abb128a4530b3468eb9dc9c3c998ad8e74c959df2016d4f77de70df41",
+      "flj": "6678a9fb17d1b0a0680001dd96043240435ad6f0a842f015794f611a2e3503c1",
+      "axl": "c51b27bd8802578203e20e759ba1dcf381ed104ca1fc450f70aa3c25493de2e0",
       "agf json": "9593b3c301b1d838c20f14252bd1f9de43cc4a9ab507ff2c4cdff71381ebae58",
       "agC json": "{\"nodes\":[{\"id\":0,\"title\":\"sym._module_.answer\",\"offset\":100,\"out_nodes\":[]},{\"id\":1,\"title\":\"entry0\",\"offset\":46,\"out_nodes\":[]}]}\n",
       "pd 8": "20f16a0859d09df19889de2a3f1e5232a4bbab26e7b4d040876cb3cafb2339bb",
@@ -814,7 +912,7 @@
  },
  "A size above 2 GiB is not printed as a negative number": {
   "owner": "flag-size",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "own": {
     "functions.elf": {
@@ -825,39 +923,52 @@
    }
   }
  },
+ "A listing that ends with the file is shown, where the pinned release refuses it": {
+  "owner": "command-crashes",
+  "review": "0.9.2",
+  "answers": {
+   "own": {
+    "functions.elf": {
+     "open": {
+      "om 3 0x9000 256 $s-16; pdj 1 @! 16 @ 0x9000": "79298f308b2c827fb25ff4fb58b242afe36c3c77a63fba4da2e158fd57ba2096"
+     }
+    }
+   }
+  }
+ },
  "Opening a project keeps unknown return types and debug information": {
   "owner": "project-types",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {}
  },
  "A renamed function keeps the signature from its debug information": {
   "owner": "manual-names",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {}
  },
  "An enum with a value above 32 bits has 64": {
   "owner": "type-constants",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {}
  },
  "Debug information follows a file that is opened at another base": {
   "owner": "debug-base",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {}
  },
  "A commit empties the cache, so a later change of the file is not covered by an old one": {
   "owner": "browser",
-  "review": "0.11.0",
+  "review": "0.10.0",
   "answers": {}
  },
  "Words are highlighted on the way to a terminal, and a session has none": {
   "owner": "browser",
-  "review": "0.11.0",
+  "review": "0.10.0",
   "answers": {}
  },
  "The native side runs quietly, which turns the tips off": {
   "owner": "browser",
-  "review": "0.11.0",
+  "review": "0.10.0",
   "answers": {},
   "settings": {
    "cfg.fortunes": "true"
@@ -865,7 +976,7 @@
  },
  "There is no host user": {
   "owner": "browser",
-  "review": "0.11.0",
+  "review": "0.10.0",
   "answers": {},
   "settings": {
    "cfg.user": "pid42"
@@ -873,7 +984,7 @@
  },
  "There is no host process to debug": {
   "owner": "browser",
-  "review": "0.11.0",
+  "review": "0.10.0",
   "answers": {},
   "settings": {
    "dbg.backend": "esil",
@@ -883,7 +994,7 @@
  },
  "A path in the file system of the browser": {
   "owner": "browser",
-  "review": "0.11.0",
+  "review": "0.10.0",
   "answers": {},
   "settings": {
    "dir.home": "/home/web_user",
@@ -898,7 +1009,7 @@
  },
  "The signature packs are not part of the package, so the native side runs without them": {
   "owner": "browser",
-  "review": "0.11.0",
+  "review": "0.10.0",
   "answers": {},
   "settings": {
    "flirt.sigdb.load.system": "true"
@@ -906,7 +1017,7 @@
  },
  "There is no host program that opens links": {
   "owner": "browser",
-  "review": "0.11.0",
+  "review": "0.10.0",
   "answers": {},
   "settings": {
    "http.browser": "firefox"
@@ -914,15 +1025,15 @@
  },
  "Rizin selects fgets for Emscripten at compile time, native uses dietline": {
   "owner": "browser",
-  "review": "0.11.0",
+  "review": "0.10.0",
   "answers": {},
   "settings": {
    "scr.fgets": "true"
   }
  },
- "The search reads a region in pieces and ends when its strings take too much memory, so regions up to 512 MiB are searched": {
-  "owner": "limit-strings",
-  "review": "0.11.0",
+ "One thread reads the whole file, so the limit for a thread is 512 MiB": {
+  "owner": "browser",
+  "review": "0.10.0",
   "answers": {},
   "settings": {
    "search.str.max_region_size": "0x20000000"
@@ -930,7 +1041,7 @@
  },
  "Both engines leave out the symbols in the first 100 bytes of an object for macOS": {
   "owner": "release",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "reports": {
     "mac.o": {
@@ -970,7 +1081,7 @@
  },
  "Both engines call the TE image of an Intel machine big endian": {
   "owner": "release",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "reports": {
     "terse.te": {
@@ -986,7 +1097,7 @@
  },
  "Both engines count the header of an MBN file into its entry": {
   "owner": "release",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "reports": {
     "boot.mbn": {
@@ -1002,17 +1113,17 @@
  },
  "A view that waits for a key would never return": {
   "owner": "browser",
-  "review": "0.11.0",
+  "review": "0.10.0",
   "answers": {}
  },
  "A setting asks for full source paths": {
   "owner": "source-paths",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {}
  },
  "An instruction of Malbolge has its text": {
   "owner": "operand-tables",
-  "review": "0.11.0",
+  "review": "0.9.2",
   "answers": {
    "reports": {
     "random.bin": {
@@ -1024,17 +1135,15 @@
    }
   }
  },
- "A refused change of the file size is an error": {
-  "owner": "limit-file-size",
-  "review": "0.11.0",
+ "i8080 instructions have their text in pdj, and their operands stay in columns": {
+  "owner": "review-commands",
+  "review": "0.9.2",
   "answers": {
-   "commands": {
-    "functions.elf": {
-     "aaa": {
-      "r 0x10": "2\u0000",
-      "rj 0x10": "2\u0000",
-      "r+ 0x10": "2\u0000",
-      "r- 0x10": "2\u0000"
+   "reports": {
+    "random.bin": {
+     "open": {
+      "i8080 8 little": "9fcae6b48aa6eb65659aea313f4574cd81ce02d950af373c430168efb9654638",
+      "i8080 8 big": "9fcae6b48aa6eb65659aea313f4574cd81ce02d950af373c430168efb9654638"
      }
     }
    }

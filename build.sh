@@ -5,46 +5,33 @@
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DEFAULT_VERSION=$(cat "${SCRIPT_DIR}/VERSION" 2>/dev/null | tr -d '\r\n' || echo "0.10.0")
+DEFAULT_VERSION=$(cat "${SCRIPT_DIR}/VERSION" 2>/dev/null | tr -d '\r\n' || echo "0.9.1")
 RIZIN_VERSION="${RIZIN_VERSION:-$DEFAULT_VERSION}"
-# without this file the release tag of VERSION is built.
-PINNED_COMMIT=$(tr -d '\r\n' 2>/dev/null < "${SCRIPT_DIR}/COMMIT" || true)
 OUTPUT_DIR="${OUTPUT_DIR:-}"
 BUILD_JOBS="${BUILD_JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}"
 EMSDK_VERSION="${EMSDK_VERSION:-3.1.50}"
 
 # Optional jsdec decompiler (rizinorg/jsdec -> the `pdd` command). OFF by default.
-# jsdec has no release for this rizin. its dev branch follows the one of rizin.
+# jsdec has no v0.9.1 tag; keep the last matching release.
 ENABLE_JSDEC="${ENABLE_JSDEC:-0}"
-JSDEC_PIN=f10b8c1b3eafa4ce2eadbc40f9e0e3d0ddffaf7e
-JSDEC_COMMIT="${JSDEC_COMMIT:-$JSDEC_PIN}"
+JSDEC_VERSION="${JSDEC_VERSION:-0.9.0}"
 
 print_status() { echo -e "\033[1;34m==>\033[0m $1"; }
 print_error() { echo -e "\033[1;31mError:\033[0m $1" >&2; }
 print_success() { echo -e "\033[1;32mok\033[0m $1"; }
-fetch_commit() {
-    git init --quiet "$3" # changes nothing in a folder that is one already
-    git -C "$3" fetch --quiet --depth 1 "$1" "$2"
-    git -C "$3" -c advice.detachedHead=false checkout --quiet FETCH_HEAD
-}
-
-# fetch_jsdec: everything of the decompiler that needs the network.
-fetch_jsdec() {
-    if [ ! -d "${JSDEC_DIR}/.git" ] || [ "$(git -C "$JSDEC_DIR" rev-parse HEAD)" != "$JSDEC_COMMIT" ]; then
-        print_status "Fetching jsdec ${JSDEC_COMMIT}..."
-        rm -rf "${JSDEC_DIR}/subprojects/libquickjs"
-        fetch_commit https://github.com/rizinorg/jsdec.git "$JSDEC_COMMIT" "$JSDEC_DIR"
-    fi
-    (cd "$JSDEC_DIR" && meson subprojects download)
-}
 
 # build_jsdec_wasm: compile the jsdec decompiler into ${JSDEC_STATIC_LIB}.
 build_jsdec_wasm() {
     print_status "Building jsdec decompiler (experimental)..."
-    fetch_jsdec
 
-    if [ "$(git -C "$JSDEC_DIR" rev-parse HEAD)" != "$JSDEC_COMMIT" ]; then
-        print_error "The jsdec source is not ${JSDEC_COMMIT}. JSDEC_COMMIT has to be a whole hash."
+    if [ ! -d "${JSDEC_DIR}/.git" ]; then
+        print_status "Cloning jsdec v${JSDEC_VERSION}..."
+        git clone --depth 1 --branch "v${JSDEC_VERSION}" \
+            https://github.com/rizinorg/jsdec.git "${JSDEC_DIR}"
+    fi
+
+    if ! git -C "$JSDEC_DIR" describe --tags --exact-match --match "v$JSDEC_VERSION" HEAD >/dev/null 2>&1; then
+        print_error "Cached jsdec source does not match v$JSDEC_VERSION."
         exit 1
     fi
     local gen_dir="${JSDEC_DIR}/.gen"
@@ -55,13 +42,15 @@ build_jsdec_wasm() {
     (
         cd "${JSDEC_DIR}"
 
-        if [ "$JSDEC_COMMIT" = "$JSDEC_PIN" ] && [ "$(git -C "$qjs_dir" rev-parse HEAD)" != "482291286b9960c255ff8765d18a618cc87d89a2" ]; then
-            print_error "Expected quickjs-ng v0.8.0 for this jsdec."
+        print_status "jsdec: downloading subprojects (quickjs-ng)..."
+        meson subprojects download
+        if [ "$JSDEC_VERSION" = "0.9.0" ] && [ "$(git -C "$qjs_dir" rev-parse HEAD)" != "482291286b9960c255ff8765d18a618cc87d89a2" ]; then
+            print_error "Expected quickjs-ng v0.8.0 for jsdec v0.9.0."
             exit 1
         fi
         for repo in "$JSDEC_DIR" "$qjs_dir"; do
             if [ -n "$(git -C "$repo" status --porcelain --untracked-files=no)" ]; then
-                print_error "Local changes in ${repo}. The build uses unchanged jsdec sources only."
+                print_error "Local changes in ${repo}. The build uses released jsdec sources only."
                 exit 1
             fi
         done
@@ -140,7 +129,7 @@ PY
     # rz_core_plugin_jsdec for static linking. gen_dir provides "js/bytecode*.h".
     local jsdec_inc=("-I$JSDEC_DIR" "-I$JSDEC_DIR/c" "-I$JSDEC_DIR/include" "-I$qjs_dir" "-I$gen_dir")
     print_status "jsdec: compiling plugin sources (wasm)..."
-    for src in jsdec jsdec-plugin; do
+    for src in jsdec base64 jsdec-plugin; do
         emcc "$prefix_map" -O2 -D__EMSCRIPTEN__=1 -DCORELIB "${jsdec_inc[@]}" "${rizin_flags[@]}" \
             -c "${JSDEC_DIR}/c/${src}.c" -o "${wasm_obj}/jsdec_${src//-/_}.o"
     done
@@ -151,8 +140,7 @@ PY
     print_success "jsdec static library ready"
 }
 
-NATIVE=
-DOWNLOAD=0
+NATIVE=0
 while [[ $# -gt 0 ]]; do
     case $1 in
         -v|--version) RIZIN_VERSION="$2"; shift 2 ;;
@@ -160,22 +148,16 @@ while [[ $# -gt 0 ]]; do
         -j|--jobs) BUILD_JOBS="$2"; shift 2 ;;
         -c|--clean) shift ;; # every run starts clean
         --jsdec) ENABLE_JSDEC=1; shift ;;
-        --native) NATIVE=reference; shift ;; # what the comparisons take as right
-        --patched) NATIVE=series; shift ;; # the sources of the package as native programs, for the comparisons
-        --sources) DOWNLOAD=1; shift ;; # everything that needs the network, no build
-        -h|--help) echo "Usage: $0 [-v VER] [-o DIR] [-j N] [-c] [--jsdec|--native|--patched|--sources] [-h]"; exit 0 ;;
+        --native) NATIVE=1; shift ;; # the patched sources as native programs, for the comparisons
+        -h|--help) echo "Usage: $0 [-v VER] [-o DIR] [-j N] [-c] [--jsdec|--native] [-h]"; exit 0 ;;
         *) print_error "Unknown option: $1"; exit 1 ;;
     esac
 done
 
-# another version is always a release or the newest state.
-if [ "$RIZIN_VERSION" != "$DEFAULT_VERSION" ]; then PINNED_COMMIT=; fi
-
 if [ -z "$OUTPUT_DIR" ]; then
     OUTPUT_DIR="$SCRIPT_DIR/dist"
     if [ "$ENABLE_JSDEC" = 1 ]; then OUTPUT_DIR="$SCRIPT_DIR/dist-jsdec"; fi
-    if [ "$NATIVE" = reference ]; then OUTPUT_DIR="$SCRIPT_DIR/reference"; fi
-    if [ "$NATIVE" = series ]; then OUTPUT_DIR="$SCRIPT_DIR/patched"; fi
+    if [ "$NATIVE" = 1 ]; then OUTPUT_DIR="$SCRIPT_DIR/patched"; fi
 fi
 OUTPUT_DIR=$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve())' "$OUTPUT_DIR")
 
@@ -185,9 +167,8 @@ if [ "$RIZIN_VERSION" = nightly ]; then SOURCE_DIR="${SCRIPT_DIR}/.rizin-nightly
 variant=stock
 if [ "${ENABLE_JSDEC}" = "1" ]; then variant=jsdec; fi
 # the patched copy, made again by every run. builds that differ in anything can run side by side.
-RIZIN_DIR="${SCRIPT_DIR}/$(python3 "${SCRIPT_DIR}/package_runtime.py" --folder "$RIZIN_VERSION" "$variant" "$EMSDK_VERSION" "$JSDEC_COMMIT" "$PINNED_COMMIT")"
-if [ -n "$NATIVE" ]; then RIZIN_DIR="${SCRIPT_DIR}/.rizin-native"; fi
-if [ "$DOWNLOAD" = 1 ]; then RIZIN_DIR="${SCRIPT_DIR}/.rizin-download"; fi
+RIZIN_DIR="${SCRIPT_DIR}/$(python3 "${SCRIPT_DIR}/package_runtime.py" --folder "$RIZIN_VERSION" "$variant" "$EMSDK_VERSION" "$JSDEC_VERSION")"
+if [ "$NATIVE" = 1 ]; then RIZIN_DIR="${SCRIPT_DIR}/.rizin-native"; fi
 BUILD_DIR="${RIZIN_DIR}/build-wasm"
 JSDEC_DIR="${SCRIPT_DIR}/.jsdec-src"
 # Static archive the jsdec WASM objects are bundled into; the rizin link step
@@ -197,13 +178,13 @@ JSDEC_STATIC_LIB="${BUILD_DIR}/libjsdec.a"
 print_status "rzwasi - Build Rizin for WebAssembly"
 echo "Version: ${RIZIN_VERSION} | Jobs: ${BUILD_JOBS}"
 if [ "${ENABLE_JSDEC}" = "1" ]; then
-    echo "jsdec decompiler: ENABLED (${JSDEC_COMMIT}, experimental)"
+    echo "jsdec decompiler: ENABLED (v${JSDEC_VERSION}, experimental)"
 else
     echo "jsdec decompiler: disabled (set ENABLE_JSDEC=1 or pass --jsdec)"
 fi
 echo ""
 
-if [ "$NATIVE$DOWNLOAD" = 0 ]; then
+if [ "$NATIVE" = 0 ]; then
     if ! command -v emcc &> /dev/null; then
         print_error "Emscripten not found. Install emsdk first."
         exit 1
@@ -219,9 +200,6 @@ if [ ! -d "${SOURCE_DIR}/.git" ]; then
     if [ "$RIZIN_VERSION" = "nightly" ]; then
         print_status "Cloning Rizin (nightly/HEAD)..."
         git clone --depth 1 https://github.com/rizinorg/rizin.git "${SOURCE_DIR}"
-    elif [ -n "$PINNED_COMMIT" ]; then
-        print_status "Fetching Rizin ${PINNED_COMMIT}..."
-        fetch_commit https://github.com/rizinorg/rizin.git "$PINNED_COMMIT" "$SOURCE_DIR"
     else
         print_status "Cloning Rizin v${RIZIN_VERSION}..."
         git clone --depth 1 --branch "v${RIZIN_VERSION}" \
@@ -229,12 +207,7 @@ if [ ! -d "${SOURCE_DIR}/.git" ]; then
     fi
 fi
 
-if [ -n "$PINNED_COMMIT" ]; then
-    if [ "$(git -C "$SOURCE_DIR" rev-parse HEAD)" != "$PINNED_COMMIT" ]; then
-        print_status "Fetching Rizin ${PINNED_COMMIT}..."
-        fetch_commit https://github.com/rizinorg/rizin.git "$PINNED_COMMIT" "$SOURCE_DIR"
-    fi
-elif [ "$RIZIN_VERSION" != "nightly" ] && ! git -C "$SOURCE_DIR" describe --tags --exact-match --match "v${RIZIN_VERSION}" HEAD >/dev/null 2>&1; then
+if [ "$RIZIN_VERSION" != "nightly" ] && ! git -C "$SOURCE_DIR" describe --tags --exact-match --match "v${RIZIN_VERSION}" HEAD >/dev/null 2>&1; then
     print_error "Cached source does not match v${RIZIN_VERSION}. Use a fresh source directory."
     exit 1
 fi
@@ -249,21 +222,14 @@ cd "$RIZIN_DIR"
 archives=()
 for wrap in subprojects/*.wrap; do
     name=$(basename "$wrap" .wrap)
-    # not part of the runtime: signatures, the style of the api pages and capstone versions that the default build leaves out.
-    case "$name" in sigdb|doxygen-awesome-css|capstone-v*) continue ;; esac
+    # the signature database is not part of the runtime.
+    if [ "$name" = sigdb ]; then continue; fi
     directory=$(wrap_value "$wrap" directory)
-    # some dependencies live in rizin's own repository.
-    if [ -d "subprojects/${directory:=$name}" ]; then continue; fi
-    cached="${SOURCE_DIR}/subprojects/${directory}"
+    cached="${SOURCE_DIR}/subprojects/${directory:=$name}"
     archive=$(wrap_value "$wrap" source_filename)
     if [ -n "$archive" ]; then
         archives+=("$name")
         cached="${SOURCE_DIR}/subprojects/packagecache/${archive}"
-    fi
-    revision=$(wrap_value "$wrap" revision)
-    # a newer rizin can pin another commit than the one that is here.
-    if [ -z "$archive" ] && [[ "$revision" =~ ^[0-9a-f]{40}$ ]] && [ -d "$cached" ] && [ "$(git -C "$cached" rev-parse HEAD)" != "$revision" ]; then
-        rm -rf "$cached"
     fi
     if [ ! -e "$cached" ]; then
         print_status "Downloading ${name}..."
@@ -271,6 +237,7 @@ for wrap in subprojects/*.wrap; do
     fi
     if [ -n "$archive" ]; then continue; fi
     copy_repository "$cached" "subprojects/${directory}"
+    revision=$(wrap_value "$wrap" revision)
     if [[ "$revision" =~ ^[0-9a-f]{40}$ ]] && [ "$(git -C "subprojects/${directory}" rev-parse HEAD)" != "$revision" ]; then
         print_error "Cached ${name} does not match its pinned revision. Remove ${cached}."
         exit 1
@@ -282,30 +249,21 @@ done
 mkdir -p subprojects/packagecache
 cp "${SOURCE_DIR}"/subprojects/packagecache/* subprojects/packagecache/
 for name in "${archives[@]}"; do meson subprojects download "$name" >/dev/null; done
-if [ "$DOWNLOAD" = 1 ]; then
-    if [ "$ENABLE_JSDEC" = 1 ]; then fetch_jsdec; fi
-    rm -rf "$RIZIN_DIR"
-    print_success "Sources are in ${SOURCE_DIR}"
-    exit 0
-fi
 print_success "Source tree ready"
 
-apply_patches() {
-    print_status "Applying patches..."
-    local patch
-    while read -r patch; do
-        if ! git apply "${SCRIPT_DIR}/patches/${patch}"; then
-            print_error "${patch} does not apply to this source."
-            exit 1
-        fi
-    done < <(tr -d '\r' < "${SCRIPT_DIR}/patches/$1")
-    print_success "Patches applied"
-}
+print_status "Applying patches..."
+# a patch named after a release applies to that release only.
+while read -r patch; do
+    case "$patch" in rizin-*) [[ "$patch" == "rizin-${RIZIN_VERSION}-"* ]] || continue ;; esac
+    if ! git apply "${SCRIPT_DIR}/patches/${patch}"; then
+        print_error "${patch} does not apply to this source."
+        exit 1
+    fi
+done < <(tr -d '\r' < "${SCRIPT_DIR}/patches/series")
+print_success "Patches applied"
 
-# static programs with their libraries and headers, so the session driver links with them too. the reference has only
-# the patches that take back a mistake of the pinned commit which ends the program or shows in the answers for most files.
-if [ -n "$NATIVE" ]; then
-    apply_patches "$NATIVE"
+# static like the official release, so the session driver links with these libraries too.
+if [ "$NATIVE" = 1 ]; then
     print_status "Building the native programs..."
     # musl has no headers of the kernel.
     mkdir kernel
@@ -319,8 +277,6 @@ if [ -n "$NATIVE" ]; then
     print_success "Native programs: ${OUTPUT_DIR}"
     exit 0
 fi
-
-apply_patches series
 
 CROSS_FILE="${RIZIN_DIR}/wasm32-emscripten.txt"
 cp "${SCRIPT_DIR}/patches/rzweb_mmap.js" "${RIZIN_DIR}/"
@@ -505,7 +461,7 @@ ZIP_NAME="rizin-${RIZIN_VERSION}-wasm.zip"
 if [ "$variant" = jsdec ]; then ZIP_NAME="rizin-${RIZIN_VERSION}-jsdec-wasm.zip"; fi
 checks=(--check-sources)
 # other tool versions can be tried, but only the pinned ones make a release.
-if [ "$EMSDK_VERSION" != 3.1.50 ] || [ "$JSDEC_COMMIT" != "$JSDEC_PIN" ]; then checks+=(--unpinned); fi
+if [ "$EMSDK_VERSION" != 3.1.50 ] || [ "$JSDEC_VERSION" != 0.9.0 ]; then checks+=(--unpinned); fi
 python3 "${SCRIPT_DIR}/verify_runtime.py" "${checks[@]}" "${OUTPUT_DIR}" "${OUTPUT_DIR}/../${ZIP_NAME}"
 print_success "Created ${ZIP_NAME}"
 
