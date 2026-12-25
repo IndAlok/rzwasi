@@ -8,6 +8,7 @@ from hashlib import sha256
 import json
 
 from formats import WRITTEN, generate as format_fixtures, imports
+import programs
 
 TARGETS = [
     ('mac.o', 'AArch64', 'arm64-apple-macosx12.0', 'generic'),
@@ -45,8 +46,8 @@ TARGETS = [
 ]
 # what builds each sample. the written ones need nothing, everything else is made by cc.
 MADE_BY = {**dict.fromkeys(WRITTEN, ()), **{name: ('llvm',) for name, *_ in TARGETS}, 'records-pe64.exe': ('binutils',),
-           'pe32.exe': ('llvm', 'binutils'), 'linked.macho': ('llvm', 'lld'), 'arm64.exe': ('llvm', 'lld')}
-NAMES = MADE_BY.keys() | {
+           'versions.exe': (), 'pe32.exe': ('llvm', 'binutils'), 'linked.macho': ('llvm', 'lld'), 'arm64.exe': ('llvm', 'lld')}
+NAMES = MADE_BY.keys() | programs.NAMES | {
     'debug-pie', 'elf32', 'libexample.so', 'optimized', 'pe64.exe', 'imports.exe', 'stripped', 'tables', 'tiny', 'zero.elf',
     'high.elf', 'dwarf4', 'libmaths.so', 'rebased', 'changed', 'edited', 'edited-stripped',
 }
@@ -203,6 +204,7 @@ def generate(dest):
     dest.mkdir(parents=True, exist_ok=True)
     objects(dest)
     format_fixtures(dest)
+    programs.generate(dest)
     run([rust_lld(), '-flavor', 'darwin', '-arch', 'arm64', '-platform_version', 'macos', '12.0', '12.0', '-e', '_main',
          '-undefined', 'dynamic_lookup', '-o', dest / 'linked.macho', dest / 'mac.o'], check=True)
     run([rust_lld(), '-flavor', 'link', '/entry:main', '/subsystem:console', '/nodefaultlib', '/timestamp:0',
@@ -301,7 +303,7 @@ def write_manifest(dest, path):
         if name in triples:
             record['target'] = triples[name]
         fixtures.append(record)
-    source_paths = [Path(__file__), Path(__file__).with_name('formats.py')]
+    source_paths = [Path(__file__).with_name(name) for name in ('fixtures.py', 'formats.py', 'programs.py')]
     bundle = dict(schema=1, generator='fixtures.py', fixtureUse='Self-authored tests', tools=tools(),
                   sources={p.name: sha256(p.read_bytes()).hexdigest() for p in source_paths}, fixtures=fixtures)
     path.write_text(json.dumps(bundle, indent=2) + '\n')

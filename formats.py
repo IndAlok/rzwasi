@@ -1,7 +1,9 @@
 """small samples written byte by byte, so they are the same on every machine, and one pe file with exception and resource tables."""
+from hashlib import sha1, sha256
 from struct import pack, pack_into, unpack_from
 from subprocess import run
 from tempfile import TemporaryDirectory
+from zlib import adler32
 
 
 def java_class():
@@ -117,17 +119,36 @@ def functions_elf():
         'early': '85ff7401c2c300',
         'half': '89f8d1f8c3',
     }
+    # the cases of choose, the text for length and the numbers in the writable segment.
+    cases, greeting = pack('<4Q', 0x40025e, 0x400264, 0x40026a, 0x400272), b'hello, functions\0'
+    return elf_program(code, cases.ljust(48, b'\0') + greeting, pack('<8i', 7, -1, 31, 65536, 0, 1, 2, 3),
+                       [('cases', 0x11, 2, 0x400300, 32), ('greeting', 0x11, 2, 0x400330, 17), ('numbers', 0x11, 3, 0x401350, 32)])
+
+
+def parts_elf():
+    """main adds to its own data, calls other through a register and ends in exit, which never returns. split has its rare half
+    behind exit, other jumps through a register over three bytes that are no code."""
+    code = {
+        'main': '554889e58b3c2550134000e82000000001042550134000488d0522000000ffd08904255413400089c7e832000000',
+        'split': '83ff07753bb801000000c3',
+        'other': '488d0505000000ffe0112233b803000000c3',
+        'exit': 'b83c0000000f05f4',
+        'split.cold': '893c2558134000b809000000c3',
+    }
+    return elf_program(code, b'one program in several parts\0', pack('<8i', 7, 0, 0, 0, 4, 5, 6, 7), [('numbers', 0x11, 3, 0x401350, 32)])
+
+
+def elf_program(code, constants, data, others):
+    """code holds the bytes of each function. others are the symbols of the constants at 0x400300 and of the data at 0x401350."""
     image, symbols, at = bytearray(0x370), [], 0x200
     for name, body in code.items():
         body = bytes.fromhex(body)
         image[at:at + len(body)] = body
         symbols.append((name, 0x12, 1, 0x400000 + at, len(body)))
         at += len(body) + -len(body) % 16
-    # the cases of choose, the text for length and the numbers in the writable segment.
-    pack_into('<4Q', image, 0x300, 0x40025e, 0x400264, 0x40026a, 0x400272)
-    pack_into('17s', image, 0x330, b'hello, functions')
-    pack_into('<8i', image, 0x350, 7, -1, 31, 65536, 0, 1, 2, 3)
-    symbols += [('cases', 0x11, 2, 0x400300, 32), ('greeting', 0x11, 2, 0x400330, 17), ('numbers', 0x11, 3, 0x401350, 32)]
+    image[0x300:0x300 + len(constants)] = constants
+    image[0x350:] = data
+    symbols += others
     names = b'\0' + b''.join(name.encode() + b'\0' for name, *_ in symbols)
     table = bytes(24) + b''.join(pack('<IBBHQQ', names.index(b'\0' + name.encode() + b'\0') + 1, kind, 0, section, value, size)
                                  for name, kind, section, value, size in symbols)
@@ -148,6 +169,133 @@ def functions_elf():
         image += pack('<IIQQQQIIQQ', titles.index(b'\0' + name.encode() + b'\0') + 1, kind, flags, address, offset, size, link, info,
                       alignment, entry)
     return bytes(image)
+
+
+def record(kind, body):
+    """a record of an object file for dos. its bytes add up to zero."""
+    data = pack('<BH', kind, len(body) + 1) + body
+    return data + bytes([-sum(data) & 255])
+
+
+def counted(*names):
+    return b''.join(bytes([len(name)]) + name.encode('ascii') for name in names)
+
+
+def dos_program():
+    code = bytes.fromhex('b80200 8ed8 ba0000 e80500 b8004c cd21 b409 cd21 c3').ljust(32, b'\x90')
+    image = code + b'Hello from DOS.$'
+    head = pack('<2s13H', b'MZ', (32 + len(image)) % 512, 1, 1, 2, 0, 0xffff, 3, 256, 0, 0, 0, 28, 0)
+    # the segment of the text is relocated.
+    return head + pack('<2H', 1, 0) + image
+
+
+def windows16_program():
+    code = bytes.fromhex('9affff0000 0e e80100 cb b82a00 cb')
+    calls = pack('<H2B3H', 1, 3, 1, 1, 1, 91)
+    data = b'Hello from Windows 3.\0'
+    names = counted('FIXTURE') + pack('<H', 0) + counted('ANSWER') + pack('<H', 1) + b'\0'
+    libraries = b'\0' + counted('KERNEL')
+    entries = pack('<3BHB', 1, 1, 1, 10, 0)
+    text = counted('Hi there') + b'\0' * 15
+    # one table with sixteen strings, the first says something.
+    resources = pack('<3HI', 4, 0x8006, 1, 0) + pack('<6H', 20, 2, 0x1030, 0x8001, 0, 0) + bytes(3)
+    segments = 64
+    resource = segments + 16
+    resident = resource + len(resources)
+    modules = resident + len(names)
+    imports = modules + 2
+    entry = imports + len(libraries)
+    start = 64
+    head = pack('<2s2BHHIHHHHHHHHHHHHHHHHIHHHBBHHHH', b'NE', 5, 0, entry, len(entries), 0, 2, 2, 1024, 4096, 0, 1, 0, 2, 2, 1, 0,
+                segments, resource, resident, modules, imports, 0, 0, 4, 1, 2, 0, 0, 0, 0, 0x30a)
+    table = pack('<8H', 16, len(code), 0x100, len(code), 18, len(data), 1, len(data))
+    stub = pack('<2s13H', b'MZ', 64, 1, 0, 4, 0, 0xffff, 0, 0, 0, 0, 0, 64, 0).ljust(60, b'\0') + pack('<I', start)
+    file = stub + head + table + resources + names + pack('<H', 1) + libraries + entries
+    return (file.ljust(256, b'\0') + code + calls).ljust(288, b'\0') + data.ljust(32, b'\0') + text.ljust(32, b'\0')
+
+
+def dos_object():
+    code = bytes.fromhex('b82a00 c3 e80000 c3')
+    segment = lambda size, name, kind: record(0x98, pack('<BH3B', 0x48, size, name, kind, 1))
+    return b''.join([
+        record(0x80, counted('answer.c')), record(0x96, counted('', '_TEXT', 'CODE', '_DATA', 'DATA')),
+        segment(len(code), 2, 3), segment(4, 4, 5), record(0x8c, counted('_print') + b'\0'),
+        record(0x90, b'\0\1' + b''.join(counted(name) + pack('<HB', at, 0) for name, at in (('_answer', 0), ('_run', 4)))),
+        record(0x90, b'\0\2' + counted('_count') + pack('<HB', 0, 0)),
+        record(0xa0, pack('<BH', 1, 0) + code), record(0x9c, bytes([0x84, 5, 0x56, 1])),
+        record(0xa0, pack('<BH', 2, 0) + pack('<I', 42)), record(0x8a, b'\0'),
+    ])
+
+
+def flat_program():
+    # link, movea.l #count, move.l (a0), unlk, rts
+    code = bytes.fromhex('4e560000 207c00000010 2010 4e5e 4e75')
+    data = pack('>I', 42)
+    end = 64 + len(code) + len(data)
+    head = pack('>4s10I', b'bFLT', 4, 64, 64 + len(code), end, end + 4, 4096, end, 1, 1, 0).ljust(64, b'\0')
+    return head + code + data + pack('>I', 6)
+
+
+def lua_code():
+    """function answer() return 42 end print(answer()), for lua 5.3."""
+    text = lambda value: bytes([len(value) + 1]) + value.encode('ascii')
+    listed = lambda items: pack('<I', len(items)) + b''.join(items)
+    word = lambda op, a, b=0, c=0: pack('<I', op | a << 6 | c << 14 | b << 23)
+
+    def function(source, lines, vararg, stack, code, constants, upvalues, inner, names):
+        return (source + pack('<II3B', *lines, 0, vararg, stack) + listed(code) + listed(constants) + listed(upvalues) + listed(inner)
+                + listed([pack('<I', 1)] * len(code)) + listed([]) + listed(names))
+
+    answer = function(b'\0', (1, 1), 0, 2, [word(1, 0), word(38, 0, 2), word(38, 0, 1)], [b'\x13' + pack('<q', 42)], [], [], [])
+    main = function(text('@answer.lua'), (0, 0), 1, 2,
+                    [word(44, 0), word(8, 0, 256, 0), word(6, 0, 0, 257), word(6, 1, 0, 256), word(36, 1, 1, 0), word(36, 0, 0, 1), word(38, 0, 1)],
+                    [b'\4' + text('answer'), b'\4' + text('print')], [b'\1\0'], [answer], [text('_ENV')])
+    return b'\x1bLua\x53\0\x19\x93\r\n\x1a\n\4\x08\4\x08\x08' + pack('<qd', 0x5678, 370.5) + b'\1' + main
+
+
+def python_code():
+    """def answer(): return 42, print(answer()), for python 3.8."""
+    text = lambda value: b'z' + bytes([len(value)]) + value.encode('ascii')
+    several = lambda *items: b')' + bytes([len(items)]) + b''.join(items)
+
+    def function(name, stack, flags, code, constants, names):
+        return (b'c' + pack('<6I', 0, 0, 0, 0, stack, flags) + b's' + pack('<I', len(code)) + code + several(*constants) + several(*map(text, names))
+                + several() * 3 + text('answer.py') + text(name) + pack('<I', 1) + b's' + pack('<I', 0))
+
+    answer = function('answer', 1, 0x43, bytes.fromhex('6401 5300'), [b'N', b'i' + pack('<I', 42)], [])
+    main = function('<module>', 2, 0x40, bytes.fromhex('6400 6401 8400 5a00 6501 6500 8300 8301 0100 6402 5300'),
+                    [answer, text('answer'), b'N'], ['answer', 'print'])
+    return pack('<H2s3I', 3413, b'\r\n', 0, 0, 0) + main
+
+
+def dex_file():
+    strings = ['Fixture.java', 'I', 'LFixture;', 'Ljava/lang/Object;', 'answer', 'count']
+    ids = 112
+    types = ids + 4 * len(strings)
+    protos = types + 12
+    fields = protos + 12
+    methods = fields + 8
+    classes = methods + 8
+    code = classes + 32
+    # const/16 v0, 42 and return v0
+    body = pack('<4H2I', 1, 0, 0, 0, 0, 3) + bytes.fromhex('13002a000f00')
+    place = code + len(body)
+    texts, offsets = b'', []
+    for value in strings:
+        offsets.append(place + len(texts))
+        texts += counted(value) + b'\0'
+    members = place + len(texts)
+    listing = bytes([1, 0, 1, 0, 0, 9, 0, 9]) + leb(code)
+    layout = (members + len(listing) + 3) & ~3
+    parts = [(0, 1, 0), (1, 6, ids), (2, 3, types), (3, 1, protos), (4, 1, fields), (5, 1, methods), (6, 1, classes), (0x2001, 1, code), (0x2002, 6, place),
+             (0x2000, 1, members), (0x1000, 1, layout)]
+    data = (pack('<6I', *offsets) + pack('<3I', 1, 2, 3) + pack('<3I', 1, 0, 0) + pack('<2HI', 1, 0, 5) + pack('<2HI', 1, 0, 4) + pack('<8I', 1, 1, 2, 0, 0, 0, members, 0)
+            + body + texts + listing).ljust(layout - ids, b'\0')
+    data += pack('<I', len(parts)) + b''.join(pack('<2H2I', kind, 0, count, at) for kind, count, at in parts)
+    size = ids + len(data)
+    rest = pack('<20I', size, ids, 0x12345678, 0, 0, layout, 6, ids, 3, types, 1, protos, 1, fields, 1, methods, 1, classes, size - code, code) + data
+    signed = sha1(rest).digest() + rest
+    return b'dex\n035\0' + pack('<I', adler32(signed)) + signed
 
 
 def pe_file(path):
@@ -229,14 +377,130 @@ def imports(program):
     return data
 
 
+# the smallest programs for loaders of firmware, consoles and rare systems. each one starts at its entry, calls a function that
+# returns 42 and stops.
+X86 = bytes.fromhex('e801000000 c3 b82a000000 c3')
+M68K = bytes.fromhex('6102 4e75 702a 4e75')
+
+
+def words(order, *values):
+    return pack(f'{order}{len(values)}I', *values)
+
+
+def bios_image():
+    # the processor starts sixteen bytes before the end.
+    return bytes.fromhex('e80100 f4 b82a00 c3').ljust(0xfff0, b'\0') + bytes.fromhex('ea000000f0').ljust(16, b'\0')
+
+
+def c166_image():
+    vectors = bytes.fromhex('fac0400000000000') * 8
+    return vectors + bytes.fromhex('ca004800 0dff cc00 e6f42a00 cb00').ljust(32, b'\0')
+
+
+def dol_image():
+    code = words('>', 0x48000009, 0x48000000, 0x3860002a, 0x4e800020)
+    text = b'Hello from a cube.'.ljust(32, b'\0')
+    table = lambda count, *first: words('>', *first, *[0] * (count - len(first)))
+    head = (table(7, 256) + table(11, 256 + len(code)) + table(7, 0x80003100) + table(11, 0x80004000)
+            + table(7, len(code)) + table(11, len(text)) + words('>', 0x80005000, 64, 0x80003100))
+    return head.ljust(256, b'\0') + code + text
+
+
+def gns1_image():
+    code = bytes.fromhex('2ad8 e07e')
+    return (words('<', len(code), 0x12000000, 0x64) + words('<', 4, 0x12001000, 0x68)).ljust(0x64, b'\0') + code + pack('<I', 42)
+
+
+def hunk_program():
+    symbol = lambda name, at: pack('>I', (len(name) + 3) // 4) + name.ljust((len(name) + 3) // 4 * 4, b'\0') + pack('>I', at)
+    return (words('>', 0x3f3, 0, 1, 0, 0, len(M68K) // 4) + words('>', 0x3e9, len(M68K) // 4) + M68K
+            + pack('>I', 0x3f0) + symbol(b'_main', 0) + symbol(b'_answer', 4) + pack('>I', 0) + pack('>I', 0x3f2))
+
+
+def mbn_image():
+    code = bytes.fromhex('00f001f8 fee7 2a20 7047')
+    start, size = 0x8000, len(code)
+    return words('<', 5, 3, 0, start, size, 0, start + size, 8, start + size + 8, 8) + code + b'unsigned' + b'no chain'
+
+
+def menuet_program():
+    # the loader looks for the range of the imports behind the header, also in files of the first version.
+    return (b'MENUET01' + words('<', 1, 48, 48 + len(X86), 0x1000, 0x1000, 0, 0)).ljust(48, b'\0') + X86
+
+
+def pebble_program():
+    code = bytes.fromhex('00f001f8 fee7 2a20 7047')
+    size = 128 + len(code)
+    head = (b'PBLAPP\0\0' + bytes([8, 0, 3, 0, 1, 0]) + pack('<HII', size, 0x80, 0) + b'Fixture'.ljust(32, b'\0') + b'Fixtures'.ljust(32, b'\0')
+            + words('<', 0, size, 0, size, 0) + bytes(range(16)))
+    return head.ljust(128, b'\0') + code
+
+
+def plan9_program():
+    return words('>', 0x1eb, len(X86), 32, 0, 0, 0x1020, 0, 0) + X86 + b'Hello from another plan.'.ljust(32, b'\0')
+
+
+def playstation_program():
+    code = words('<', 0x0c004004, 0, 0x1000ffff, 0, 0x03e00008, 0x2402002a)
+    head = b'PS-X EXE' + words('<', 0, 0, 0x80010000, 0, 0x80010000, len(code), 0, 0, 0, 0, 0x801ffff0)
+    return head.ljust(2048, b'\0') + code
+
+
+def master_system_rom():
+    code = bytes.fromhex('31f0df cd0800 76 00 3e2a c9')
+    return code.ljust(0x1ff0, b'\0') + b'TMR SEGA' + bytes.fromhex('0000 0000 2670 01 4a')
+
+
+def mega_drive_rom():
+    vectors = words('>', 0xfffffe, 0x200, *[0x202] * 62)
+    text = lambda size, value: value.ljust(size)
+    head = (text(16, b'SEGA MEGA DRIVE') + text(16, b'FIXTURES') + text(48, b'FIXTURE') * 2 + text(14, b'GM 00000000-00') + pack('>H', 0)
+            + text(16, b'J') + words('>', 0, 0x207, 0xff0000, 0xffffff)).ljust(240) + text(16, b'JUE')
+    return vectors + head + M68K.ljust(16, b'\0')
+
+
+def sound_file():
+    code = bytes.fromhex('3f0600 2ffe 00 e82a 6f')
+    return (b'SNES-SPC700 Sound File Data v0.30\x1a\x1a\x1b\x1e').ljust(256, b'\0') + code.ljust(512, b'\0')
+
+
+def terse_image():
+    section = pack('<8s6I2HI', b'.text', len(X86), 96, 16, 96, 0, 0, 0, 0, 0x60000020)
+    return (pack('<2s HBBH IIQ 4I', b'VZ', 0x14c, 1, 11, 40, 96, 96, 0xfff00000, 0, 0, 0, 0) + section).ljust(96, b'\0') + X86.ljust(16, b'\0')
+
+
 WRITTEN = {
     'answer.class': java_class,
     'fixture.nes': nes_file,
     'raw.bin': lambda: bytes(range(256)),
+    'random.bin': lambda: b''.join(sha256(bytes([number])).digest() for number in range(32)),
     'constant.wasm': lambda: bytes.fromhex('0061736d010000000105016000017f03020100070801046d61696e00000a0601040041030b'),
     'flow.wasm': flow_module,
     'strings.wasm': strings_module,
     'functions.elf': functions_elf,
+    'parts.elf': parts_elf,
+    'dos.exe': dos_program,
+    'windows16.exe': windows16_program,
+    'dos.obj': dos_object,
+    'answer.bflt': flat_program,
+    'answer.luac': lua_code,
+    'answer.pyc': python_code,
+    'answer.dex': dex_file,
+    'answer.bf': lambda: b'++++++[>+++++++<-]>.\n',
+    'bios.rom': bios_image,
+    'c166.bin': c166_image,
+    'cube.dol': dol_image,
+    'modem.gns1': gns1_image,
+    'amiga.hunk': hunk_program,
+    'boot.mbn': mbn_image,
+    'menuet.app': menuet_program,
+    'watch.pebble': pebble_program,
+    'plan9.out': plan9_program,
+    'station.psx': playstation_program,
+    'master.sms': master_system_rom,
+    'drive.smd': mega_drive_rom,
+    'sound.spc': sound_file,
+    'terse.te': terse_image,
 }
 
 

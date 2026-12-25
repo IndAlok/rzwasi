@@ -627,5 +627,142 @@
     }
    }
   }
+ },
+ "An instruction is decoded without the code behind it": {
+  "reports": {
+   "random.bin": {
+    "open": {
+     "arm 16 big arm": "17f94841c71e3a7e5223d03e72f17282574507500149cc4662b76241c9090801",
+     "arm 16 big arm1176": "17f94841c71e3a7e5223d03e72f17282574507500149cc4662b76241c9090801",
+     "arm 16 big cortexA72": "17f94841c71e3a7e5223d03e72f17282574507500149cc4662b76241c9090801",
+     "arm 16 big cortexA8": "17f94841c71e3a7e5223d03e72f17282574507500149cc4662b76241c9090801",
+     "arm 16 big cortexm": "17f94841c71e3a7e5223d03e72f17282574507500149cc4662b76241c9090801",
+     "arm 16 big v8": "db919a9150ffe2abb09d5e3df8864a058d72c76c0be9ca8f36b5685d61086f63",
+     "c166 16 little c166-generic": "01bcdce52cf952976012bddce781dc9c3b083bf1c4be1b622b6fba6d714e20d3",
+     "c166 16 little c166v1": "01bcdce52cf952976012bddce781dc9c3b083bf1c4be1b622b6fba6d714e20d3",
+     "c166 16 little c166v2": "01bcdce52cf952976012bddce781dc9c3b083bf1c4be1b622b6fba6d714e20d3",
+     "c166 16 big c166-generic": "01bcdce52cf952976012bddce781dc9c3b083bf1c4be1b622b6fba6d714e20d3",
+     "c166 16 big c166v1": "01bcdce52cf952976012bddce781dc9c3b083bf1c4be1b622b6fba6d714e20d3",
+     "c166 16 big c166v2": "01bcdce52cf952976012bddce781dc9c3b083bf1c4be1b622b6fba6d714e20d3",
+     "java 32 little": "523714937b82ea8e45233c2b1d65eff5bae507f6dfd7a97110634dcbce26961c",
+     "java 32 big": "523714937b82ea8e45233c2b1d65eff5bae507f6dfd7a97110634dcbce26961c",
+     "wasm 32 little": "76d9f102719f71783ffb79655182301efd950a922ec7d964329e3cae6deb6df1",
+     "wasm 32 big": "76d9f102719f71783ffb79655182301efd950a922ec7d964329e3cae6deb6df1"
+    }
+   }
+  }
+ },
+ "The pinned release cannot open its own project of this file": {
+  "edits": {
+   "answer.pyc": {
+    "restored": {
+     "Ps": "-io.va=0\n+io.va=true",
+     "agC json": "{\"nodes\":[{\"id\":0,\"title\":\"sym._module_.answer\",\"offset\":100,\"out_nodes\":[]},{\"id\":1,\"title\":\"renamed\",\"offset\":46,\"out_nodes\":[]}]}\n",
+     "pdf @ function": "a7d2836f7b325ab569402c9a262b951013410045ecadea4d641e27737822e9c6",
+     "pd 2 @ function": "60fe6640b06b480c9c3add0c64ced9960ee21994caa0cc8e2d7c482c5797bc95",
+     "pdj 2 @ function": "42fa3691d6886f0fafb77ba06ee588210048eb42d6c8b4085ddcf0473dbe8eac",
+     "pd 3 @ function": "c5cb13ca6c7f506959dd4258b906ee15cddb051d07a4aaf063f139853dd189a8",
+     "pdj 3 @ function": "4fb118345a4a129e17e2b3163ab87e1a972a075f7b7e73db655d9cdd6983580d",
+     "Poo": "exit status -11"
+    }
+   },
+   "answer.luac": {
+    "restored": {
+     "agC json": "cb62809c5837eeb061676a72137aa4a034fcd44097da8b27555e815b7bde956f",
+     "pdf @ function": "caa0b29dd8dbd6ec652b797203adbbcab842ea59cc1a2dcf6912f6752f9d08d0",
+     "pd 2 @ function": "c1c187fc287abb03c8cc02f8c86f0622846a7f2a8b786ae2a90c519f5d819826",
+     "pdj 2 @ function": "e64a5cb495af8f62c7da8dbe2096acf3d8df2fdec1ee513699c8ab22651b9fe2",
+     "pd 3 @ function": "7ed4eca6e685a0e124f340e566c7f2c80c1d788f3d7e69fba0f9c2e2187494de",
+     "pdj 3 @ function": "6d66067e8cbc6b4dd7585fccc35e9486a47c39bfc4bb3910d998e53cb73f1d1a",
+     "Poo": "ERROR: core: Failed to load project: invalid content encountered\n"
+    }
+   }
+  },
+  "resume": {
+   "answer.pyc": {
+    "restored": {
+     "Ps": "-io.va=0\n+io.va=true",
+     "flj": "c500df2b7a5e93d11bee12337b5ddb74ded817fee45282980550546896504735",
+     "agf json": "5c811c23b7a4669711742e5da2a1881f96dd78e6d91d762c0647188bf74b8f59",
+     "agC json": "{\"nodes\":[{\"id\":0,\"title\":\"sym._module_.answer\",\"offset\":100,\"out_nodes\":[]},{\"id\":1,\"title\":\"entry0\",\"offset\":46,\"out_nodes\":[]}]}\n",
+     "pd 8": "20f16a0859d09df19889de2a3f1e5232a4bbab26e7b4d040876cb3cafb2339bb",
+     "pdj 8": "04b1f17dcdf6cec76aa29d94b9a1e7b7f286d15574b5892eba4cbd458d9de3e2",
+     "pDj 8": "0db13822526b61e33d87e0e7471e02e57573149946d2cdc0a7e13ab0c29c4419",
+     "pdfj": "6b1e5b35efa9f8586a51a9ba8e0d8a51affce909c06dd0d3088ec1799a491917",
+     "Poo": "exit status -11"
+    },
+    "aaa": {
+     "flj": "6678a9fb17d1b0a0680001dd96043240435ad6f0a842f015794f611a2e3503c1",
+     "axl": "c51b27bd8802578203e20e759ba1dcf381ed104ca1fc450f70aa3c25493de2e0",
+     "agf json": "9593b3c301b1d838c20f14252bd1f9de43cc4a9ab507ff2c4cdff71381ebae58",
+     "agC json": "{\"nodes\":[{\"id\":0,\"title\":\"sym._module_.answer\",\"offset\":100,\"out_nodes\":[]},{\"id\":1,\"title\":\"entry0\",\"offset\":46,\"out_nodes\":[]}]}\n",
+     "pd 8": "20f16a0859d09df19889de2a3f1e5232a4bbab26e7b4d040876cb3cafb2339bb",
+     "pdj 8": "04b1f17dcdf6cec76aa29d94b9a1e7b7f286d15574b5892eba4cbd458d9de3e2",
+     "pDj 8": "0db13822526b61e33d87e0e7471e02e57573149946d2cdc0a7e13ab0c29c4419",
+     "pdfj": "71c0f2357109c175c965276ecdc12f5aaec0742dfa561dd0e9ad852c261971e1"
+    },
+    "aaaa": {
+     "flj": "6678a9fb17d1b0a0680001dd96043240435ad6f0a842f015794f611a2e3503c1",
+     "axl": "c51b27bd8802578203e20e759ba1dcf381ed104ca1fc450f70aa3c25493de2e0",
+     "agf json": "9593b3c301b1d838c20f14252bd1f9de43cc4a9ab507ff2c4cdff71381ebae58",
+     "agC json": "{\"nodes\":[{\"id\":0,\"title\":\"sym._module_.answer\",\"offset\":100,\"out_nodes\":[]},{\"id\":1,\"title\":\"entry0\",\"offset\":46,\"out_nodes\":[]}]}\n",
+     "pd 8": "20f16a0859d09df19889de2a3f1e5232a4bbab26e7b4d040876cb3cafb2339bb",
+     "pdj 8": "04b1f17dcdf6cec76aa29d94b9a1e7b7f286d15574b5892eba4cbd458d9de3e2",
+     "pDj 8": "0db13822526b61e33d87e0e7471e02e57573149946d2cdc0a7e13ab0c29c4419",
+     "pdfj": "71c0f2357109c175c965276ecdc12f5aaec0742dfa561dd0e9ad852c261971e1"
+    }
+   },
+   "answer.luac": {
+    "restored": {
+     "flj": "84a0f4616cf6a3c71dbb2a3938271562f93dddf46fce5b9244ee08960ea71ac4",
+     "axl": "            section.fcn.00000000.code+16 0x10 ->      CALL -> 0x0 section.fcn.00000000.code\n            section.fcn.00000000.code+20 0x14 ->      CALL -> 0x1000 section.fcn.00001000.code\n",
+     "agf json": "a035179d469eddfec83f86b00df57848b29640e015c7d62404ec3685b5f0d572",
+     "agC json": "b3614117b723614e4906146eb0372401618e1a2ebfefa0cf6cee9d0f78257748",
+     "pd 8": "ea4d2ed45fd7cb7c69be90c9d4873d975e205d2aa30918f4c6b4c98a7424c6c2",
+     "pdj 8": "708982992a6442323e994214c803ecd30e398dd6bbadc7745ec203aff5c210c2",
+     "pDj 8": "97842380c325da92cee5e53ec77e97bad8a883a24302a1b0c6d28099cb675736",
+     "pdfj": "8b23cb91bbe42db7340a5f788da78eee6ae71c4b84fe04dffa7ec4924042fe56",
+     "Poo": "ERROR: core: Failed to load project: invalid content encountered\n"
+    },
+    "aaa": {
+     "flj": "a0a2e6b07890191d199d35539f973ba06df80411e629d041225acc4912ba3004",
+     "axl": "871abd78f29cd600225fc15d0aa8e5a884e6d978cbccc66c274842802f8d1fcb",
+     "agf json": "dcf5f3973d1a219cd45971e5e73f1d16daa5964b614620de4fca3a9bb44468ca",
+     "agC json": "b3614117b723614e4906146eb0372401618e1a2ebfefa0cf6cee9d0f78257748",
+     "pd 8": "1291958a77becccec6f8960d97846ac7a30eccd5307bf72145b2ea6ef788f003",
+     "pdj 8": "708982992a6442323e994214c803ecd30e398dd6bbadc7745ec203aff5c210c2",
+     "pDj 8": "97842380c325da92cee5e53ec77e97bad8a883a24302a1b0c6d28099cb675736",
+     "pdfj": "8b23cb91bbe42db7340a5f788da78eee6ae71c4b84fe04dffa7ec4924042fe56"
+    },
+    "aaaa": {
+     "flj": "a0a2e6b07890191d199d35539f973ba06df80411e629d041225acc4912ba3004",
+     "axl": "871abd78f29cd600225fc15d0aa8e5a884e6d978cbccc66c274842802f8d1fcb",
+     "agf json": "dcf5f3973d1a219cd45971e5e73f1d16daa5964b614620de4fca3a9bb44468ca",
+     "agC json": "b3614117b723614e4906146eb0372401618e1a2ebfefa0cf6cee9d0f78257748",
+     "pd 8": "1291958a77becccec6f8960d97846ac7a30eccd5307bf72145b2ea6ef788f003",
+     "pdj 8": "708982992a6442323e994214c803ecd30e398dd6bbadc7745ec203aff5c210c2",
+     "pDj 8": "97842380c325da92cee5e53ec77e97bad8a883a24302a1b0c6d28099cb675736",
+     "pdfj": "8b23cb91bbe42db7340a5f788da78eee6ae71c4b84fe04dffa7ec4924042fe56"
+    }
+   }
+  }
+ },
+ "A size above 2 GiB is not printed as a negative number": {
+  "own": {
+   "functions.elf": {
+    "open": {
+     "f high 0x98470000 @ 0x100; flt~high": "0 \u00000 0x00000100 2554789888          high                 high\n"
+    }
+   }
+  }
+ },
+ "A listing that ends with the file is shown, where the pinned release refuses it": {
+  "own": {
+   "functions.elf": {
+    "open": {
+     "om 3 0x9000 256 $s-16; pdj 1 @! 16 @ 0x9000": "79298f308b2c827fb25ff4fb58b242afe36c3c77a63fba4da2e158fd57ba2096"
+    }
+   }
+  }
  }
 }
