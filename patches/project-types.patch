@@ -1,8 +1,8 @@
 diff --git a/librz/arch/fcn.c b/librz/arch/fcn.c
-index ff28b82..41eb565 100644
+index 5597fb5..d6d4aa9 100644
 --- a/librz/arch/fcn.c
 +++ b/librz/arch/fcn.c
-@@ -2525,18 +2525,20 @@ RZ_API bool rz_analysis_function_set_type_str(RzAnalysis *a, RZ_NONNULL RzAnalys
+@@ -2526,18 +2526,20 @@ RZ_API bool rz_analysis_function_set_type_str(RzAnalysis *a, RZ_NONNULL RzAnalys
  		RZ_LOG_ERROR("Parsed function signature should not be NULL\n");
  		goto err;
  	}
@@ -249,7 +249,7 @@ index dee39e3..4cdbc5b 100644
  	rz_key_parser_add(ctx.parser, "imports", FUNCTION_FIELD_IMPORTS);
  	rz_key_parser_add(ctx.parser, "vars", FUNCTION_FIELD_VARS);
 diff --git a/librz/arch/var.c b/librz/arch/var.c
-index 257cb98..6a1c698 100644
+index 1ec973c..23ae1eb 100644
 --- a/librz/arch/var.c
 +++ b/librz/arch/var.c
 @@ -1993,7 +1993,7 @@ RZ_API char *rz_analysis_fcn_format_sig(RZ_NONNULL RzAnalysis *analysis, RZ_NONN

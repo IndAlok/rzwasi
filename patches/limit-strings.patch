@@ -1,5 +1,5 @@
 diff --git a/librz/bin/bfile_string.c b/librz/bin/bfile_string.c
-index 6bf9e10..78ac253 100644
+index 6bf9e10..1a59b5e 100644
 --- a/librz/bin/bfile_string.c
 +++ b/librz/bin/bfile_string.c
 @@ -24,6 +24,7 @@ typedef struct shared_data_t {
@@ -262,7 +262,17 @@ index 6bf9e10..78ac253 100644
  	RzBinStringSearchMode mode = opt->mode;
  	RzList *intervals = list_doesnt_own ? rz_list_new() : rz_list_newf((RzListFree)rz_itv_free);
  	if (!intervals) {
-@@ -496,7 +524,7 @@ static RzList /*<RzInterval *>*/ *gen_intervals(RzBinFile *bf, const RzBinString
+@@ -486,7 +514,8 @@ static RzList /*<RzInterval *>*/ *gen_intervals(RzBinFile *bf, const RzBinString
+ 	if (mode == RZ_BIN_STRING_SEARCH_MODE_RAW_BINARY) {
+ 		// returns all the strings found on the RzBinFile
+ 		ut64 section_size = bf->size / pool_size;
+-		if (section_size & (raw_alignment - 1)) {
++		// a source without an end is as large as a number can be.
++		if (section_size < UT64_MAX - raw_alignment && section_size & (raw_alignment - 1)) {
+ 			section_size += raw_alignment;
+ 			section_size &= ~(raw_alignment - 1);
+ 		}
+@@ -496,7 +525,7 @@ static RzList /*<RzInterval *>*/ *gen_intervals(RzBinFile *bf, const RzBinString
  
  		if (opt->max_region_size && section_size > opt->max_region_size) {
  			RZ_LOG_ERROR("bin_file_strings: search interval size (0x%" PFMT64x
@@ -271,7 +281,7 @@ index 6bf9e10..78ac253 100644
  				section_size, opt->max_region_size);
  			goto fail;
  		}
-@@ -530,7 +558,7 @@ static RzList /*<RzInterval *>*/ *gen_intervals(RzBinFile *bf, const RzBinString
+@@ -530,7 +559,7 @@ static RzList /*<RzInterval *>*/ *gen_intervals(RzBinFile *bf, const RzBinString
  				continue;
  			} else if (opt->max_region_size && section->size > opt->max_region_size) {
  				RZ_LOG_WARN("bin_file_strings: search interval size (0x%" PFMT64x
@@ -280,7 +290,7 @@ index 6bf9e10..78ac253 100644
  					section->size, opt->max_region_size);
  				continue;
  			}
-@@ -546,10 +574,7 @@ static RzList /*<RzInterval *>*/ *gen_intervals(RzBinFile *bf, const RzBinString
+@@ -546,10 +575,7 @@ static RzList /*<RzInterval *>*/ *gen_intervals(RzBinFile *bf, const RzBinString
  			}
  
  			itv->paddr = start;
@@ -292,7 +302,7 @@ index 6bf9e10..78ac253 100644
  			if (!rz_list_push(intervals, itv)) {
  				RZ_LOG_ERROR("bin_file_strings: failed to push SearchInterval.\n");
  				goto fail;
-@@ -663,6 +688,7 @@ RZ_API RZ_OWN RzPVector /*<RzBinString *>*/ *rz_bin_file_strings(RZ_NONNULL RzBi
+@@ -663,6 +689,7 @@ RZ_API RZ_OWN RzPVector /*<RzBinString *>*/ *rz_bin_file_strings(RZ_NONNULL RzBi
  		.check_ascii_freq = opt->check_ascii_freq,
  		.prefer_big_endian = prefer_big_endian,
  		.user_unprintable = opt->user_unprintable,

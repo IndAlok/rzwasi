@@ -5,7 +5,7 @@ import unittest
 
 from commands import with_plain_names
 from compare import REGISTER
-from inventory import (HOST, architecture_records, assertions, assign, classify, compare_previous, comparisons, coverage, declarations,
+from inventory import (HOST, subject, architecture_records, assertions, assign, classify, compare_previous, comparisons, coverage, declarations,
                        records, totals)
 from verify_runtime import TOOLS
 
@@ -71,6 +71,11 @@ class InventoryTests(unittest.TestCase):
         for key in ('command/!', 'command/L', 'plugin.debugger/native'):
             self.assertEqual(classify(key, {}, {}, []), ('unsupported', HOST))
 
+    def test_a_command_that_nothing_shows_has_its_reason(self):
+        nothing = [check('unavailable', 'flush')]
+        self.assertEqual(classify('command/flush', {}, {}, nothing), ('unverified', 'Only empties the output buffer'))
+        self.assertEqual(classify('command/fe', {}, {}, nothing)[1], 'No example prints or changes anything in either engine')
+
     def test_rows_by_item(self):
         rows = [cell('matrix', 'open', 'pd 8'), cell('session', 'aa', 'pd 8'), cell('session', 'open', 'pd 8'),
                 cell('adapter', 'open', 'pd 8', 'different'), cell('session', 'aaa', 'pd 8', 'empty'),
@@ -94,6 +99,11 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(list(found), ['plugin.binary/luac'])
         self.assertEqual(classify('plugin.binary/luac', {}, {}, found['plugin.binary/luac']),
                          ('verified', 'Opens answer.luac and says the same as native: iIj'))
+
+    def test_a_question_speaks_for_its_plugin(self):
+        self.assertEqual(subject('plugins', 'hash md5 of the file', {}), 'plugin.hash/md5')
+        self.assertEqual(subject('plugins', 'demangler c++ long names', {}), 'plugin.demangler/c++')
+        self.assertEqual(subject('plugins', 'parser x86.pseudo 32 little', {}), 'plugin.parser/x86.pseudo')
 
     def test_each_item_has_an_owner(self):
         reason, entry = next(item for item in REGISTER.items() if item[1]['owner'] == 'signatures')
