@@ -15,6 +15,8 @@ https://indalok.github.io/rzwasi/rizin.js
 https://indalok.github.io/rzwasi/rizin.wasm
 ```
 
+The root has the release named in `VERSION`. A build of any other version goes to `nightly/`. `engine/<first 16 digits of the manifest digest>/` never changes, so pin that one.
+
 ## What The Build Supports
 
 - Disassembly across the architectures and formats supported by the bundled Rizin release
@@ -47,7 +49,7 @@ Use a Linux environment with Emscripten installed. Ubuntu 22.04 or newer is a go
 
 ### Requirements
 
-- Emscripten SDK 3.1.50 or newer
+- Emscripten SDK 3.1.50, exactly. Another version needs `EMSDK_VERSION` and makes a package that is not a release
 - Python 3.8 or newer
 - Meson and Ninja
 - Git
@@ -147,27 +149,40 @@ Module.callMain(['-q', '-c', 'afl', '/work/binary']);
 
 ### Persistent session API used by RzWeb
 
-[Session ABI v2](session-abi.json) defines all exports, ordered parameters and result types. The build derives its export list from the schema. The Python tests compare it with C declarations and the runtime test calls every export. Pass UTF-8 parameters as `string` and integers, doubles and byte pointers as `number` in Emscripten. Returned pointers belong to the session. Copy the data before another command, reset or close. Fetch the current `HEAPU8` after the call because memory can grow.
+[Session ABI v2](session-abi.json) defines all exports, ordered parameters and result types. The build derives its export list from the schema. The Python tests compare it with C declarations and the runtime test calls every export. Pass UTF-8 parameters as `string` and integers, doubles and byte pointers as `number` in Emscripten. The `contract` part of the file says for each function since which version it exists, who owns the result and how long it is valid. The table is made from it with `python3 package_runtime.py --abi-table`. All names begin with `rzweb_`. A returned pointer is valid until the next call with that session, so copy the data at once, and read `HEAPU8` after the call because memory can grow.
 
-| Functions prefixed with `rzweb_` | Contract |
-|---|---|
-| `abi_version` | Returns 2. For legacy modules without it, inspect the available exports and label command status unchecked. |
-| `create_session`, `close_session` | A module owns one live core. Creation returns a fresh positive handle or zero. Read `get_last_error(0)` after failure. Close releases the core and buffers. A closed handle cannot be reused in this module. Reload the module on handle exhaustion. |
-| `open_file`, `open_raw`, `map_raw` | Open a MEMFS path. Raw open supplies architecture, bit width, byte order and base. A zero-offset region resizes the initial mapping. Additional regions map file slices. The original numeric API requires JavaScript-safe integers. |
-| `open_raw64`, `map_raw64` | Pass the virtual address as decimal or 0x-prefixed unsigned text. Use exact numeric file offsets and lengths. The entire mapping must fit in uint64. An empty architecture opens the detected format at that base, like `rizin -B`. |
-| `cmd_checked`, `get_command_status`, `get_output_size` | The first call returns a pointer to at most the requested number of bytes. The getters return the Rizin command status and the original byte count, or -1 when unavailable. The copy limit leaves Rizin's internal allocation unchanged. |
-| `query` | `cmd_checked` for a read. It restores `asm.arch`, `asm.bits` and `io.va`, which decoding an address with a hint changes. |
-| `cmd`, `get_seek`, `get_last_error` | Legacy string output, current seek and session error. Empty text alone cannot distinguish failure from silent success. the error is also set when a command logged one and still reports success, such as a refused `e`. |
-| `get_command_catalog`, `autocomplete` | Return JSON. Positions are UTF-8 byte offsets. A nonpositive completion limit selects 12. |
-| `set_write_mode`, `commit_changes`, `get_file_size`, `get_file_size64` | Change descriptor permissions, commit cached changes and read size. Prefer the decimal string from `get_file_size64` which returns an empty string on failure. |
-| `file_changed` | Call it after the page wrote to the open file in MEMFS itself, so cached code and views are dropped. |
-| `save_project`, `load_project`, `apply_project` | Save to or restore from a filesystem path. Save accepts a compression flag. |
+| function | since | returns | contract |
+|---|---|---|---|
+| `create_session` | 1 | a new positive handle, or 0 | Starts the one live core of a module. After 0 read `get_last_error(0)`. A handle is never used twice. Load the module again when the handles run out. |
+| `close_session` | 1 | 1, or 0 for an unknown handle | Frees the core and every text it returned. The handle is stale afterwards, and calls with it fail. |
+| `get_last_error` | 1 | text of the session | Why the last call failed. It is also set when a command logged an error and still reports success, such as a refused `e`. |
+| `open_file` | 1 | 1 or 0 | Opens a path of MEMFS and detects its format. It resets the core. |
+| `open_raw` | 2 | 1 or 0 | Opens a path as raw data with architecture, bits, byte order and base. It resets the core. Use `open_raw64` for a base above 2^53. |
+| `map_raw` | 2 | 1 or 0 | Maps a slice of the raw file. A slice with offset zero resizes the first mapping. Use `map_raw64` for addresses above 2^53. |
+| `set_write_mode` | 1 | 1 or 0 | Opens the file for writing, or for reading again. |
+| `commit_changes` | 1 | 1 or 0 | Writes the cached changes into the file. |
+| `file_changed` | 2 | 1 or 0 | Drops cached code and views. Call it after the page itself wrote to the open file in MEMFS. |
+| `get_file_size` | 1 | the size, or 0 | The size of the open file. Use `get_file_size64` above 2 GiB. |
+| `cmd` | 1 | text of the session | Runs a command and returns its whole output. An empty text does not tell failure from silence, `get_command_status` does. |
+| `get_seek` | 1 | text of the session | The current address. |
+| `autocomplete` | 1 | text of the session | JSON with the completions. Positions are offsets in UTF-8 bytes. A limit below 1 means 12. |
+| `get_command_catalog` | 1 | text of the session | JSON with every command and its help. |
+| `save_project` | 1 | 1 or 0 | Saves the project to a path of MEMFS, compressed on request. |
+| `load_project` | 1 | 1 or 0 | Resets the core and loads a project (`Po`). With `load_bin_io` it opens the file of the project too. |
+| `apply_project` | 1 | 1 or 0 | Puts a project onto the file that is open (`Poo`). It keeps the core. |
+| `open_raw64` | 2 | 1 or 0 | `open_raw` with the base as decimal or 0x text. An empty architecture opens the detected format at that base, like `rizin -B`. |
+| `map_raw64` | 2 | 1 or 0 | `map_raw` with the address as decimal or 0x text. The whole mapping has to fit into 64 bits. |
+| `abi_version` | 2 | the number | The version of this file. A module without it has only the functions since 1, and the status of a command is unknown there. |
+| `get_file_size64` | 2 | text of the session, empty on failure | The size as decimal text. |
+| `get_command_status` | 2 | a number of `commandStatus` | The status of the last command. |
+| `get_output_size` | 2 | the bytes, or -1 | The size of the last output before it was cut. The limit does not make the allocation inside of rizin smaller. |
+| `cmd_checked` | 2 | bytes of the session, or a null pointer | Runs a command and returns at most `max_bytes` of its output. Copy `min(limit, size)` bytes with `get_output_size`, because the output can contain zeroes. It is cut when the size is larger. |
+| `query` | 2 | bytes of the session, or a null pointer | `cmd_checked` for a read. It restores `asm.arch`, `asm.bits` and `io.va`, which decoding an address with a hint changes. |
+| `Module.breakRequested` | 2 | 1 to stop | Called where rizin would notice ctrl-c. Some commands, such as `izzj` and `aflj`, never ask. |
 
 Close, open, map, permission, commit and project operations return one for success and zero on failure. Use integer flags. A checked command returns a null pointer on bridge failure. After a successful call, copy `min(limit, size)` bytes, preserving embedded zeroes. Report truncation when `size > limit` and decode only complete UTF-8 sequences. Status codes 0 through 5 mean success, incorrect arguments, error, invalid command, unknown command and exit.
 
 `rzweb_load_project` resets the core then loads (`Po` when `load_bin_io` is set). `rzweb_apply_project` applies a `.rzdb` onto a binary already opened with `rzweb_open_file` (`Poo`) and does not reset the core.
-
-set `Module.breakRequested` to a function to stop a running command. rizin calls it where it would notice ctrl-c, and stops when it returns 1. some commands, such as `izzj` and `aflj`, never ask.
 
 an allocation below 1 GiB that fails ends the call with an "out of memory" exception. after any exception from a call the module is not usable any more, so load a new one. a session scans up to 100 MiB per region for strings, because one thread reads the whole file.
 
@@ -190,7 +205,21 @@ console.log(cmd(session, 'aflj'));
 
 `build.sh` applies the files named in `patches/series` to the released sources. [patches/README.md](patches/README.md) says what goes wrong without each of them, and `node test-patches.cjs dist tiny` checks them one by one.
 
-The build script applies the compatibility fixes needed for Emscripten automatically. That includes the browser-thread stubs, the `libzip` portability fix, the `io_shm` portability patch, and the target-local Meson changes that attach the `rzweb_*` session wrapper only to the `rizin` binary where it belongs.
+The small edits for Emscripten are in `patches/edit_sources.py` and `patches/patch_threads.py`, with a reason for each in the same README. Only the `rizin` program gets the `rzweb_*` functions.
+
+Each build works in its own folder, `.rizin-build-<version>-<variant>-<digest>`. The digest covers the script, the patches and the tool versions, so different builds can run at the same time and only the same one is replaced. Delete old folders when you need the space.
+
+## When something fails
+
+| message | cause and what to do |
+|---|---|
+| `Expected Emscripten 3.1.50.` | Another compiler is active. Run `./setup.sh install`, then `source ~/.emsdk/emsdk_env.sh`. |
+| `Cached source does not match v` | `.rizin-src` has another version. Move it away, the build downloads the right one. |
+| `does not apply to this source.` | The sources are not the ones the patch was made for. Check `VERSION`. For a newer Rizin, run the patch's check in `test-patches.cjs` without the patch. If it passes, drop the patch from `patches/series`. |
+| `files match` or `has no` after `edit` | Rizin changed a place that `edit_sources.py` edits. Compare it with the reason in `patches/README.md` and correct the text there. |
+| `inputs differ` | The package was built from other scripts or patches than the ones here. Build it again, or check it without `--check-sources`. |
+| `Missing native session driver` | Build the [session adapter](#native-session-adapter) first. |
+| a comparison is `different` | The row in `matrix.jsonl` or `commands.jsonl` in the report directory names the file, the command and the first difference. Each part has a `.log` file beside it. |
 
 ## Limitations
 
