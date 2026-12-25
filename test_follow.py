@@ -1,0 +1,180 @@
+"""follow.py with a small repository in the place of rizin."""
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+from unittest import mock
+
+import follow
+
+LINES = [f'line {number}' for number in range(40)]
+# what the real scripts do, on a source of a few lines.
+SCRIPT = '''#!/bin/bash
+echo "$0 $*" >> "$STEPS_RUN"
+source=$(git -C "$UPSTREAM" show "$(cat COMMIT):librz/a.c")
+case "$0 $*" in
+  *--sources) [ ! -e "$UPSTREAM/offline" ] || { echo "fatal: unable to access github"; exit 1; } ;;
+  *build.sh*) [[ $source != *BROKEN* ]] || { echo "../librz/a.c:3:1: error: unknown type name"; exit 1; } ;;
+  *test-profile*) [[ $source != *WRONG* ]] || { echo '{"cmd": "aflj", "status": "different"}'; exit 1; } ;;
+esac
+'''
+
+
+class FollowTest(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.upstream, self.root, self.ran = Path(folder.name, 'rizin'), Path(folder.name, 'rzwasi'), Path(folder.name, 'ran')
+        self.ran.touch()
+        settings = {'UPSTREAM': str(self.upstream), 'STEPS_RUN': str(self.ran), 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1',
+                    **{f'GIT_{who}_{what}': value for who in ('AUTHOR', 'COMMITTER') for what, value in (('NAME', 'Owner'), ('EMAIL', 'owner@example.org'))}}
+        for patch in (mock.patch.dict(os.environ, settings), mock.patch.object(follow, 'ROOT', self.root),
+                      mock.patch.object(follow, 'RIZIN', self.upstream.as_uri())):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.upstream.mkdir()
+        self.git(self.upstream, 'init', '--quiet', '--initial-branch=dev')
+        self.source = {number: line for number, line in enumerate(LINES)}
+        first = self.upstreams('start')
+        patches = self.root / 'patches'
+        patches.mkdir(parents=True)
+        for name, at in ('early', 5), ('late', 30):
+            self.write({**self.source, at: f'patched {name}'})
+            text = self.git(self.upstream, 'diff')
+            (patches / f'{name}.patch').write_text(f'why {name}\n{text}')
+            self.git(self.upstream, 'checkout', '--quiet', '.')
+        (patches / 'series').write_text('early.patch\nlate.patch\n')
+        (patches / 'reference').write_text('early.patch\n')
+        (patches / 'README.md').write_text('| patch |\n| `early.patch` | a | open |\n| `late.patch` | b | open |\n')
+        (self.root / 'COMMIT').write_text(first + '\n')
+        (self.root / 'VERSION').write_text('0.10.0\n')
+        (self.root / '.gitignore').write_text('.follow/\n')
+        shutil.copy(follow.__file__, self.root)
+        for name in ('build.sh', 'test-profile.sh', 'build-native-session.sh'):
+            (self.root / name).write_text(SCRIPT)
+            (self.root / name).chmod(0o755)
+        (self.root / 'verify_runtime.py').write_text('')
+        (self.root / 'test_nothing.py').write_text('import unittest\nclass T(unittest.TestCase):\n    def test(self): pass\n')
+        self.git(self.root, 'init', '--quiet')
+        self.git(self.root, 'add', '-A')
+        self.git(self.root, 'commit', '--quiet', '-m', 'start')
+
+    def git(self, folder, *args):
+        return subprocess.run(['git', *args], cwd=folder, check=True, stdout=subprocess.PIPE, text=True).stdout
+
+    def write(self, source):
+        (self.upstream / 'librz').mkdir(exist_ok=True)
+        (self.upstream / 'librz/a.c').write_text(''.join(f'{source[at]}\n' for at in sorted(source)))
+        (self.upstream / 'meson.build').write_text("project('rizin',\n  version: 'v0.11.0',\n)\n")
+
+    def upstreams(self, message, **lines):
+        """a commit of rizin that changes some lines: at_5='text'."""
+        self.source.update({float(name[3:].replace('_', '.')): text for name, text in lines.items()})
+        self.write(self.source)
+        self.git(self.upstream, 'add', 'librz', 'meson.build')
+        self.git(self.upstream, 'commit', '--quiet', '--allow-empty', '-m', message)
+        return self.git(self.upstream, 'rev-parse', 'HEAD').strip()
+
+    def follow(self, *args):
+        self.ran.write_text('')
+        with mock.patch('sys.argv', ['follow.py', *args]), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            code = follow.main()
+        report = self.root / '.follow/report.md'
+        return code, report.read_text(), self.ran.read_text().count('-o dist')
+
+    def pinned(self):
+        self.assertEqual(self.git(self.root, 'status', '--porcelain'), '')
+        return (self.root / 'COMMIT').read_text().strip()
+
+    def test_newest(self):
+        code, report, _ = self.follow()
+        self.assertEqual((code, report[:26]), (0, 'rizin has nothing newer th'))
+        self.upstreams('more in front', at_0_5='new')
+        newest = self.upstreams('the late one', at_30='patched late')
+        code, report, builds = self.follow()
+        self.assertEqual((code, builds, self.pinned()), (0, 1, newest), report)
+        self.assertIn('2 commits after', report)
+        self.assertIn('no patches any more: late.patch', report)
+        self.assertEqual((self.root / 'patches/series').read_text(), 'early.patch\n')
+        self.assertNotIn('late.patch', (self.root / 'patches/README.md').read_text())
+        self.assertFalse((self.root / 'patches/late.patch').exists())
+        self.assertTrue((self.root / 'patches/early.patch').read_text().startswith('why early\ndiff --git'))
+        self.assertEqual((self.root / 'VERSION').read_text(), '0.11.0\n')
+        self.git(self.upstream, 'apply', '--check', str(self.root / 'patches/early.patch'))
+        said = self.git(self.root, 'log', '-1', '--format=%an %ae|%B')
+        self.assertRegex(said, r'^Owner owner@example.org\|engine: rizin dev \w+ of [\d-]+\n+$')
+
+    def test_clash(self):
+        good = self.upstreams('harmless', at_20='x')
+        clash = self.upstreams('rewrites the place', at_5='other')
+        self.upstreams('later', at_21='y')
+        code, report, builds = self.follow()
+        self.assertEqual((code, builds, self.pinned()), (1, 1, good), report)
+        for part in ('early.patch does not fit', f'`librz/a.c` was last changed by', clash[:7]):
+            self.assertIn(part, report)
+        self.assertEqual(self.follow()[::2], (1, 0))
+        self.assertEqual(self.pinned(), good)
+
+    def test_broken_build(self):
+        good = [self.upstreams(f'good {at}', at_20=str(at)) for at in range(3)][-1]
+        bad = self.upstreams('breaks it', at_10='BROKEN')
+        self.upstreams('later', at_21='y')
+        code, report, _ = self.follow('--builds', '9')
+        self.assertEqual((code, self.pinned()), (1, good), report)
+        self.assertIn('../librz/a.c:3:1: error: unknown type name', report)
+        self.assertIn(f'## {bad[:7]}', report)
+        code, report, builds = self.follow()
+        self.assertEqual((code, builds, self.pinned()), (1, 0, good), report)
+
+    def test_limit(self):
+        for at in range(6):
+            self.upstreams(f'good {at}', at_20=str(at))
+        self.upstreams('wrong answer', at_10='WRONG')
+        start = self.pinned()
+        code, report, builds = self.follow('--builds', '1')
+        self.assertEqual((code, builds, self.pinned()), (1, 1, start), report)
+        self.assertIn('limit of builds', report)
+        self.assertIn('"status": "different"', report)
+        self.assertIn('the step `comparison`', report)
+
+    def test_offline(self):
+        start = self.pinned()
+        self.upstreams('more', at_20='x')
+        (self.upstream / 'offline').touch()
+        code, report, builds = self.follow()
+        self.assertEqual((code, builds, self.pinned()), (2, 0, start))
+        self.assertIn('unable to access github', report)
+        self.upstream.rename(self.upstream.with_name('away'))
+        self.assertEqual(self.follow()[0], 2)
+        self.upstream.with_name('away').rename(self.upstream)
+        (self.upstream / 'offline').unlink()
+        self.assertEqual(self.follow()[0], 0)
+
+    def test_interrupted(self):
+        newest = self.upstreams('more', at_20='x')
+        step = follow.Follow.step
+
+        def stopped(self, tree, name, command):
+            if name == 'reference':
+                raise KeyboardInterrupt
+            return step(self, tree, name, command)
+
+        with mock.patch.object(follow.Follow, 'step', stopped), self.assertRaises(KeyboardInterrupt):
+            self.follow()
+        self.assertEqual(json.loads((self.root / '.follow/state.json').read_text())['steps'], ['sources', 'scripts', 'package', 'inputs'])
+        code, report, builds = self.follow()
+        self.assertEqual((code, builds, self.pinned()), (0, 0, newest), report)
+
+    def test_own_changes(self):
+        (self.root / 'build.sh').write_text('changed')
+        with self.assertRaisesRegex(SystemExit, 'Commit your changes first'):
+            self.follow()
+
+
+if __name__ == '__main__':
+    unittest.main()
