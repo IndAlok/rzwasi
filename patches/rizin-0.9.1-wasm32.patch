@@ -117,6 +117,18 @@ index 6a47220..4ae5015 100644
  #include <cris/cris_context.h>
  
  /* Return TRUE if the start of STR matches PREFIX, FALSE otherwise.  */
+diff --git a/librz/arch/luac_process.c b/librz/arch/luac_process.c
+--- a/librz/arch/luac_process.c
++++ b/librz/arch/luac_process.c
+@@ -184,7 +184,7 @@
+ 			RZ_LOG_DEBUG("[LuaUpvalueEntry] proto: %d, offset: 0x%" PFMT64x " === idx: `%d`, upvalue->poffset: 0x%" PFMT64x ", voffset: 0x%" PFMT64x ", instack: %d, kind: %d, upvalue_name: `%s`, offset: 0x%" PFMT64x ", upvalue_len: %d\n",
+ 				proto->index, proto->offset, upvalue->idx, upvalue->offset, upvalue->voffset, upvalue->instack, upvalue->kind,
+ 				(char *)upvalue->upvalue_name, upvalue->name_offset, upvalue->name_len);
+-			rz_meta_set(core->analysis, RZ_META_TYPE_DATA, upvalue->voffset, sizeof(upvalue), "LuaUpvalue");
++			rz_meta_set(core->analysis, RZ_META_TYPE_DATA, upvalue->voffset, sizeof(ut64), "LuaUpvalue");
+ 			rz_flag_set(core->flags, upvalue->upvalue_name ? (char *)upvalue->upvalue_name : "unk", upvalue->name_offset, 2);
+ 		}
+ 	}
 diff --git a/librz/arch/p/analysis/analysis_x86_zydis.c b/librz/arch/p/analysis/analysis_x86_zydis.c
 index a8c2fc8..af67d91 100644
 --- a/librz/arch/p/analysis/analysis_x86_zydis.c
@@ -176,6 +188,18 @@ index eedf4ea..9ec37ae 100644
  #define PPC_UT32(x) ((ut32)PPC_UT64(x))
  
  static int can_replace(const char *str, int idx, int max_operands) {
+diff --git a/librz/bin/format/luac/parse.c b/librz/bin/format/luac/parse.c
+--- a/librz/bin/format/luac/parse.c
++++ b/librz/bin/format/luac/parse.c
+@@ -983,7 +983,7 @@
+ 	}
+ 
+ 	if (header->minor < 4) {
+-		if (header->size_t_size != sizeof(size_t)) {
++		if (header->size_t_size != sizeof(ut64)) {
+ 			RZ_LOG_ERROR("Size definition does not match with the expected size\n");
+ 			return ret;
+ 		}
 diff --git a/librz/bin/format/mach0/fatmach0.c b/librz/bin/format/mach0/fatmach0.c
 index 7a6a173..0f56138 100644
 --- a/librz/bin/format/mach0/fatmach0.c
