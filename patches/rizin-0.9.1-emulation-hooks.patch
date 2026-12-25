@@ -1,0 +1,43 @@
+diff --git a/librz/core/disasm.c b/librz/core/disasm.c
+index f8b32e6..e17cad3 100644
+--- a/librz/core/disasm.c
++++ b/librz/core/disasm.c
+@@ -282,6 +282,8 @@ static void ds_begin_line(RzDisasmState *ds);
+ static void ds_newline(RzDisasmState *ds);
+ static void ds_begin_cont(RzDisasmState *ds);
+ static void ds_print_esil_analysis(RzDisasmState *ds);
++static int myregread(RzAnalysisEsil *esil, const char *name, ut64 *res, int *size);
++static int myregwrite(RzAnalysisEsil *esil, const char *name, ut64 *val);
+ static void ds_reflines_init(RzDisasmState *ds);
+ static void ds_align_comment(RzDisasmState *ds);
+ static RzDisasmState *ds_init(RzCore *core);
+@@ -529,6 +531,17 @@ static void ds_comment_esil(RzDisasmState *ds, bool up, bool end, const char *fo
+ 
+ static void ds_print_esil_analysis_fini(RzDisasmState *ds) {
+ 	RzCore *core = ds->core;
++	RzAnalysisEsil *esil = rz_analysis_get_esil(core->analysis);
++	if (esil) {
++		// make sure to remove reference to ds to avoid UAF, and the hooks that take another user for one
++		esil->user = NULL;
++		if (esil->cb.hook_reg_read == myregread) {
++			esil->cb.hook_reg_read = NULL;
++		}
++		if (esil->cb.hook_reg_write == myregwrite) {
++			esil->cb.hook_reg_write = NULL;
++		}
++	}
+ 	if (ds->show_emu && ds->esil_regstate) {
+ 		RzCore *core = ds->core;
+ 		RzReg *rreg = rz_analysis_get_reg(core->analysis);
+@@ -546,11 +559,6 @@ static void ds_print_esil_analysis_fini(RzDisasmState *ds) {
+ 		rz_reg_setv(rreg, pc, ds->esil_old_pc);
+ 		RZ_FREE(ds->esil_regstate);
+ 	}
+-	RzAnalysisEsil *esil = rz_analysis_get_esil(core->analysis);
+-	if (esil) {
+-		// make sure to remove reference to ds to avoid UAF
+-		esil->user = NULL;
+-	}
+ }
+ 
+ static void RzBinSourceLineCacheItem_free(RzBinSourceLineCacheItem *x) {
