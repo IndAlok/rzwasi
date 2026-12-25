@@ -11,7 +11,7 @@ let id;
 let file;
 
 function command(line) {
-  const at = call('cmd_checked', 'number', id, line, limit);
+  const at = call('cmd_checked', 'number', id, line, limit) >>> 0;
   const size = mod._rzweb_get_output_size(id);
   if (!at || size < 0 || size > limit) throw Error('Incomplete answer to ' + line);
   return Buffer.from(mod.HEAPU8.slice(at, at + size));
