@@ -1,3 +1,4 @@
+import gzip
 import hashlib
 import base64
 import copy
@@ -16,7 +17,7 @@ from unittest import mock
 from zipfile import ZipFile
 
 from verify_runtime import (
-    ASSETS, FILES, PACK_START, PINS, WASM_TYPES, archive, compare_builds, exported_functions, read_section, verify,
+    ASSETS, FILES, INVENTORY, PACK_START, PINS, WASM_TYPES, add_inventory, archive, compare_builds, exported_functions, read_section, verify,
     verify_archive)
 
 ROOT = Path(__file__).resolve().parent
@@ -427,6 +428,33 @@ class RuntimePackageTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'unexpected'):
                 verify_archive(path)
 
+    def test_native_comparison(self):
+        with TemporaryDirectory() as folder:
+            root, target = Path(folder, 'dist'), Path(folder, 'release.zip')
+            root.mkdir()
+            for name, content in self.files.items():
+                (root / name).write_bytes(content)
+            report = dict(schema=1, version='1', source='a' * 40, variant='stock', build=digest(root / 'manifest.json'),
+                          items={'command/ij': dict(status='verified')})
+            path = Path(folder, 'inventory.json')
+            for change in (dict(build='b' * 64), dict(variant='jsdec'), dict(items={'command/ij': dict(status='regression')})):
+                path.write_text(json.dumps({**report, **change}))
+                with self.assertRaisesRegex(ValueError, 'native comparison'):
+                    add_inventory(root, path)
+                self.assertFalse((root / INVENTORY).exists())
+            path.write_text(json.dumps(report))
+            add_inventory(root, path)
+            packed = (root / INVENTORY).read_bytes()
+            self.assertEqual(json.loads(gzip.decompress(packed)), report)
+            archive(root, target)
+            with ZipFile(target) as release:
+                self.assertEqual(release.read(INVENTORY), packed)
+            # it stays behind when the package beside it changes.
+            self.manifest['source'] = 'b' * 40
+            (root / 'manifest.json').write_text(json.dumps(self.manifest))
+            with self.assertRaisesRegex(ValueError, 'another package'):
+                verify(lambda name: (root / name).read_bytes())
+
     def test_independent_builds(self):
         with TemporaryDirectory() as folder:
             first, second = Path(folder) / 'a', Path(folder) / 'b'
@@ -437,7 +465,7 @@ class RuntimePackageTest(unittest.TestCase):
             compare_builds(first, second)
             with self.assertRaisesRegex(ValueError, 'distinct'):
                 compare_builds(first, first)
-            # Individually valid builds can differ in their metadata.
+            # each build is valid, only the metadata differs.
             import os
             time = (second / 'manifest.json').stat().st_mtime_ns
             self.manifest['source'] = 'b' * 40

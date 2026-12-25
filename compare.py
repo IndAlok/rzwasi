@@ -121,7 +121,8 @@ def without_data(dist, manifest, folder):
     folder.mkdir()
     module = split_section((dist / 'rizin.wasm').read_bytes())[1] + data_section({})
     Path(folder, 'rizin.wasm').write_bytes(module)
-    Path(folder, 'rizin.js').symlink_to(dist / 'rizin.js')
+    # a copy, because node follows a link and takes the module beside the original.
+    Path(folder, 'rizin.js').write_bytes((dist / 'rizin.js').read_bytes())
     assets = {'rizin.js': manifest['assets']['rizin.js'], 'rizin.wasm': dict(bytes=len(module), sha256=digest(module))}
     Path(folder, 'manifest.json').write_text(json.dumps(dict(manifest, assets=assets)))
     return folder
@@ -370,7 +371,9 @@ def reports(engines, sample, recorded):
     """the packaged program, a browser session and the native adapter, each against the official program."""
     listing = engines.official(sample, [cmd for stage in STAGES for cmd in (stage, 'aflj')])[1::2]
     functions = {stage: json.loads(answer.text or '[]') for stage, answer in zip(STAGES, listing)}
-    moved = lambda answers: [Answer(None, answer.text.replace(str(sample).encode(), b'/input/0')) for answer in answers]
+    # a source beside the program can begin with its name.
+    path = re.compile(re.escape(str(sample).encode()) + rb'(?![\w.-])')
+    moved = lambda answers: [Answer(None, path.sub(b'/input/0', answer.text)) for answer in answers]
     if sample.name in SEARCHED:
         # with a prompt an analysis says what it is doing.
         said = dict(options=['-e', 'scr.prompt=true'], messages=True)
@@ -464,6 +467,8 @@ def whole(engines, project, types):
 def as_released(project, native):
     """a project of the browser without its marks on what a person named or typed, and with the native value of the settings that
     differ on purpose."""
+    if VARIADIC not in native:
+        project = project.replace(VARIADIC, '')
     mark = r'"manual_\w+":true'
     # a native program with the patches has the marks too.
     text = project if '"manual_' in native else re.sub(f'{mark},|,{mark}', '', project)
@@ -485,13 +490,25 @@ def unlike(native, browser):
     return ['-' + line for line in (theirs - mine).elements()] + ['+' + line for line in (mine - theirs).elements()]
 
 
-def compare_projects(native, browser, marks):
-    """a project saved by the browser against the completed one of the official program after the same commands."""
+# the official program forgets this about a function when it saves, and the next analysis counts the arguments of its calls again.
+VARIADIC = ',"variadic":true'
+KEPT_VARIADIC = 'A saved function keeps that it takes variable arguments'
+
+
+def variadic(project):
+    return [re.search(r'"name":"([^"]*)"', line)[1] for line in project.split('\n') if VARIADIC in line]
+
+
+def compare_projects(native, browser, marks, called=None):
+    """a project saved by the browser against the completed one of the official program after the same commands. called has the
+    functions with variable arguments that the browser saved before."""
     if marked(browser) != marks:
         return dict(status='different', first=['marks', marks, marked(browser)])
+    if called is not None and variadic(browser) != called:
+        return dict(status='different', first=['variadic', called, variadic(browser)])
     text = as_released(browser, native)
     if text == native:
-        return dict(status='equal')
+        return dict(status='expected', reason=KEPT_VARIADIC) if variadic(browser) != variadic(native) else dict(status='equal')
     return dict(status='different', answer=written(['\n'.join(unlike(native, text)).encode()]), first=first_line(native.encode(), text.encode()))
 
 
@@ -545,8 +562,8 @@ def through_project(engines, suite, sample, before, after, recorded, marks=[], d
     with TemporaryDirectory() as folder:
         path, again = Path(folder, 'saved.rzdb'), Path(folder, 'again.rzdb')
 
-        def saved(stage, native, answer):
-            row = dict(suite=suite, stage=stage, cmd='Ps', **compare_projects(native, engines.project(answer), marks))
+        def saved(stage, native, answer, called=None):
+            row = dict(suite=suite, stage=stage, cmd='Ps', **compare_projects(native, engines.project(answer), marks, called))
             return settle(row, *recorded.get((stage, 'Ps'), (None, None)))
 
         shown = official = engines.official(sample, [*first, f'Ps {path}', 'tfj', *second])
@@ -576,7 +593,7 @@ def through_project(engines, suite, sample, before, after, recorded, marks=[], d
             theirs = engines.with_status(official, sample, second, '--resume', path)
         browser = engines.browser(sample, [f'@restore {path}', f'@project {again}', *second])[1:]
         if browser:
-            yield saved('restored', native, browser.pop(0))
+            yield saved('restored', native, browser.pop(0), variadic(path.read_text(errors='replace')))
         kept = opened(names, after, official, shown[len(first) + 1:], browser)
         yield from rows(suite, after, theirs, browser, {**accepted(engines, {**kept, **widened(after, official)}), **recorded})
 
@@ -672,6 +689,7 @@ OWN = [
     ('flt', ['f high 0x98470000 @ 0x100', 'flt~high']),
     ('cu', ['cu 0x10']),
     ('pb', ['pb 8 65536 @ 0x400000']),
+    ('Ps', ['e io.cache=true', 'wx 84c0c3 @ entry0', 'af @ entry0', *REOPENED, 'Ps again.rzdb', 'cat again.rzdb~name":"entry0","bits']),
 ]
 
 
@@ -695,7 +713,7 @@ def own(engines, sample, recorded):
         copy = Path(folder, sample.name)
         copyfile(sample, copy)
         for command, case in OWN:
-            commands, name = [cmd.replace('saved.rzdb', f'{folder}/saved.rzdb') for cmd in case], '; '.join(case)
+            commands, name = [re.sub(r'\w+\.rzdb', lambda name: f'{folder}/{name[0]}', cmd) for cmd in case], '; '.join(case)
             yield settle(session(engines, 'own', copy, command, commands, name), *recorded.get(('open', name), (None, None)))
 
 
@@ -835,6 +853,9 @@ def architecture_records(reports):
 
 def facts(engines, sample, recorded):
     """what the sources state about the sample against each engine, because both can agree on something wrong."""
+    # nobody states anything about a file of one's own.
+    if sample.name not in FACTS:
+        return
     arch, bits, endian, entry, functions = FACTS[sample.name]
     commands = ['iIj', 'iej', 'isj']
     for engine, answers in (('native', engines.official(sample, commands)), ('package', engines.browser(sample, commands))):
@@ -986,6 +1007,12 @@ def expected(suite, sample, jsdec=False):
             for stage, answers in entry['answers'].get(name, {}).get(sample.name, {}).items() for cmd, answer in answers.items()}
 
 
+def read_here(engines, sample):
+    """the source files of a program that the native engine finds on this computer. a browser has none of them."""
+    said = engines.official(sample, ['ixfj'])[0].text
+    return sorted(name for name in json.loads(said or '[]') if Path(name).is_absolute() and Path(name).is_file())
+
+
 def run(rizin, dist, jobs, patched=False, bare=False):
     """work through (suite name, function, sample) two at a time. rows keep the order of the jobs."""
     thread, opened, failed, totals = local(), [], [], Counter()
@@ -1017,6 +1044,9 @@ def run(rizin, dist, jobs, patched=False, bare=False):
                     print('  ', json.dumps(row, ensure_ascii=False)[:600], file=sys.stderr)
             failed += [f'{sample.name}: expected.json has no entry for "{reason}"'
                        for reason in sorted({row['reason'] for row in found if row['status'] == 'expected'} - REGISTER.keys())]
+            if counts['different'] and sample.name not in FACTS and (sources := read_here(opened[0], sample)):
+                print(f'   native also reads the sources of {sample.name}, which the package cannot see. some of these differences can come '
+                      f'from that. compare it where they are missing: {", ".join(sources[:3])}', file=sys.stderr)
             unused = set().union(*recorded) - {(row['stage'], row['cmd']) for row in found}
             failed += [f'{sample.name}: no report for the recorded answer to {", ".join(key)}' for key in sorted(unused)]
     for engines in opened:

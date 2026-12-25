@@ -94,6 +94,7 @@ jobs:
           if [[ -d .jsdec-src ]]; then export JSDEC_DIR=$PWD/.jsdec-src; fi
           CC=musl-gcc ./build-native-session.sh reference
           ./test-profile.sh reference/bin/rizin dist reports
+          python3 verify_runtime.py dist "$PACKAGE.zip" --inventory reports/inventory.json
 
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() && hashFiles('reports/matrix.jsonl') != '' }}
@@ -105,6 +106,7 @@ jobs:
             reports/*.csv
             reports/*.log
             reports/patches.txt
+            reports/changes.txt
           retention-days: 14
 
       - uses: actions/upload-artifact@v7

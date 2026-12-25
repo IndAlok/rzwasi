@@ -112,7 +112,7 @@ index 10ae23d..dd4b952 100644
  		pop_filtered(cons);
  	}
 diff --git a/librz/core/cmd/cmd_debug.c b/librz/core/cmd/cmd_debug.c
-index 2cbdfb5..e205314 100644
+index 5131ce6..e3c0134 100644
 --- a/librz/core/cmd/cmd_debug.c
 +++ b/librz/core/cmd/cmd_debug.c
 @@ -18,10 +18,23 @@
@@ -180,7 +180,7 @@ index 2cbdfb5..e205314 100644
  	step_until_flag(core, argv[1]);
  	rz_core_dbg_follow_seek_register(core);
  	return RZ_CMD_STATUS_OK;
-@@ -1960,10 +1978,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_trace_interactive_handler(RzCore *core, int argc
+@@ -1962,10 +1980,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_trace_interactive_handler(RzCore *core, int argc
  
  // dts+
  RZ_IPI RzCmdStatus rz_cmd_debug_start_trace_session_handler(RzCore *core, int argc, const char **argv) {
@@ -192,7 +192,7 @@ index 2cbdfb5..e205314 100644
  	if (core->dbg->session) {
  		RZ_LOG_ERROR("Session already started\n");
  		return RZ_CMD_STATUS_ERROR;
-@@ -3118,6 +3133,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_thread_list_handler(RzCore *core, int argc, cons
+@@ -3120,6 +3135,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_thread_list_handler(RzCore *core, int argc, cons
  }
  
  RZ_IPI RzCmdStatus rz_cmd_debug_pid_attach_handler(RzCore *core, int argc, const char **argv) {
@@ -200,7 +200,7 @@ index 2cbdfb5..e205314 100644
  	int pid = argc > 1 ? rz_num_math(core->num, argv[1]) : 0;
  	if (pid < 0) {
  		RZ_LOG_ERROR("Invalid PID %d\n", pid);
-@@ -3134,12 +3150,14 @@ RZ_IPI RzCmdStatus rz_cmd_debug_pid_attach_handler(RzCore *core, int argc, const
+@@ -3136,12 +3152,14 @@ RZ_IPI RzCmdStatus rz_cmd_debug_pid_attach_handler(RzCore *core, int argc, const
  }
  
  RZ_IPI RzCmdStatus rz_cmd_debug_pid_detach_handler(RzCore *core, int argc, const char **argv) {
@@ -215,7 +215,7 @@ index 2cbdfb5..e205314 100644
  	if (!core->file || !core->io) {
  		return RZ_CMD_STATUS_ERROR;
  	}
-@@ -3149,6 +3167,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_pid_attach_fd_handler(RzCore *core, int argc, co
+@@ -3151,6 +3169,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_pid_attach_fd_handler(RzCore *core, int argc, co
  }
  
  RZ_IPI RzCmdStatus rz_cmd_debug_pid_select_handler(RzCore *core, int argc, const char **argv) {
@@ -223,7 +223,7 @@ index 2cbdfb5..e205314 100644
  	int pid = rz_num_math(core->num, argv[1]);
  	rz_debug_select(core->dbg, pid, core->dbg->tid);
  	core->dbg->main_pid = pid;
-@@ -3156,6 +3175,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_pid_select_handler(RzCore *core, int argc, const
+@@ -3158,6 +3177,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_pid_select_handler(RzCore *core, int argc, const
  }
  
  RZ_IPI RzCmdStatus rz_cmd_debug_pid_thread_select_handler(RzCore *core, int argc, const char **argv) {
@@ -231,7 +231,7 @@ index 2cbdfb5..e205314 100644
  	int tid = rz_num_math(core->num, argv[1]);
  	rz_debug_select(core->dbg, core->dbg->pid, tid);
  	return RZ_CMD_STATUS_OK;
-@@ -3194,6 +3214,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_executable_path_handler(RzCore *core, int argc,
+@@ -3196,6 +3216,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_executable_path_handler(RzCore *core, int argc,
  }
  
  RZ_IPI RzCmdStatus rz_cmd_debug_pid_signal_handler(RzCore *core, int argc, const char **argv) {
@@ -239,7 +239,7 @@ index 2cbdfb5..e205314 100644
  	int pid = rz_num_math(core->num, argv[1]);
  	int sig = argc > 2 ? rz_num_math(core->num, argv[2]) : 0;
  	RZ_LOG_WARN("core: Sending signal '%d' to pid '%d'\n", sig, pid);
-@@ -3217,10 +3238,12 @@ static bool debug_inject_opcode(RzCore *core, const char *opcode) {
+@@ -3219,10 +3240,12 @@ static bool debug_inject_opcode(RzCore *core, const char *opcode) {
  }
  
  RZ_IPI RzCmdStatus rz_cmd_debug_inject_opcode_handler(RzCore *core, int argc, const char **argv) {
@@ -252,7 +252,7 @@ index 2cbdfb5..e205314 100644
  	RzAssemblerOutput *acode;
  	rz_asm_set_pc(core->rasm, core->offset);
  	acode = rz_asm_assemble_source(core->rasm, argv[1]);
-@@ -3234,6 +3257,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_inject_assembly_handler(RzCore *core, int argc,
+@@ -3236,6 +3259,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_inject_assembly_handler(RzCore *core, int argc,
  }
  
  RZ_IPI RzCmdStatus rz_cmd_debug_inject_egg_handler(RzCore *core, int argc, const char **argv) {
@@ -260,7 +260,7 @@ index 2cbdfb5..e205314 100644
  	RzEgg *egg = core->egg;
  	RzBuffer *b;
  	const char *asm_arch = rz_config_get(core->config, "asm.arch");
-@@ -3254,6 +3278,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_inject_egg_handler(RzCore *core, int argc, const
+@@ -3256,6 +3280,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_inject_egg_handler(RzCore *core, int argc, const
  }
  
  RZ_IPI RzCmdStatus rz_cmd_debug_inject_opcode_restore_handler(RzCore *core, int argc, const char **argv) {
@@ -268,7 +268,7 @@ index 2cbdfb5..e205314 100644
  	rz_reg_arena_push(core->dbg->reg);
  	bool result = debug_inject_opcode(core, argv[1]);
  	rz_reg_arena_pop(core->dbg->reg);
-@@ -3261,6 +3286,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_inject_opcode_restore_handler(RzCore *core, int
+@@ -3263,6 +3288,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_inject_opcode_restore_handler(RzCore *core, int
  }
  
  RZ_IPI RzCmdStatus rz_cmd_debug_inject_syscall_handler(RzCore *core, int argc, const char **argv) {
@@ -276,7 +276,7 @@ index 2cbdfb5..e205314 100644
  	// TODO: Use the API instead of the command
  	char *str = rz_core_cmd_str(core, rz_str_newf("gs %s", argv[1]));
  	bool result = debug_inject_opcode(core, str);
-@@ -3361,6 +3387,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_core_dump_generate_handler(RzCore *core, int arg
+@@ -3363,6 +3389,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_core_dump_generate_handler(RzCore *core, int arg
  }
  
  RZ_IPI RzCmdStatus rz_cmd_debug_wait_handler(RzCore *core, int argc, const char **argv) {
@@ -284,7 +284,7 @@ index 2cbdfb5..e205314 100644
  	int pid = argc > 1 ? rz_num_math(core->num, argv[1]) : core->dbg->pid;
  	rz_interrupt_break_push(core->intr, rz_core_static_debug_stop, core->dbg);
  	for (; !rz_interrupt_is_breaked(core->intr);) {
-@@ -3464,6 +3491,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_esil_step_until_handler(RzCore *core, int argc,
+@@ -3466,6 +3493,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_esil_step_until_handler(RzCore *core, int argc,
  }
  
  RZ_IPI RzCmdStatus rz_cmd_debug_signal_handler(RzCore *core, int argc, const char **argv) {

@@ -1,6 +1,7 @@
 """Verify distribution contents before publishing a runtime or its ZIP."""
 from package_runtime import DATA, DATA_SECTION, LICENSES, TOOL_DATA, abi_manifest, build_inputs
 import base64
+import gzip
 import hashlib
 import json
 from pathlib import Path
@@ -10,6 +11,9 @@ from zipfile import ZipInfo, ZipFile, ZIP_DEFLATED
 TOOLS = 'rizin rz-bin rz-asm rz-ax rz-hash rz-diff rz-find'.split()
 ASSETS = {f'{tool}.{ext}' for tool in TOOLS for ext in ('js', 'wasm')}
 FILES = sorted(ASSETS | {'VERSION', 'manifest.json', LICENSES})
+# the comparison with the native release, inventory.json packed with gzip. the name has no .gz, because servers unpack such a file on the way.
+# it comes after the build, so a package can be without it.
+INVENTORY = 'inventory.bin'
 # sources and tools of a published build. COMMIT names the source, for build.sh too.
 PINS = {(Path(__file__).parent / 'VERSION').read_text().strip(): {
     'source': (Path(__file__).parent / 'COMMIT').read_text().strip(),
@@ -190,6 +194,25 @@ def verify_provenance(manifest, check_sources, pinned):
         raise ValueError('missing database hashes')
 
 
+def verify_inventory(packed, manifest, build):
+    """the report has to be about this very package and without anything that got worse."""
+    report = json.loads(gzip.decompress(packed))
+    if report.get('schema') != 1 or report['build'] != build or any(report[name] != manifest[name] for name in ('version', 'source', 'variant')):
+        raise ValueError(f'the native comparison belongs to another package. delete {INVENTORY} or give the right one with --inventory')
+    if worse := [key for key, row in report['items'].items() if row['status'] == 'regression']:
+        raise ValueError('the native comparison found regressions: ' + ', '.join(worse[:8]))
+    print(f"native comparison of {len(report['items'])} items, {len(packed)} bytes")
+
+
+def add_inventory(dist, report):
+    """put the report of test-profile.sh beside the package that it is about."""
+    # no time and no name, so that the same report gives the same bytes.
+    packed = gzip.compress(report.read_bytes(), mtime=0)
+    manifest = (dist / 'manifest.json').read_bytes()
+    verify_inventory(packed, json.loads(manifest), hashlib.sha256(manifest).hexdigest())
+    (dist / INVENTORY).write_bytes(packed)
+
+
 def verify(read, native_data=None, check_sources=False, pinned=True):
     manifest = json.loads(read('manifest.json'))
     version = read('VERSION').decode().strip()
@@ -244,10 +267,16 @@ def verify(read, native_data=None, check_sources=False, pinned=True):
     if native_data is not None:
         compare_data(files, native_data, packs['rizin'])
     print(f"verified {version} {manifest['variant']}, {len(ASSETS)} assets, {len(files)} databases")
+    try:
+        packed = read(INVENTORY)
+    except (KeyError, FileNotFoundError):
+        print('this package has no native comparison')
+    else:
+        verify_inventory(packed, manifest, hashlib.sha256(read('manifest.json')).hexdigest())
 
 
 def add_file(output, source, name):
-    # Stable DOS timestamp and mode make repeated releases byte-comparable.
+    # one time and one mode for every file, so that two archives of a build are equal.
     from shutil import copyfileobj
     info = ZipInfo(name, (1980, 1, 1, 0, 0, 0))
     info.create_system = 3
@@ -280,19 +309,20 @@ def compare_builds(first, second):
 def verify_archive(path):
     with ZipFile(path) as release:
         collected = 'licenses' in json.loads(release.read('manifest.json'))
-        if sorted(release.namelist()) != [name for name in FILES if collected or name != LICENSES]:
+        names = release.namelist()
+        if sorted(names) != sorted([name for name in FILES if collected or name != LICENSES] + [INVENTORY] * (INVENTORY in names)):
             raise ValueError('unexpected or duplicate runtime ZIP entries')
         verify(release.read)
 
 
 def archive(dist, target):
-    # Always create a new archive so files removed in a later release disappear.
+    # a new archive, so that no file of an older release stays in it.
     from tempfile import NamedTemporaryFile
     with NamedTemporaryFile(dir=target.parent, delete=False) as temp:
         staging = Path(temp.name)
     try:
         with ZipFile(staging, 'w', ZIP_DEFLATED) as output:
-            for name in FILES:
+            for name in FILES + [INVENTORY] * (dist / INVENTORY).exists():
                 add_file(output, dist / name, name)
         verify_archive(staging)
         staging.chmod(0o644)
@@ -310,13 +340,16 @@ if __name__ == '__main__':
     parser.add_argument('--compare', type=Path, help='verify and compare a second build directory')
     parser.add_argument('--check-sources', action='store_true', help='check recorded scripts and patches against this checkout')
     parser.add_argument('--unpinned', action='store_true', help='accept other compiler and plugin versions than the release')
+    parser.add_argument('--inventory', type=Path, help='put this report of test-profile.sh into the package')
     args = parser.parse_args()
     dist = args.dist
     if dist.is_file():
-        if args.output or args.native_data or args.compare or args.check_sources or args.unpinned:
+        if args.output or args.native_data or args.compare or args.check_sources or args.unpinned or args.inventory:
             parser.error('repacking and native data comparison require a directory')
         verify_archive(dist)
         raise SystemExit(0)
+    if args.inventory:
+        add_inventory(dist, args.inventory)
     if args.compare:
         compare_builds(dist, args.compare)
     if not args.compare or args.native_data or args.check_sources:
