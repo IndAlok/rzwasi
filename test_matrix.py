@@ -14,7 +14,7 @@ from commands import BYTES, GIVEN, LATE, MARKS, SETUP, SKIP, SKIPPED, calls, com
 from compare import JSDEC, REGISTER, SETTINGS, STAGES, Answer, Engines, Step, compare_projects, complete, debug, digest, expected, facts, frames, hollow, judge
 from compare import as_released, opened, renamed, rows, run, schedule, settings, settle, through_project, untyped, widened, without_data, written
 from fixtures import FACTS, MADE_BY, NAMES, STARTED
-from package_runtime import PACK_START
+from package_runtime import data_section
 from matrix import accept, answered, cause, changes, count, gaps, load, owners, resolve, side_by_side, stale, strays, summary, write_differences, write_tables
 
 HERE = Path(__file__).resolve().parent
@@ -619,12 +619,14 @@ class BaselineTests(unittest.TestCase):
     def test_a_package_without_its_databases(self):
         with TemporaryDirectory() as folder:
             dist = Path(folder)
-            Path(dist, 'rizin.js').write_bytes((PACK_START + '\n  f();\n})(Module, {"types/a.sdb":"YQ=="});\n').encode() + b'var glue;')
-            Path(dist, 'rizin.wasm').write_bytes(b'wasm')
-            copy = without_data(dist, dict(version='0.9.1', assets={'rizin.wasm': dict(sha256='1'), 'rz-ax.js': {}}), dist / 'bare')
-            self.assertEqual((Path(copy, 'rizin.js').read_bytes(), Path(copy, 'rizin.wasm').read_bytes()), (b'var glue;', b'wasm'))
+            header, code = b'\0asm\1\0\0\0', b'\0\2\1x'
+            Path(dist, 'rizin.js').write_bytes(b'var glue;')
+            Path(dist, 'rizin.wasm').write_bytes(header + data_section({'types/a.sdb': b'a'}) + code)
+            copy = without_data(dist, dict(version='0.9.1', assets={'rizin.js': dict(sha256='1'), 'rz-ax.js': {}}), dist / 'bare')
+            bare = header + data_section({}) + code
+            self.assertEqual((Path(copy, 'rizin.js').read_bytes(), Path(copy, 'rizin.wasm').read_bytes()), (b'var glue;', bare))
             self.assertEqual(json.loads(Path(copy, 'manifest.json').read_text())['assets'],
-                             {'rizin.js': dict(bytes=9, sha256=digest(b'var glue;')), 'rizin.wasm': dict(sha256='1')})
+                             {'rizin.js': dict(sha256='1'), 'rizin.wasm': dict(bytes=len(bare), sha256=digest(bare))})
 
     def test_tables(self):
         with TemporaryDirectory() as folder:
