@@ -1,0 +1,445 @@
+diff --git a/librz/core/cfile.c b/librz/core/cfile.c
+index 32456e7..9e79e80 100644
+--- a/librz/core/cfile.c
++++ b/librz/core/cfile.c
+@@ -477,6 +477,7 @@ RZ_API bool rz_core_file_reopen(RzCore *core, const char *args, int perm, int lo
+ 
+ 	if (file) {
+ 		bool had_rbin_info = false;
++		ret = true;
+ 
+ 		if (ofile && bf) {
+ 			if (rz_bin_file_delete(core->bin, bf)) {
+@@ -550,36 +551,28 @@ RZ_API bool rz_core_file_reopen(RzCore *core, const char *args, int perm, int lo
+ }
+ 
+ static bool file_resize(RzCore *core, ut64 newsize, st64 delta) {
+-	int ret;
+-	ut64 oldsize = (core->file) ? rz_io_fd_size(core->io, core->file->fd) : 0;
+-	if (delta) {
+-		newsize = oldsize + delta;
+-	}
+-	bool grow = (newsize > oldsize);
+-	if (delta && core->offset < oldsize && !rz_core_io_can_move(core, oldsize - core->offset)) {
++	if (!core->file) {
+ 		return false;
+ 	}
+-	if (grow) {
+-		ret = rz_io_resize(core->io, newsize);
+-		if (ret < 1) {
+-			RZ_LOG_ERROR("rz_io_resize: cannot resize\n");
+-			return false;
+-		}
+-	}
+-	if (delta && core->offset < newsize) {
+-		rz_io_shift(core->io, core->offset, grow ? newsize : oldsize, delta);
++	RzIO *io = core->io;
++	const int current = rz_io_fd_get_current(io);
++	if (!rz_io_use_fd(io, core->file->fd)) {
++		return false;
+ 	}
+-	if (!grow) {
+-		ret = rz_io_resize(core->io, newsize);
+-		if (ret < 1) {
+-			RZ_LOG_ERROR("rz_io_resize: cannot resize\n");
+-			return false;
+-		}
++	bool ret;
++	if (delta > 0) {
++		ret = rz_core_extend_at(core, core->offset, delta);
++	} else if (delta < 0) {
++		ret = rz_core_io_remove_at(core, core->offset, -(ut64)delta);
++	} else {
++		ret = rz_io_resize(io, newsize);
+ 	}
+-	if (newsize < core->offset + core->blocksize || oldsize < core->offset + core->blocksize) {
+-		rz_core_block_read(core);
++	if (!ret) {
++		RZ_LOG_ERROR("core: the size of the file did not change\n");
+ 	}
+-	return true;
++	rz_io_use_fd(io, current);
++	rz_core_block_read(core);
++	return ret;
+ }
+ 
+ RZ_API bool rz_core_file_resize(RzCore *core, ut64 newsize) {
+diff --git a/librz/core/cio.c b/librz/core/cio.c
+index ba583ee..e504efe 100644
+--- a/librz/core/cio.c
++++ b/librz/core/cio.c
+@@ -167,12 +167,60 @@ RZ_API bool rz_core_write_at(RzCore *core, ut64 addr, const ut8 *buf, int size)
+ 	return ret;
+ }
+ 
++// the offset in the open file that an address shows. an address without a map is an offset already.
++static bool file_offset(RzCore *core, ut64 addr, ut64 *offset) {
++	RzIOMap *map = core->io->va ? rz_io_map_get(core->io, addr) : NULL;
++	*offset = map ? addr - map->itv.addr + map->delta : addr;
++	const RzIODesc *desc = map ? rz_io_desc_get(core->io, map->fd) : NULL;
++	// a relocated program is read through a view of the same size.
++	const bool own = !map || (core->io->desc && map->fd == core->io->desc->fd) ||
++		(desc && !strcmp(desc->plugin->name, "vfile") && rz_str_endswith(desc->uri, "/patched"));
++	if (!own || *offset > rz_io_size(core->io)) {
++		RZ_LOG_ERROR("core: 0x%" PFMT64x " is not in the file\n", addr);
++		return false;
++	}
++	return true;
++}
++
++// a move works on the file itself. writes that wait in the cache would stay where they were, so they go first.
++static bool settle_writes(RzCore *core) {
++	if (!core->io->desc || !(core->io->desc->perm & RZ_PERM_W)) {
++		RZ_LOG_ERROR("core: the file is open for reading only\n");
++		return false;
++	}
++	rz_io_cache_commit(core->io, 0, UT64_MAX);
++	rz_io_cache_reset(core->io, core->io->cached);
++	return true;
++}
++
++/// Remove \p size bytes at \p addr from the file, what follows moves down
++RZ_IPI bool rz_core_io_remove_at(RZ_NONNULL RzCore *core, ut64 addr, ut64 size) {
++	RzIO *io = core->io;
++	ut64 to;
++	if (!settle_writes(core) || !file_offset(core, addr, &to)) {
++		return false;
++	}
++	const ut64 end = rz_io_size(io);
++	if (size > end - to) {
++		RZ_LOG_ERROR("core: only 0x%" PFMT64x " bytes follow 0x%" PFMT64x " in the file\n", end - to, addr);
++		return false;
++	}
++	const ut64 chunk = 1 << 20;
++	ut8 *buf = malloc(chunk);
++	bool res = buf != NULL;
++	for (ut64 from = to + size; res && from < end; from += chunk, to += chunk) {
++		const int len = (int)RZ_MIN(chunk, end - from);
++		res = rz_io_pread_at(io, from, buf, len) == len && rz_io_pwrite_at(io, to, buf, len) == len;
++	}
++	free(buf);
++	return res && rz_io_resize(io, end - size);
++}
++
+ /**
+  * \brief Extend the file at current offset by inserting \p size 0 bytes at \p addr
+  *
+  * \p addr is an physical/virtual address based on the value of eval "io.va".
+- * When virtual it is translated to a physical address according to the IO map
+- * at the current offset
++ * When virtual it is translated to a physical address according to its IO map
+  *
+  * \param core Reference to RzCore instance
+  * \param addr Address where to insert new 0 bytes.
+@@ -182,14 +230,8 @@ RZ_API bool rz_core_write_at(RzCore *core, ut64 addr, const ut8 *buf, int size)
+ RZ_API bool rz_core_extend_at(RzCore *core, ut64 addr, ut64 size) {
+ 	rz_return_val_if_fail(core, false);
+ 
+-	int io_va = rz_config_get_i(core->config, "io.va");
+-	if (io_va) {
+-		RzIOMap *map = rz_io_map_get(core->io, core->offset);
+-		if (map) {
+-			addr = addr - map->itv.addr + map->delta;
+-		}
+-	}
+-	bool ret = rz_io_extend_at(core->io, addr, size);
++	ut64 offset;
++	bool ret = settle_writes(core) && file_offset(core, addr, &offset) && rz_io_extend_at(core->io, offset, size);
+ 	rz_core_block_read(core);
+ 	return ret;
+ }
+@@ -240,8 +282,7 @@ static bool shift_large_file(RzCore *core, ut64 addr, ut64 end, st64 dist) {
+  * \return true if the shift operation was succesful, false otherwise
+  */
+ RZ_API bool rz_core_shift_block(RzCore *core, ut64 addr, ut64 b_size, st64 dist) {
+-	// bstart - block start, fstart file start
+-	ut64 fend = 0, fstart = 0, bstart = 0, file_sz = 0;
++	ut64 fend = 0, at = 0;
+ 	ut8 *shift_buf = NULL;
+ 	int res = false;
+ 
+@@ -249,22 +290,19 @@ RZ_API bool rz_core_shift_block(RzCore *core, ut64 addr, ut64 b_size, st64 dist)
+ 		return false;
+ 	}
+ 
+-	if (b_size == 0 || b_size == (ut64)-1) {
+-		rz_io_use_fd(core->io, core->file->fd);
+-		file_sz = rz_io_size(core->io);
+-		if (file_sz == UT64_MAX) {
+-			file_sz = 0;
+-		}
+-		bstart = 0;
+-		fend = file_sz;
+-		fstart = file_sz - fend;
+-		b_size = fend > bstart ? fend - bstart : 0;
++	rz_io_use_fd(core->io, core->file->fd);
++	fend = rz_io_size(core->io);
++	if (fend == UT64_MAX) {
++		fend = 0;
++	}
++	const bool whole = b_size == 0 || b_size == (ut64)-1;
++	if (whole) {
++		b_size = fend;
+ 	}
+ 
+ 	if ((st64)b_size < 1) {
+ 		return false;
+ 	}
+-	rz_io_use_fd(core->io, core->file->fd);
+ 	if (!(core->io->cached & RZ_PERM_W) && !(core->io->desc && core->io->desc->perm & RZ_PERM_W)) {
+ 		RZ_LOG_ERROR("core: the file is open for reading only. Nothing was moved.\n");
+ 		return false;
+@@ -272,6 +310,13 @@ RZ_API bool rz_core_shift_block(RzCore *core, ut64 addr, ut64 b_size, st64 dist)
+ 	if (b_size > ST32_MAX) {
+ 		return shift_large_file(core, addr, fend, dist);
+ 	}
++	if (!file_offset(core, addr, &at)) {
++		return false;
++	}
++	if (dist < 0 ? -(ut64)dist > at : (ut64)dist > fend - at) {
++		RZ_LOG_ERROR("core: the bytes would move out of the file\n");
++		return false;
++	}
+ 	if (!rz_core_io_can_move(core, b_size)) {
+ 		return false;
+ 	}
+@@ -281,16 +326,9 @@ RZ_API bool rz_core_shift_block(RzCore *core, ut64 addr, ut64 b_size, st64 dist)
+ 		return false;
+ 	}
+ 
+-	if (addr + dist < fstart) {
+-		res = false;
+-	} else if ((addr) + dist > fend) {
+-		res = false;
+-	} else {
+-		rz_io_use_fd(core->io, core->file->fd);
+-		rz_io_read_at_mapped(core->io, addr, shift_buf, b_size);
+-		rz_io_write_at(core->io, addr + dist, shift_buf, b_size);
+-		res = true;
+-	}
++	rz_io_read_at_mapped(core->io, addr, shift_buf, b_size);
++	// all of the file always reaches behind its end.
++	res = rz_io_write_at(core->io, addr + dist, shift_buf, b_size) || whole;
+ 	rz_core_seek(core, addr, true);
+ 	free(shift_buf);
+ 	return res;
+diff --git a/librz/core/cmd/cmd_open.c b/librz/core/cmd/cmd_open.c
+index 16ef5be..4b4e22f 100644
+--- a/librz/core/cmd/cmd_open.c
++++ b/librz/core/cmd/cmd_open.c
+@@ -222,7 +222,7 @@ RZ_IPI RzCmdStatus rz_open_prioritize_next_rotate_handler(RzCore *core, int argc
+ 	if (fd == -1) {
+ 		fd = rz_io_fd_get_lowest(core->io);
+ 	}
+-	return prioritize_file(core, fd) ? RZ_CMD_STATUS_OK : RZ_CMD_STATUS_ERROR;
++	return prioritize_file(core, fd);
+ }
+ 
+ RZ_IPI RzCmdStatus rz_open_maps_remove_handler(RzCore *core, int argc, const char **argv) {
+diff --git a/librz/core/cmd/cmd_write.c b/librz/core/cmd/cmd_write.c
+index f40206b..65bada3 100644
+--- a/librz/core/cmd/cmd_write.c
++++ b/librz/core/cmd/cmd_write.c
+@@ -41,6 +41,7 @@ static bool encrypt_or_decrypt_block(RzCore *core, const char *algo, const char
+ 		RZ_LOG_ERROR("core: Cannot allocate %d byte(s)\n", keylen);
+ 		return false;
+ 	}
++	bool written = false;
+ 	if (rz_crypto_set_key(core->crypto, binkey, keylen, 0, direction)) {
+ 		if (iv) {
+ 			ut8 *biniv = malloc(strlen(iv) + 1);
+@@ -49,9 +50,12 @@ static bool encrypt_or_decrypt_block(RzCore *core, const char *algo, const char
+ 				ivlen = strlen(iv);
+ 				strcpy((char *)biniv, iv);
+ 			}
+-			if (!rz_crypto_set_iv(core->crypto, biniv, ivlen)) {
++			const bool valid = rz_crypto_set_iv(core->crypto, biniv, ivlen);
++			free(biniv);
++			if (!valid) {
+ 				RZ_LOG_ERROR("core: Invalid IV.\n");
+-				return 0;
++				free(binkey);
++				return false;
+ 			}
+ 		}
+ 		rz_crypto_update(core->crypto, (const ut8 *)core->block, core->blocksize);
+@@ -60,16 +64,18 @@ static bool encrypt_or_decrypt_block(RzCore *core, const char *algo, const char
+ 		int result_size = 0;
+ 		const ut8 *result = rz_crypto_get_output(core->crypto, &result_size);
+ 		if (result) {
+-			if (!rz_core_write_at(core, core->offset, result, result_size)) {
++			written = rz_core_write_at(core, core->offset, result, result_size);
++			if (written) {
++				RZ_LOG_WARN("core: Written %d byte(s)\n", result_size);
++			} else {
+ 				RZ_LOG_ERROR("core: rz_core_write_at failed at 0x%08" PFMT64x "\n", core->offset);
+ 			}
+-			RZ_LOG_WARN("core: Written %d byte(s)\n", result_size);
+ 		}
+ 	} else {
+ 		RZ_LOG_ERROR("core: Invalid key\n");
+ 	}
+ 	free(binkey);
+-	return 0;
++	return written;
+ }
+ 
+ static void cmd_write_bits(RzCore *core, int set, ut64 val) {
+diff --git a/librz/core/cmd/cmd_yank.c b/librz/core/cmd/cmd_yank.c
+index 62bd645..2dc9e69 100644
+--- a/librz/core/cmd/cmd_yank.c
++++ b/librz/core/cmd/cmd_yank.c
+@@ -45,11 +45,11 @@ RZ_IPI RzCmdStatus rz_yank_file_handler(RzCore *core, int argc, const char **arg
+ 		RZ_LOG_ERROR("Yank length cannot be negative\n");
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+-	return rz_core_yank_file(core, len, core->offset, argv[2]);
++	return bool2status(rz_core_yank_file(core, len, core->offset, argv[2]));
+ }
+ 
+ RZ_IPI RzCmdStatus rz_yank_whole_file_handler(RzCore *core, int argc, const char **argv) {
+-	return rz_core_yank_file_all(core, argv[1]);
++	return bool2status(rz_core_yank_file_all(core, argv[1]));
+ }
+ 
+ RZ_IPI RzCmdStatus rz_yank_print_handler(RzCore *core, int argc, const char **argv) {
+diff --git a/librz/core/core_private.h b/librz/core/core_private.h
+index bfb53ad..437191c 100644
+--- a/librz/core/core_private.h
++++ b/librz/core/core_private.h
+@@ -177,6 +177,7 @@ RZ_IPI void rz_core_io_map_info_free(RzCoreIOMapInfo *info);
+ 
+ /* cio.c */
+ RZ_IPI bool rz_core_io_can_move(RZ_NONNULL RzCore *core, ut64 size);
++RZ_IPI bool rz_core_io_remove_at(RZ_NONNULL RzCore *core, ut64 addr, ut64 size);
+ 
+ /* cmark.c */
+ RZ_IPI void rz_core_mark_print(RzMark *b, RzCmdStateOutput *state, RZ_NONNULL RZ_BORROW RzCons *cons);
+diff --git a/librz/core/yank.c b/librz/core/yank.c
+index 7325701..b140655 100644
+--- a/librz/core/yank.c
++++ b/librz/core/yank.c
+@@ -8,65 +8,30 @@
+ 
+ #include "core_private.h"
+ 
+-/* \brief Maps in a file and yank from \p offset the number of \p len bytes from \p filename.
+- *
+- * If the len is -1, the all the bytes are mapped into the yank buffer.
++/* \brief Yank \p len bytes from \p offset of the file \p filename, everything behind it if \p len is UT64_MAX.
+  */
+-static int perform_mapped_file_yank(RzCore *core, ut64 offset, ut64 len, const char *filename) {
+-	// grab the current file descriptor, so we can reset core and io state
+-	// after our io op is done
+-	RzIODesc *yankdesc = NULL;
+-	ut64 fd = core->file ? core->file->fd : -1, yank_file_sz = 0, addr = offset;
+-	int res = false;
+-
+-	if (RZ_STR_ISNOTEMPTY(filename)) {
+-		ut64 load_align = rz_config_get_i(core->config, "file.loadalign");
+-		yankdesc = rz_io_open_nomap(core->io, filename, RZ_PERM_R, 0644);
+-		// map the file in for IO operations.
+-		if (yankdesc && load_align > 1) {
+-			yank_file_sz = rz_io_size(core->io);
+-			ut64 addr = rz_io_map_next_available(core->io, 0, yank_file_sz, load_align);
+-			RzIOMap *map = rz_io_map_new(core->io, yankdesc->fd, RZ_PERM_R, 0, addr, yank_file_sz);
+-			if (!map || map->itv.addr == -1) {
+-				RZ_LOG_ERROR("Unable to map the opened file: %s\n", filename);
+-				rz_io_desc_close(yankdesc);
+-				yankdesc = NULL;
+-			}
+-		}
++static bool yank_from_file(RzCore *core, ut64 offset, ut64 len, const char *filename) {
++	const int current = rz_io_fd_get_current(core->io);
++	RzIODesc *desc = rz_io_open_nomap(core->io, filename, RZ_PERM_R, 0644);
++	if (!desc) {
++		RZ_LOG_ERROR("core: cannot open '%s'\n", filename);
++		return false;
+ 	}
+-
+-	// if len is -1 then we yank in everything
+-	if (len == -1) {
+-		len = yank_file_sz;
++	const ut64 size = rz_io_desc_size(desc);
++	if (len == UT64_MAX && offset <= size) {
++		len = size - offset;
+ 	}
+-
+-	// this wont happen if the file failed to open or the file failed to
+-	// map into the IO layer
+-	if (yankdesc) {
+-		ut64 res = rz_io_seek(core->io, addr, RZ_IO_SEEK_SET);
+-		ut64 actual_len = len <= yank_file_sz ? len : 0;
+-		ut8 *buf = NULL;
+-		if (actual_len > 0 && res == addr) {
+-			buf = malloc(actual_len);
+-			rz_io_read_at_mapped(core->io, addr, buf, actual_len);
+-			rz_core_yank_set(core, RZ_CORE_FOREIGN_ADDR, buf, len);
+-		} else if (res != addr) {
+-			RZ_LOG_ERROR(
+-				"Unable to yank data from file: (loadaddr (0x%" PFMT64x ") (addr (0x%" PFMT64x ") > file_sz (0x%" PFMT64x ")\n", res, addr,
+-				yank_file_sz);
+-		} else if (actual_len == 0) {
+-			RZ_LOG_ERROR(
+-				"Unable to yank from file: addr+len (0x%" PFMT64x ") > file_sz (0x%" PFMT64x ")\n", addr + len,
+-				yank_file_sz);
+-		}
+-		rz_io_desc_close(yankdesc);
++	bool res = false;
++	if (!len || offset > size || len > size - offset || len > ST32_MAX) {
++		RZ_LOG_ERROR("core: cannot yank 0x%" PFMT64x " bytes from offset 0x%" PFMT64x " of '%s', it has 0x%" PFMT64x ". The current address is the offset, `@ 0` starts at the beginning.\n",
++			len, offset, filename, size);
++	} else {
++		ut8 *buf = malloc(len);
++		res = buf && rz_io_desc_read_at(desc, offset, buf, (int)len) == (int)len && rz_core_yank_set(core, RZ_CORE_FOREIGN_ADDR, buf, len);
+ 		free(buf);
+ 	}
+-	if (fd != -1) {
+-		rz_io_use_fd(core->io, fd);
+-		core->switch_file_view = 1;
+-		rz_core_block_read(core);
+-	}
++	rz_io_desc_close(desc);
++	rz_io_use_fd(core->io, current);
+ 	return res;
+ }
+ 
+@@ -359,13 +324,17 @@ RZ_API bool rz_core_yank_hexpair(RzCore *core, const char *str) {
+ 	if (RZ_STR_ISEMPTY(str)) {
+ 		return false;
+ 	}
+-	char *out = rz_str_dup(str);
+-	int len = rz_hex_str2bin(str, (ut8 *)str);
+-	if (len > 0) {
+-		rz_core_yank_set(core, core->offset, (ut8 *)out, len);
++	ut8 *out = malloc(strlen(str) + 1);
++	if (!out) {
++		return false;
++	}
++	const int len = rz_hex_str2bin(str, out);
++	const bool res = len > 0 && rz_core_yank_set(core, core->offset, out, len);
++	if (!res) {
++		RZ_LOG_ERROR("core: '%s' is not made of hexadecimal bytes\n", str);
+ 	}
+ 	free(out);
+-	return true;
++	return res;
+ }
+ 
+ /* \brief Yank the data from the file into the clipboard
+@@ -381,7 +350,7 @@ RZ_API bool rz_core_yank_file(RzCore *core, ut64 len, ut64 addr, const char *fil
+ 	if (RZ_STR_ISEMPTY(filename)) {
+ 		return false;
+ 	}
+-	return perform_mapped_file_yank(core, addr, len, filename);
++	return yank_from_file(core, addr, len, filename);
+ }
+ 
+ /* \brief Yank all the data from the file into the clipboard
+@@ -395,5 +364,5 @@ RZ_API bool rz_core_yank_file_all(RzCore *core, const char *filename) {
+ 	if (RZ_STR_ISEMPTY(filename)) {
+ 		return false;
+ 	}
+-	return perform_mapped_file_yank(core, 0, -1, filename);
++	return yank_from_file(core, 0, UT64_MAX, filename);
+ }

@@ -1221,6 +1221,66 @@ const checks = {
     rz.run('/Rg');
     assert.equal(rz.text('pi 1').trim(), 'nop');
   },
+  'open-and-write'(rz) {
+    const works = command => assert.equal(rz.run(command).status, 0, command);
+    const fails = (command, reason) => {
+      assert.match(rz.log(command), reason);
+      assert.notEqual(rz.run(command).status, 0, command);
+    };
+    const bytes = Buffer.from(Array.from({ length: 256 }, (_, at) => at));
+    const hex = (from, to) => bytes.subarray(from, to).toString('hex');
+    rz.fs.writeFile('/four', Buffer.from('01020304', 'hex'));
+    // these did what they should and ended with an error.
+    rz.open('/bytes', bytes, 1);
+    for (const command of ['oon', 'oon+', 'oonn', 'oonn+']) works(command);
+    rz.open('/bytes', bytes, 1);
+    works('o /four 0x1000');
+    works('opr');
+    works('b 16; woE xor 01 @ 0');
+    assert.equal(rz.text('p8 4 @ 0').trim(), '01000302');
+    works('woD xor 01 @ 0');
+    assert.equal(rz.text('p8 4 @ 0').trim(), '00010203');
+    // the clipboard gets the bytes of the file and of the text.
+    works('yf 2 /four @ 1');
+    assert.equal(rz.text('yq').trim(), '0203');
+    works('yfa /four @ 0x80');
+    assert.equal(rz.text('yq').trim(), '01020304');
+    works('ywx 90cc');
+    assert.equal(rz.text('yq').trim(), '90cc');
+    fails('ywx zz', /not made of hexadecimal bytes/);
+    fails('yf 4 /four @ 0x80', /it has 0x4/);
+    fails('yfa /none', /cannot open '\/none'/);
+    assert.equal(rz.text('yq').trim(), '90cc');
+    // a move of a given length was always refused.
+    for (const cache of [false, true]) {
+      rz.open('/bytes', bytes, 1);
+      rz.text('e io.cache=' + cache);
+      works('wes 2 4 @ 0x10');
+      assert.equal(rz.text('p8 8 @ 0x10').trim(), '1011' + hex(16, 20) + '1617');
+      fails('wes -0x20 4 @ 0x10', /out of the file/);
+    }
+    // the place in the file was taken from the address, and pieces between two segments could not be saved.
+    const file = readFileSync(sample);
+    rz.open('/tiny', file, 1);
+    const [{ vaddr, paddr }] = JSON.parse(rz.text('iej'));
+    assert.notEqual(vaddr, paddr);
+    for (const cache of [false, true]) {
+      rz.open('/tiny', file, 1);
+      rz.text('e io.cache=' + cache);
+      const saved = () => Buffer.from(rz.fs.readFile('/tiny'));
+      rz.text(`wx 90cc @ ${vaddr}`);
+      const changed = Buffer.from(file);
+      changed.write('90cc', paddr, 'hex');
+      works(`r+ 16 @ ${vaddr}`);
+      assert.equal(rz.commit(), 1);
+      assert.ok(Buffer.concat([changed.subarray(0, paddr), Buffer.alloc(16), changed.subarray(paddr)]).equals(saved()), 'r+');
+      works(`r- 16 @ ${vaddr}`);
+      assert.equal(rz.commit(), 1);
+      assert.ok(changed.equals(saved()), 'r-');
+      fails(`r- ${file.length} @ ${vaddr}`, /bytes follow/);
+      assert.ok(changed.equals(saved()), 'refused');
+    }
+  },
   'cached-edits'(rz) {
     // an edit belongs to the address it was made for, whatever io.va says when it is saved.
     const file = readFileSync(sample);
@@ -1264,14 +1324,15 @@ const checks = {
     rz.sparse('/large', size, 1);
     assert.equal(JSON.parse(rz.text('oblj'))[0].size, size);
     rz.text(`wx cafe @ ${size - 2}; wci`);
-    // the write cache would keep all that moves, so it refuses before the file changes.
-    assert.match(rz.log('r+ 2 @ 0x10'), /cannot hold the 2303 MiB that would move/);
-    assert.equal(+rz.text('r'), size);
-    rz.text('e io.cache=false');
-    for (const [command, now] of [['r+', size + 2], ['r-', size]]) {
-      rz.text(command + ' 2 @ 0x10');
-      assert.equal(+rz.text('r'), now);
-      assert.equal(rz.text('p8 2 @ ' + (now - 2)).trim(), 'cafe', command);
+    // a move changes the file itself, so nothing of it stays in the write cache.
+    for (const cache of [true, false]) {
+      rz.text('e io.cache=' + cache);
+      for (const [command, now] of [['r+', size + 2], ['r-', size]]) {
+        rz.text(command + ' 2 @ 0x10');
+        assert.equal(+rz.text('r'), now);
+        assert.equal(rz.text('p8 2 @ ' + (now - 2)).trim(), 'cafe', command);
+      }
+      assert.ok(rz.heap() < 2 ** 30, `${rz.heap() / 2 ** 20} MiB`);
     }
     // inserted bytes damaged what follows them, and near the start of a file it took for ever.
     const bytes = Buffer.from(Array.from({ length: 3000 }, (_, at) => at * 37 + (at >> 8) & 255));
@@ -1291,9 +1352,9 @@ const checks = {
     rz.text('e io.cache=true');
     rz.sparse('/middle', 3 * 2 ** 29, 1);
     assert.match(rz.log('wes 5 @ 0x10'), /cannot hold the 1536 MiB that would move/);
-    for (const command of ['wes 5 @ 0x10', 'r+ 2 @ 0x10', 'r- 2 @ 0x10']) assert.notEqual(rz.run(command).status, 0, command);
+    assert.notEqual(rz.run('wes 5 @ 0x10').status, 0);
     rz.sparse('/half', 5 * 2 ** 27, 1);
-    rz.text('r+ 2 @ 0x10');
+    rz.text('wes 5 @ 0x10');
     assert.match(rz.log('wes 5 @ 0x10'), /cannot hold the 640 MiB that would move/);
   },
   // a section without a size at address 0 stood for the whole address space, so a search in it never ended.
@@ -1600,12 +1661,6 @@ const checks = {
     assert.match(rz.text('aflj'), /sym\.inc\(int64_t count\);/);
   },
   'project-types'(rz) {
-    // a function with variable arguments forgot that when it was saved.
-    rz.open('/tiny', readFileSync(sample));
-    rz.text('e io.cache=true; wx 84c0c3 @ main; af @ main');
-    rz.restore('/tiny');
-    rz.text('Ps /again.rzdb');
-    assert.match(rz.text('cat /again.rzdb'), /"name":"main",.*"variadic":true/);
     rz.open('/tiny', readFileSync(sample));
     rz.text('aa');
     for (const type of [

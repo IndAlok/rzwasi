@@ -87,6 +87,7 @@ done
 | `dos-last-page.patch` | opening a dos program that ends with a full page (0 bytes in the last page) never ends, because the search for a bound program does not move on | open |
 | `temporary-target.patch` | `@a:` leaves `asm.bits` at the word size of the other processor. a raw x86-64 file is read with 32 bits after `pad b5 @a:lh5801` | open |
 | `analysis-stops.patch` | an analysis stopped with ctrl-c leaves half functions that no later analysis completes, and functions whose calls are never followed. the next one goes on with them now. a stopped emulation leaves emulated values in the registers, and the next analysis finds variables that are none | open |
+| `open-and-write.patch` | `oon`, `oonn`, `opr`, `woE` and `woD` work but end with an error. `yf` and `yfa` read through the maps instead of the file, `ywx` keeps the text, `wes` refuses every given length. `r+` and `r-` take the address for the place in the file and move nothing in a program that is not mapped at 0 | open |
 | `search-windows.patch` | a search lists all its windows of 4 kib before it reads the first one. a damaged header that claims a section of a terabyte takes all memory and ends the session | open |
 
 ## other inputs
