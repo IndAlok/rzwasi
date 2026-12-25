@@ -46,16 +46,38 @@ smoke=$!
 RZWEB_TOOL_EVIDENCE="$reports/tools.json" part tools \
     node "$port/test-tools.cjs" "$RZWEB_WASM_DIR" "$RZWEB_TEST_ELF" "$(dirname "$RZWEB_NATIVE")" || failed=1
 wait "$smoke" || failed=1
+part patches node "$port/test-patches.cjs" "$RZWEB_WASM_DIR" "$RZWEB_TEST_ELF" > "$reports/patches.txt" || failed=1
 compare() {
     python3 "$port/compare.py" "$@" "$RZWEB_NATIVE" "$RZWEB_WASM_DIR" "$RZWEB_FIXTURES"/*
 }
 part reports compare --suite reports > "$reports/matrix.jsonl" || failed=1
 part projects compare --suite edits --suite resume >> "$reports/matrix.jsonl" || failed=1
 part others compare --suite own --suite debug --suite writes --suite settings --suite completion >> "$reports/matrix.jsonl" || failed=1
+part samples python3 "$port/kinds.py" "$reports/kinds" || failed=1
+part kinds python3 "$port/compare.py" --suite kinds "$RZWEB_NATIVE" "$RZWEB_WASM_DIR" \
+    "$reports"/kinds/* "$RZWEB_FIXTURES"/* "$RZWEB_CONTAINERS/universal" > "$reports/kinds.jsonl" || failed=1
 part commands python3 "$port/commands.py" "$RZWEB_NATIVE" "$RZWEB_WASM_DIR" \
     "$RZWEB_FIXTURES"/{functions.elf,tiny,pe64.exe} > "$reports/commands.jsonl" || failed=1
+options=()
+# again <name> <native program> <option>: all of the above once more, with another engine on one side.
+again() {
+    local name=$1 native=$2 option=$3
+    part "$name" python3 "$port/compare.py" "$option" --suite reports --suite edits --suite resume --suite own --suite debug \
+        --suite writes --suite settings --suite completion "$native" "$RZWEB_WASM_DIR" "$RZWEB_FIXTURES"/* > "$reports/$name.jsonl" || failed=1
+    part "$name-commands" python3 "$port/commands.py" "$option" "$native" "$RZWEB_WASM_DIR" \
+        "$RZWEB_FIXTURES"/{functions.elf,tiny,pe64.exe} >> "$reports/$name.jsonl" || failed=1
+    options+=("$option" "$reports/$name.jsonl")
+}
+# a prefix of build.sh --native with its own driver. what still differs from it comes from the browser and not from a patch.
+if [[ -n ${RZWEB_PATCHED:-} ]]; then
+    again patched "$RZWEB_PATCHED/bin/rizin" --patched
+fi
+# what the databases of the package are good for, in side-by-side.csv.
+if [[ -n ${RZWEB_WITHOUT_DATA:-} ]]; then
+    again bare "$RZWEB_NATIVE" --bare
+fi
 part coverage python3 "$port/matrix.py" "$reports/matrix.jsonl" "$reports/commands.jsonl" \
-    --manifest "$reports/fixtures.json" --baseline "$port/baseline.json" --tables "$reports" || failed=1
+    --manifest "$reports/fixtures.json" --baseline "$port/baseline.json" --tables "$reports" "${options[@]}" || failed=1
 options=()
 if [[ -n ${RZWEB_PREVIOUS_INVENTORY:-} ]]; then
     options+=(--previous "$RZWEB_PREVIOUS_INVENTORY")

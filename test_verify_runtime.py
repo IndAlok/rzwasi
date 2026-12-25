@@ -1,18 +1,24 @@
 import hashlib
 import base64
 import copy
-from package_runtime import LICENSES, PACK_START, TOOL_DATA, abi_manifest, build_inputs, digest, license_text
+from package_runtime import (
+    LICENSES, PACK_START, TOOL_DATA, abi_manifest, abi_table, build_folder, build_inputs, digest, license_text)
 import json
 from pathlib import Path
 import unittest
 import re
+import shutil
+import sys
 from tempfile import TemporaryDirectory
+from unittest import mock
 from zipfile import ZipFile
 
 from verify_runtime import (
     ASSETS, FILES, PINS, WASM_TYPES, archive, compare_builds, exported_functions, verify, verify_archive)
 
 ROOT = Path(__file__).resolve().parent
+sys.path.append(str(ROOT / 'patches'))
+import edit_sources  # noqa: E402
 ABI = json.loads((ROOT / 'session-abi.json').read_text())
 
 
@@ -224,6 +230,52 @@ class RuntimePackageTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'missing database pack: rz-find'):
             self.check()
 
+    def test_contract(self):
+        contract = ABI['contract']
+        self.assertEqual(list(contract['functions']), list(ABI['functions']))
+        hooks = set(re.findall(r"Module\['(\w+)'\]\(\)", (ROOT / 'patches/rzweb_session_api.c').read_text()))
+        self.assertEqual({f'Module.{name}' for name in hooks}, set(contract['hooks']))
+        for name, entry in (contract['functions'] | contract['hooks']).items():
+            self.assertTrue(entry['about'] and entry['returns'] and entry['since'] in (1, 2), name)
+        self.assertIn(abi_table(), (ROOT / 'README.md').read_text())
+
+    def test_build_folder(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in build_inputs('0.9.1'):
+                (root / name).parent.mkdir(exist_ok=True)
+                shutil.copyfile(ROOT / name, root / name)
+            with mock.patch('package_runtime.ROOT', root):
+                names = [build_folder('0.9.1', variant, tool) for variant in ('stock', 'jsdec') for tool in ('3.1.50', '4.0.0')]
+                self.assertEqual(names[0], build_folder('0.9.1', 'stock', '3.1.50'))
+                with (root / 'patches/rizin-0.9.1-wasm32.patch').open('a') as patch:
+                    patch.write('\n')
+                names.append(build_folder('0.9.1', 'stock', '3.1.50'))
+        self.assertEqual(len(set(names)), 5)
+
+    def test_troubleshooting(self):
+        section = (ROOT / 'README.md').read_text().split('## When something fails')[1].split('\n## ')[0]
+        sources = ''.join((ROOT / name).read_text() for name in (
+            'build.sh', 'verify_runtime.py', 'test-profile.sh', 'patches/edit_sources.py')).replace('${EMSDK_VERSION}', '3.1.50')
+        quoted = re.findall(r'^\| `([^`]+)`(?: or `([^`]+)`)?', section, re.M)
+        self.assertGreater(len(quoted), 5)
+        for message in filter(None, (text for row in quoted for text in row)):
+            self.assertIn(message, sources)
+
+    def test_lost_edit(self):
+        with TemporaryDirectory() as folder:
+            target = Path(folder, 'librz/io/p/io_default.c')
+            target.parent.mkdir(parents=True)
+            edits = {name: edit_sources.EDITS[name] for name in ('file-buffer', 'short-reads')}
+            target.write_text(''.join(pairs[0][0] + '\n' for _, pairs in edits.values()))
+            edit_sources.apply(folder, edits)
+            self.assertIn('MEMFS file buffer', target.read_text())
+            with self.assertRaisesRegex(SystemExit, 'edit file-buffer: io_default.c has no'):
+                edit_sources.apply(folder, edits)
+            target.unlink()
+            with self.assertRaisesRegex(SystemExit, 'edit file-buffer: 0 files match'):
+                edit_sources.apply(folder, edits)
+
     def test_patch_inventory(self):
         listed = (ROOT / 'patches/series').read_text().split()
         self.assertEqual(len(listed), len(set(listed)))
@@ -233,8 +285,12 @@ class RuntimePackageTest(unittest.TestCase):
         for path in (ROOT / 'patches').iterdir():
             if path.is_file() and path.name not in ('README.md', 'series'):
                 self.assertIn(f'`{path.name}`', notes)
-                if path.name.endswith('.patch') and path.name not in listed:
-                    self.assertRegex(notes, rf'`{re.escape(path.name)}`[^\n]*not applied')
+                if path.name.endswith('.patch'):
+                    self.assertIn(path.name, listed)
+                    self.assertRegex(notes, rf'\| `{re.escape(path.name)}` \|.*\| (open|fixed by [^|]+) \|')
+        edits = re.findall(r'^\| `([a-z0-9-]+)` \|', notes.split('## edits')[1], re.M)
+        self.assertEqual(edits, [*edit_sources.EDITS, *edit_sources.GENERATED])
+        self.assertNotIn("sed -i 's", (ROOT / 'build.sh').read_text())
 
     def test_native_data(self):
         with TemporaryDirectory() as folder:
