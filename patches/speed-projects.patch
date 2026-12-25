@@ -1,0 +1,106 @@
+diff --git a/librz/util/sdb/src/text.c b/librz/util/sdb/src/text.c
+index 5445198..f472111 100644
+--- a/librz/util/sdb/src/text.c
++++ b/librz/util/sdb/src/text.c
+@@ -200,15 +200,42 @@ static void write_value(SdbTextBuf *tb, const char *v) {
+ #undef ESCAPE_LOOP
+ #undef ESCAPE
+ 
+-static bool save_kv_cb(void *user, const SdbKv *kv) {
+-	SdbTextBuf *tb = (SdbTextBuf *)user;
+-	write_key(tb, sdbkv_key(kv));
++static void write_entry(SdbTextBuf *tb, const char *key, const char *value) {
++	write_key(tb, key);
+ 	text_buf_write(tb, "=", 1);
+-	write_value(tb, sdbkv_value(kv));
++	write_value(tb, value);
+ 	text_buf_write(tb, "\n", 1);
++}
++
++static bool save_kv_cb(void *user, const SdbKv *kv) {
++	write_entry(user, sdbkv_key(kv), sdbkv_value(kv));
+ 	return true;
+ }
+ 
++typedef struct {
++	ut64 head; // the first characters of the key as a number, they decide most comparisons
++	const char *key;
++	const char *value;
++} Entry;
++
++static bool collect_kv_cb(void *user, const SdbKv *kv) {
++	const char *key = sdbkv_key(kv);
++	Entry entry = { .key = key, .value = sdbkv_value(kv) };
++	for (size_t i = 0; i < sizeof(entry.head); i++) {
++		entry.head = entry.head << 8 | (ut8)*key;
++		key += *key != '\0';
++	}
++	return rz_vector_push((RzVector *)user, &entry);
++}
++
++static int cmp_entry(const void *a, const void *b, void *user) {
++	const Entry *x = a, *y = b;
++	if (x->head != y->head) {
++		return x->head < y->head ? -1 : 1;
++	}
++	return strcmp(x->key, y->key);
++}
++
+ static bool text_save(Sdb *s, SdbTextBuf *tb, bool sort, RzList /*<char *>*/ *path) {
+ 	// path
+ 	write_path(tb, path);
+@@ -216,13 +243,15 @@ static bool text_save(Sdb *s, SdbTextBuf *tb, bool sort, RzList /*<char *>*/ *pa
+ 
+ 	// k=v entries
+ 	if (sort) {
+-		RzPVector *items = sdb_get_items(s, true);
+-		void **it;
+-		rz_pvector_foreach (items, it) {
+-			SdbKv *kv = *it;
+-			save_kv_cb(tb, kv);
++		RzVector entries;
++		rz_vector_init(&entries, sizeof(Entry), NULL, NULL);
++		sdb_foreach(s, collect_kv_cb, &entries);
++		rz_vector_sort(&entries, cmp_entry, false, NULL);
++		Entry *entry;
++		rz_vector_foreach (&entries, entry) {
++			write_entry(tb, entry->key, entry->value);
+ 		}
+-		rz_pvector_free(items);
++		rz_vector_fini(&entries);
+ 	} else {
+ 		// This is faster when sorting is not needed.
+ 		sdb_foreach(s, save_kv_cb, tb);
+@@ -375,6 +404,24 @@ static inline char unescape_raw_char(char c) {
+ 	}
+ }
+ 
++// moves over the characters that a token keeps as they are
++static void load_plain_chars(LoadCtx *ctx) {
++	if (ctx->state == STATE_NEWLINE || ctx->unescape) {
++		return;
++	}
++	const char separator = ctx->state == STATE_PATH ? '/' : ctx->state == STATE_KEY ? '='
++											: '\\';
++	const char *const end = ctx->buf + ctx->bufsz;
++	const size_t shift = ctx->shift;
++	char *at = ctx->buf + ctx->pos;
++	for (; at < end && *at != '\\' && *at != '\n' && *at != '\r' && *at != separator; at++) {
++		if (shift) {
++			*(at - shift) = *at;
++		}
++	}
++	ctx->pos = at - ctx->buf;
++}
++
+ static void load_process_single_char(LoadCtx *ctx) {
+ 	char c = ctx->buf[ctx->pos];
+ 	if (c == '\n' || c == '\r') {
+@@ -484,6 +531,7 @@ RZ_API bool sdb_text_load_buf(Sdb *s, char *buf, size_t sz) {
+ 	}
+ 	while (ctx.pos < ctx.bufsz && !ctx.too_deep) {
+ 		load_process_single_char(&ctx);
++		load_plain_chars(&ctx);
+ 	}
+ 	if (ctx.line_begin < ctx.bufsz && ctx.state != STATE_NEWLINE) {
+ 		load_process_final_line(&ctx);
