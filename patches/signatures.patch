@@ -1,8 +1,8 @@
 diff --git a/librz/arch/fcn.c b/librz/arch/fcn.c
-index e0a1983..ff28b82 100644
+index 939e095..5597fb5 100644
 --- a/librz/arch/fcn.c
 +++ b/librz/arch/fcn.c
-@@ -2466,13 +2466,29 @@ RZ_API void rz_analysis_function_set_type(RzAnalysis *a, RZ_NONNULL RzAnalysisFu
+@@ -2467,13 +2467,29 @@ RZ_API void rz_analysis_function_set_type(RzAnalysis *a, RZ_NONNULL RzAnalysisFu
  	f->ret_type = callable->ret ? rz_type_clone(callable->ret) : NULL;
  }
  
@@ -34,7 +34,7 @@ index e0a1983..ff28b82 100644
   *
   * \param a RzAnalysis instance
   * \param f Function to update
-@@ -2481,25 +2497,14 @@ RZ_API void rz_analysis_function_set_type(RzAnalysis *a, RZ_NONNULL RzAnalysisFu
+@@ -2482,25 +2498,14 @@ RZ_API void rz_analysis_function_set_type(RzAnalysis *a, RZ_NONNULL RzAnalysisFu
  RZ_API bool rz_analysis_function_set_type_str(RzAnalysis *a, RZ_NONNULL RzAnalysisFunction *f, RZ_NONNULL const char *sig) {
  	rz_return_val_if_fail(a && f && sig, false);
  	char *error_msg = NULL;
@@ -63,7 +63,7 @@ index e0a1983..ff28b82 100644
  	// Then we create a new one by parsing the string
  	RzType *result = rz_type_parse_string_declaration_single(a->typedb->parser, sig, &error_msg);
  	if (!result) {
-@@ -2521,13 +2526,16 @@ RZ_API bool rz_analysis_function_set_type_str(RzAnalysis *a, RZ_NONNULL RzAnalys
+@@ -2522,13 +2527,16 @@ RZ_API bool rz_analysis_function_set_type_str(RzAnalysis *a, RZ_NONNULL RzAnalys
  		goto err;
  	}
  	rz_analysis_function_set_type(a, f, result->callable);
@@ -86,7 +86,7 @@ index e0a1983..ff28b82 100644
  	rz_type_free(result);
  	return true;
  
-@@ -2535,9 +2543,11 @@ err:
+@@ -2536,9 +2544,11 @@ err:
  	if (dot_suffix) {
  		rz_type_func_delete(a->typedb, dot_suffix);
  	}
@@ -117,7 +117,7 @@ index cbe7f35..4bea01a 100644
  	if (slen < MIN_MATCH_LEN || is_auto_named(str, slen)) {
  		return NULL;
 diff --git a/librz/arch/var.c b/librz/arch/var.c
-index eabf4c6..257cb98 100644
+index f627fb1..1ec973c 100644
 --- a/librz/arch/var.c
 +++ b/librz/arch/var.c
 @@ -1901,7 +1901,7 @@ RZ_IPI RZ_OWN char *rz_analysis_fcn_callable_with_location(RZ_NONNULL RzAnalysis
@@ -130,10 +130,10 @@ index eabf4c6..257cb98 100644
  
  	RzCallable *callable = rz_type_func_get(analysis->typedb, fcn_name + 4);
 diff --git a/librz/core/canalysis.c b/librz/core/canalysis.c
-index bbd076c..abe66a5 100644
+index 5aaa5e4..be8d1c7 100644
 --- a/librz/core/canalysis.c
 +++ b/librz/core/canalysis.c
-@@ -5351,33 +5351,47 @@ RZ_IPI bool rz_core_analysis_types_propagation(RzCore *core) {
+@@ -5349,33 +5349,47 @@ RZ_IPI bool rz_core_analysis_types_propagation(RzCore *core) {
  }
  
  RZ_IPI bool rz_core_analysis_function_set_signature(RzCore *core, RzAnalysisFunction *fcn, const char *newsig) {

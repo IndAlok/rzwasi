@@ -1,8 +1,8 @@
 diff --git a/librz/arch/fcn.c b/librz/arch/fcn.c
-index b8d2859..434b8c8 100644
+index 569249a..3cdbe25 100644
 --- a/librz/arch/fcn.c
 +++ b/librz/arch/fcn.c
-@@ -3030,7 +3030,7 @@ static void calc_reachable_and_remove_block(RzList /*<RzAnalysisFunction *>*/ *f
+@@ -3031,7 +3031,7 @@ static void calc_reachable_and_remove_block(RzList /*<RzAnalysisFunction *>*/ *f
  	rz_analysis_function_remove_block(fcn, bb);
  }
  

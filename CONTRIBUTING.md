@@ -14,9 +14,10 @@ to contribute changes.
 ## How the build works
 
 `build.sh` fetches the pinned Rizin commit (see [`COMMIT`](COMMIT)), applies the
-Emscripten patches in [`patches/`](patches/), configures a static `wasm32`
+patches in [`patches/`](patches/), configures a static `wasm32`
 Meson cross-build, and links the `rzweb_session_api.c` exports into the `rizin`
-binary. Output lands in `dist/` (`rizin.js`, `rizin.wasm`, `VERSION`).
+binary. Output lands in `dist/`: seven programs as `.js` and `.wasm`,
+`manifest.json`, `LICENSES.txt` and `VERSION`.
 
 Key pieces:
 
@@ -25,16 +26,20 @@ Key pieces:
 | `build.sh` | End-to-end build + patching + packaging |
 | `setup.sh` | Install/activate the Emscripten SDK |
 | `patches/rzweb_session_api.c` | The `rzweb_*` exported session API |
-| `patches/*.py`, `patches/*.patch`, `patches/*.h` | Threading/emscripten source patches |
+| `session-abi.json` | Every exported function with its parameters and contract |
+| `patches/series`, `patches/*.patch` | Source patches in the order they apply |
+| `patches/*.py`, `patches/*.h` | Small edits and thread replacements for Emscripten |
+| `test-profile.sh` | Every check of a package against the native build |
+| `follow.py` | Moves `COMMIT` to a newer Rizin that passes everything |
 
-> Exported functions **must** be listed in `RZWEB_EXPORTED_FUNCTIONS` in
-> `build.sh` (with a leading underscore) or Emscripten will dead-strip them.
+> Exported functions **must** be listed in [`session-abi.json`](session-abi.json).
+> The build takes its export list from there, and Emscripten strips the rest.
 
 ## Prerequisites
 
-- Linux or macOS (CI builds on `ubuntu-latest`)
-- Emscripten SDK **3.1.50** — `./setup.sh install`
-- `meson`, `ninja`, `python3`, `git`, `zip`
+- Linux (CI builds on `ubuntu-latest`)
+- Emscripten SDK **3.1.50**, from `./setup.sh install`
+- `meson`, `ninja`, `python3` 3.8 or newer, `git`
 
 ## Building locally
 
@@ -50,13 +55,13 @@ Then point RzWeb at your local `dist/rizin.js` to test end-to-end.
 
 ## Before you open a PR
 
-- Shell scripts pass `shellcheck --severity=error build.sh setup.sh`.
-- Python patch scripts compile: `python -m py_compile patches/*.py`, and `python -m unittest` passes.
+- Shell scripts pass `shellcheck --severity=error build.sh setup.sh build-native-session.sh test-profile.sh`.
+- Python patch scripts compile: `python -m py_compile *.py patches/*.py`, and `python -m unittest` passes.
 - A full `./build.sh` completes and the artifact loads in RzWeb.
-- New C exports are registered in `RZWEB_EXPORTED_FUNCTIONS`.
+- New C exports are in `session-abi.json`, and `python3 package_runtime.py --abi-table` gives the table in the README.
 
-CI builds the stock and the jsdec package on every PR, checks both and compares every answer with the native
-release. The reports of a run are in its artifacts for 14 days. Only a push to `main` or a tag publishes.
+CI builds the stock and the jsdec package on every PR, checks both and compares every answer with a native
+build of the same commit. The reports of a run are in its artifacts for 14 days. Only a push to `main` or a tag publishes.
 
 ## Reporting security issues
 

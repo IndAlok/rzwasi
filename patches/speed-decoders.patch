@@ -1,5 +1,5 @@
 diff --git a/librz/arch/fcn.c b/librz/arch/fcn.c
-index 434b8c8..ba2b647 100644
+index 3cdbe25..259672e 100644
 --- a/librz/arch/fcn.c
 +++ b/librz/arch/fcn.c
 @@ -1078,7 +1078,6 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
@@ -10,7 +10,7 @@ index 434b8c8..ba2b647 100644
  		oplen = rz_analysis_op(analysis, &op, at, buf, bytes_read, RZ_ANALYSIS_OP_MASK_ESIL | RZ_ANALYSIS_OP_MASK_VAL | RZ_ANALYSIS_OP_MASK_HINT);
  		if (oplen < 1 && is_wasm && (table || (table = malloc(table_size)))) {
  			analysis->iob.read_at(analysis->iob.io, at, table, table_size);
-@@ -2691,7 +2690,6 @@ RZ_API ut32 rz_analysis_function_cost(RzAnalysisFunction *fcn) {
+@@ -2692,7 +2691,6 @@ RZ_API ut32 rz_analysis_function_cost(RzAnalysisFunction *fcn) {
  		(void)analysis->iob.read_at(analysis->iob.io, bb->addr, (ut8 *)buf, bb->size);
  		int idx = 0;
  		for (at = bb->addr; at < end;) {
