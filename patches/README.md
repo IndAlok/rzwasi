@@ -88,6 +88,7 @@ done
 | `temporary-target.patch` | `@a:` leaves `asm.bits` at the word size of the other processor. a raw x86-64 file is read with 32 bits after `pad b5 @a:lh5801` | open |
 | `analysis-stops.patch` | an analysis stopped with ctrl-c leaves half functions that no later analysis completes, and functions whose calls are never followed. the next one goes on with them now. a stopped emulation leaves emulated values in the registers, and the next analysis finds variables that are none | open |
 | `search-windows.patch` | a search lists all its windows of 4 kib before it reads the first one. a damaged header that claims a section of a terabyte takes all memory and ends the session | open |
+| `typed-commands.patch` | `%if` and `&&` alone fail without a reason. `*addr=1` is refused as half a byte. `dbil` shows other numbers than `dbi-`, `dbix` and `dbic` take, and an unknown one counts as success. `dt++` traces 0 for a name. `dmi.j` is no json. `.` and `...` are silent when they repeat nothing. `(-`, `?*`, `mv`, `sort`, `uniq`, `dexs` and `dexe` fail without a reason, and `help` names searches that need a terminal. `@@om` leaves the seek at the last map. `cat`, `sort` and `uniq` take a name with a space for another one, and `sort` drops the first line of a file without a last line break | open |
 
 ## other inputs
 
