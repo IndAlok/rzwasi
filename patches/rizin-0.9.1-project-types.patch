@@ -1138,3 +1138,27 @@ index bff745a..eb0d23b 100644
  			rz_strbuf_appendf(phbuf.pointerbuf, "%s", type->pointer.is_const ? " const " : "");
  		}
  		break;
+diff --git a/librz/arch/luac_process.c b/librz/arch/luac_process.c
+index bc9eaa7..49e8121 100644
+--- a/librz/arch/luac_process.c
++++ b/librz/arch/luac_process.c
+@@ -125,6 +125,7 @@ RZ_API bool rz_core_bin_apply_luac_debug(RzCore *core, RzBinFile *binfile) {
+ 			bb->fail = UT64_MAX;
+ 
+ 			rz_analysis_function_add_block(fcn, bb);
++			rz_analysis_block_unref(bb);
+ 		}
+ 
+ 		rz_return_val_if_fail(fcn, NULL);
+diff --git a/librz/arch/omf_process.c b/librz/arch/omf_process.c
+index d5fde3b..688fecb 100644
+--- a/librz/arch/omf_process.c
++++ b/librz/arch/omf_process.c
+@@ -287,6 +287,7 @@ RZ_API bool rz_core_bin_apply_omf_debug(const RzCore *core, const RzBinFile *bin
+ 			// bb->jump = UT64_MAX;
+ 			bb->fail = UT64_MAX;
+ 			rz_analysis_function_add_block(fcn_blk, bb);
++			rz_analysis_block_unref(bb);
+ 		}
+ 	}
+ 	return true;

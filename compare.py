@@ -8,7 +8,7 @@ from collections import Counter, namedtuple
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from hashlib import sha256
-from itertools import cycle, groupby
+from itertools import cycle, groupby, product
 import json
 import os
 from pathlib import Path
@@ -364,6 +364,8 @@ def reports(engines, sample, recorded):
     yield from rows('adapter', steps, official, adapter)
     browser = engines.browser(sample, commands)
     yield from rows('session', steps, [Answer(status, text) for (status, _), (_, text) in zip(adapter, official)], browser, recorded)
+    if sample.name == 'random.bin':
+        yield from targets(engines, sample, recorded)
     if sample.name == 'flow.wasm' and len(browser) == len(steps):
         yield from described(sample, json.loads(browser[commands.index('aflj', commands.index('aaa'))].text),
                              lambda at: json.loads(browser[steps.index(Step('aaa', 'pdfj @ functions', f'pdfj @ {at:#x}'))].text))
@@ -471,9 +473,11 @@ def opened(names, steps, reopened, shown, browser):
     """answers that the pinned release changes when it opens a project. it also forgets which functions have debug
     information. the browser keeps what the official program showed before."""
     void = re.compile(rb'((?<![\w.])|(?<=\\n))void (?=(%s)\()' % names.encode())
+    # the comment behind a call has a space for the type, also when there is none.
+    comment = re.compile(rb'(?<=; )void(?= (%s)\()' % names.encode())
     return {step[:2]: (written([mine.text]), 'Opening a project keeps unknown return types and debug information')
             for step, theirs, before, mine in zip(steps, reopened, shown, browser)
-            if theirs.text != mine.text and mine.text in (void.sub(b'', theirs.text), before.text)}
+            if theirs.text != mine.text and mine.text in (void.sub(b'', theirs.text), void.sub(b'', comment.sub(b'', theirs.text)), before.text)}
 
 
 def renamed(name, signature, steps, official, project):
@@ -533,7 +537,7 @@ def edits(engines, sample, recorded):
     if not functions or sample.name in TEXTS:
         return
     # the first function with variables, if there is one.
-    variables = lambda f: [v['name'] for v in f['stackvars'] + f['regvars']]
+    variables = lambda f: [v['name'] for v in f.get('stackvars', []) + f.get('regvars', [])]
     f = max(functions, key=lambda f: bool(variables(f)))
     names = dict(f=hex(f['offset']), g=hex(functions[-1]['offset']), v=(variables(f) or [None])[0])
     before, after = [Step('edited', 'aaa', 'aaa')], {}
@@ -752,6 +756,44 @@ def completion(engines, sample, recorded):
     commands = ['aa', *('@complete ' + text for text in INPUTS)]
     steps = [Step('aa', 'aa', 'aa'), *(Step('aa', f'completion of "{text}"', '@complete j') for text in INPUTS)]
     yield from rows('completion', steps, engines.adapter(sample, commands), engines.browser(sample, commands), recorded)
+
+
+def architecture_records(reports):
+    # rizin 0.9.1 writes the members of an object inside array brackets.
+    # accept this one envelope only when the independent quiet list agrees.
+    raw = reports['Laj'].strip()
+    if raw.startswith('["') and raw.endswith(']'):
+        raw = '{' + raw[1:-1] + '}'
+    rows = json.loads(raw)
+    names = reports['Laq'].split()
+    if not isinstance(rows, dict) or sorted(rows) != sorted(names) or not rows:
+        raise ValueError('Architecture catalog differs from Laq')
+    for name, rec in rows.items():
+        cpus = json.loads(reports['Lacj ' + name])
+        if not isinstance(cpus, list) or not all(isinstance(cpu, str) for cpu in cpus):
+            raise ValueError('Invalid CPU catalog for ' + name)
+        yield name, dict(bits=[int(n) for n in rec['bits'].split()], features=rec['features'],
+                         cpus=sorted(cpus), license=rec.get('license'))
+
+
+def targets(engines, sample, recorded):
+    """random bytes read as code of every architecture, with each width, byte order and processor."""
+    lists = lambda commands: dict(zip(commands, (answer.text.decode() for answer in engines.official(sample, commands)), strict=True))
+    catalog = lists(['Laj', 'Laq'])
+    catalog.update(lists(['Lacj ' + name for name in catalog['Laq'].split()]))
+    for name, about in architecture_records(catalog):
+        if 'd' not in about['features']:
+            continue
+        # the pinned release crashes when it describes a conditional call of the z80. the mask of
+        # an instruction that ends behind the block is written behind its buffer: the c166 has one there.
+        reports = ['pd 48', 'pi 48'] if name == 'z80' else ['pdj 48 @! 512' if name == 'c166' else 'pdj 48 @! 1024', 'aoj 24']
+        steps = []
+        for bits, order, cpu in product(about['bits'], ('little', 'big'), about['cpus'] or ['']):
+            chosen = f"e asm.arch={name}; e asm.cpu={cpu}; e asm.bits={bits}; e cfg.bigendian={'true' if order == 'big' else 'false'}"
+            steps += [Step('open', f'{name} {bits} {order} {cpu}'.strip(), f'{chosen}; {report}') for report in reports]
+        commands = [step.command for step in steps]
+        reference = [Answer(status, text) for (status, _), (_, text) in zip(engines.adapter(sample, commands), engines.official(sample, commands))]
+        yield from rows('targets', steps, reference, engines.browser(sample, commands), recorded)
 
 
 SUITES = dict(reports=reports, resume=resume, edits=edits, own=own, debug=debug, writes=writes, settings=settings, completion=completion)

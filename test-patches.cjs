@@ -489,6 +489,11 @@ const checks = {
     assert.equal(rz.text('pad a805860000000000008086000000000000801122 @ 0').split('\n')[0], 'movqq r5(-0, -134), r0');
     rz.raw('/or1k', Uint8Array.from([0, 0, 0, 4]), 'or1k', 32, '0x1000', 1);
     assert.equal(rz.text('pi 1').trim(), 'l.j 0x1010');
+    // lua writes the size of size_t of its machine into the file.
+    rz.open('/answer.luac', readFileSync(join(dirname(sample), 'answer.luac')));
+    assert.equal(JSON.parse(rz.text('iIj')).guid, 'answer.lua');
+    rz.text('aa');
+    assert.deepEqual(JSON.parse(rz.text('Cdlj')).filter((row) => row.name === 'LuaUpvalue').map((row) => row.size), [8]);
     // a count in a project that wraps when it is multiplied by the size of an entry.
     rz.open('/tiny', readFileSync(sample));
     rz.text(`td "int many(${Array.from({ length: 60 }, (_, i) => 'int a' + i).join(', ')});"`);
@@ -560,6 +565,11 @@ const checks = {
     for (const kind of '0Fpz') {
       for (const command of [`p=${kind} 3`, `p==${kind} 3`]) assert.ok(rz.text(command), command);
     }
+    rz.open('/tiny', readFileSync(sample));
+    rz.text('aaa');
+    // the condition of a z80 call changes places with its target.
+    rz.raw('/call', Uint8Array.from([0xcc, 0xe2, 0x3c, 0xe4, 0x8d, 0x57]), 'z80', 8, '0');
+    assert.deepEqual(JSON.parse(rz.text('aoj 2')).map((op) => op.pseudo), ['call 0x3ce2', 'call 0x578d']);
     rz.open('/tiny', readFileSync(sample));
     rz.text('aaa');
     // a removed flag must not leave its old name in the table.
@@ -637,6 +647,14 @@ const checks = {
     // the operand of a comparison is more than its index, and a constant can hold others.
     rz.open('/compare.pyc', modern({ code: [0x3a, 0x12, 0x3a, 0x77, 0x3a, 0x84, 0x3a, 0xff, 0x53, 0], constant: [0x29, 2, 0x69, ...word(7), 0x29, 1, 0x4e] }));
     assert.deepEqual(rz.text('pi 5 @ 42').trim().split('\n').map((line) => line.split(/ +/)[1]), ['bool(<)', 'bool(!=)', '>', 'bool(BAD)', '(7,(None))']);
+    // the strings of a python file are listed again when a setting of the search changes.
+    rz.open('/answer.pyc', readFileSync(join(dirname(sample), 'answer.pyc')));
+    const strings = rz.text('izj');
+    assert.ok(JSON.parse(strings).length > 1);
+    rz.text('e search.str.max_length=1024; e search.str.max_length=512');
+    assert.equal(rz.text('izj'), strings);
+    rz.restore('/answer.pyc');
+    assert.equal(rz.text('izj'), strings);
     // reopening replaces the debug info that the variables of functions came from.
     rz.open('/dwarf4', readFileSync(join(dirname(sample), 'dwarf4')));
     rz.text('aaa');
@@ -737,6 +755,10 @@ const checks = {
     // the mask of an arm call hides its offset.
     rz.raw('/calls', Uint8Array.from({ length: 64 }, (_, i) => [2, 0, 0, 0xeb][i % 4]), 'arm', 32, '0x1000');
     assert.equal(JSON.parse(rz.text('aoj 1 @ 0x1000'))[0].mask, '0000f0ff');
+    // lanai has no analysis of its own, the one of x86 reads five bytes here.
+    rz.raw('/lanai', [0xbb, 0x78, 0x0a, 0x2c, 0x78, 0x90, 0x1d, 0x3f], 'x86', 32, '0');
+    rz.text('e asm.arch=lanai');
+    assert.equal(JSON.parse(rz.text('aoj 1 @ 0'))[0].mask, 'ff000000');
     // hexagon decodes packets, not single instructions.
     rz.open('/hexagon.o', readFileSync(join(dirname(sample), 'hexagon.o')));
     rz.text('aa');
@@ -1064,6 +1086,13 @@ const checks = {
     // a signature that is only a guess follows the variables.
     rz.open('/tiny', readFileSync(sample));
     assert.match(rz.text('aaa; afn renamed @ entry0; afvn count arg3 @ renamed; afs @ renamed'), /\(int64_t count\);/);
+    // the second entry point of a file is not a name from a person.
+    rz.open('/windows16.exe', readFileSync(join(dirname(sample), 'windows16.exe')));
+    rz.text('aa');
+    rz.restore('/windows16.exe');
+    assert.match(rz.text('afl'), / entry1$/m);
+    rz.text('Ps /again.rzdb');
+    assert.doesNotMatch(rz.fs.readFile('/again.rzdb', { encoding: 'utf8' }), /manual_name/);
     // a debug variable does not come back under its old name.
     open();
     rz.text('aaa');
@@ -1240,6 +1269,13 @@ const checks = {
     rz.text('afvs -0x40 last "struct pair *" @ sym.inc');
     rz.restore('/tiny', (text) => text.replace('"stack":-64', '"stack":-16'));
     assert.match(rz.text('afvl @ sym.inc'), /last @ stack - 0x10\nvar int64_t var_ch/);
+    // the functions of a lua file are there before its project is opened.
+    rz.open('/answer.luac', readFileSync(join(dirname(sample), 'answer.luac')));
+    const protos = () => rz.text('afl; afb @ 0; afb @ 0x1000');
+    const listed = protos();
+    assert.match(listed, /^0x00001000 +1 8 /m);
+    rz.restore('/answer.luac');
+    assert.equal(protos(), listed);
   },
   unavailable(rz) {
     rz.open('/tiny', readFileSync(sample));

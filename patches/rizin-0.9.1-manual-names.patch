@@ -380,7 +380,7 @@ index 07fb95b..64e088c 100644
 +			return true;
 +		}
 +	}
-+	return !strcmp(name, "main") || !strcmp(name, "entry0") || rz_analysis_function_is_autonamed(name);
++	return !strcmp(name, "main") || (rz_str_startswith(name, "entry") && rz_str_isnumber(name + 5)) || rz_analysis_function_is_autonamed(name);
 +}
 +
  static bool function_load_cb(void *user, const SdbKv *kv) {

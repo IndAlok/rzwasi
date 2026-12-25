@@ -10,7 +10,6 @@ rizin-0.9.1-wasm32.patch
 rizin-0.9.1-pipe-status.patch
 rizin-0.9.1-tasks.patch
 rizin-0.9.1-grep-scope.patch
-rizin-0.9.1-command-crashes.patch
 wasm-analysis-speedup.patch
 rizin-0.9.1-wasm-simd.patch
 rizin-0.9.1-wasm-extents.patch
