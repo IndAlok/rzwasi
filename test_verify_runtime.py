@@ -1,27 +1,28 @@
 import hashlib
 import base64
 import copy
-from package_runtime import LICENSES, PACK_START, TOOL_DATA, abi_manifest, build_inputs, digest, license_text
+from package_runtime import (
+    DATA_SECTION, LICENSES, MOUNT, TOOL_DATA, abi_manifest, abi_table, between_releases, build_folder, build_inputs, data_section, digest, leb,
+    license_text, mounted)
 import json
 from pathlib import Path
 import unittest
 import re
+import shutil
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
+from unittest import mock
 from zipfile import ZipFile
 
 from verify_runtime import (
-    ASSETS, FILES, PINS, WASM_TYPES, archive, compare_builds, exported_functions, verify, verify_archive)
+    ASSETS, FILES, PACK_START, PINS, WASM_TYPES, archive, compare_builds, exported_functions, read_section, verify,
+    verify_archive)
 
 ROOT = Path(__file__).resolve().parent
+sys.path.append(str(ROOT / 'patches'))
+import edit_sources  # noqa: E402
 ABI = json.loads((ROOT / 'session-abi.json').read_text())
-
-
-def leb(value):
-    out = bytearray()
-    while value > 127:
-        out.append(value & 127 | 128)
-        value >>= 7
-    return bytes([*out, value])
 
 
 def vector(items):
@@ -44,6 +45,7 @@ def wasm_module(functions):
     return b'\0asm\1\0\0\0' + b''.join(bytes([kind]) + leb(len(body)) + body for kind, body in sections.items())
 
 
+# as older packages have it.
 def data_pack(files):
     return (PACK_START + '\n})(Module, ' + json.dumps(files, separators=(',', ':')) + ');\n').encode() + b'var glue;'
 
@@ -77,11 +79,13 @@ class LicenseTest(unittest.TestCase):
         for name, text in {
             'COPYING': 'gpl text', 'COPYING.LESSER': 'lesser text', 'REUSE.toml': 'annotations', 'LICENSES/MIT.txt': 'mit text',
             'librz/a.c': '// SPDX-FileCopyrightText: 2020 first holder\n// SPDX-License-Identifier: MIT\n',
-            'subprojects/xz.wrap': '[wrap-file]\ndirectory = xz-5\n',
+            'subprojects/xz.wrap': '[wrap-file]\ndirectory = xz-5\nsource_url = x\n',
             'subprojects/xz-5/COPYING': 'xz text\r\n', 'subprojects/xz-5/empty/LICENSE': '',
             'subprojects/xz-5/xz.c': '// SPDX-FileCopyrightText: 2022 third holder\n',
             'subprojects/lz.wrap': '[wrap-git]\nurl = x\n', 'subprojects/lz/lib/LICENSE': 'xz text\n',
-            'subprojects/zy.wrap': '[wrap-file]\n',
+            'subprojects/zy.wrap': '[wrap-file]\nsource_url = x\n',
+            # a folder of rizin's own repository.
+            'subprojects/own.wrap': '[wrap-file]\ndirectory = own\n',
             'subprojects/zy/zy.h': '/* zy, by its author. Permission is hereby granted */ int zy; /* other */',
             'subprojects/own/own.h': '/* SPDX-FileCopyrightText: 2021 second holder */',
         }.items():
@@ -111,7 +115,7 @@ class LicenseTest(unittest.TestCase):
     def test_missing_text(self):
         (self.source / 'subprojects/zy/zy.h').write_text('int zy;')
         with self.assertRaisesRegex(SystemExit, 'zy'):
-            self.collect('xz', 'zy')
+            self.collect('xz', 'own', 'zy')
         with self.assertRaisesRegex(SystemExit, 'jsdec'):
             self.collect('xz', plugins={'jsdec': self.source / 'librz'})
 
@@ -135,32 +139,39 @@ class RuntimePackageTest(unittest.TestCase):
 
     def current(self):
         """Give the package everything a build of this checkout records."""
-        source = PINS['0.9.1']['source']
-        databases = {**self.databases, 'magic/magic.sdb': 'Aw==', 'cons/theme': 'BA==',
-                     'gittip': base64.b64encode(source.encode()).decode()}
-        for tool, groups in TOOL_DATA.items():
-            self.files[tool + '.js'] = data_pack({k: v for k, v in databases.items() if k.split('/')[0] in groups})
-        self.files['rizin.wasm'] = wasm_module(ABI['functions'])
-        self.files['VERSION'] = b'0.9.1\n'
+        source = next(iter(PINS.values()))['source']
+        self.data = {'types/cc-x86-64.sdb': b'\1', 'types/types-atomic.sdb': b'\2', 'magic/magic.sdb': b'\3',
+                     'cons/theme': b'\4', 'gittip': source.encode()}
+        for tool in TOOL_DATA:
+            self.files[tool + '.js'] = MOUNT.encode() + b'var glue;'
+            self.mount(tool)
+        self.files['VERSION'] = b'0.10.0\n'
         self.manifest.update(
-            schema=2, version='0.9.1', source=source, sessionAbi=abi_manifest(),
-            databases=sorted(databases), toolData={tool: sorted(groups) for tool, groups in TOOL_DATA.items()},
-            databaseHashes={k: hashlib.sha256(base64.b64decode(v)).hexdigest() for k, v in databases.items()},
+            schema=2, version=next(iter(PINS)), source=source, sessionAbi=abi_manifest(),
+            databases=sorted(self.data), dataSection=DATA_SECTION, toolData={tool: sorted(groups) for tool, groups in TOOL_DATA.items()},
+            databaseHashes={k: hashlib.sha256(v).hexdigest() for k, v in self.data.items()},
             provenance={'compiler': {'id': 'emscripten', 'version': '3.1.50'}, 'meson': '1.7.0', 'plugins': {},
                         'subprojects': {'zlib': '1.3.2'}, 'dependencies': {'zlib': 'c' * 64}, 'tree': 'd' * 40,
-                        'inputs': {name: digest(ROOT / name) for name in build_inputs('0.9.1')}})
+                        'inputs': {name: digest(ROOT / name) for name in build_inputs()}})
 
-    def check(self, manifest=None, **options):
+    def mount(self, tool, data=None, functions=ABI['functions']):
+        """Write a module of the tool with its data."""
+        if data is None:
+            data = {name: content for name, content in self.data.items() if name.split('/')[0] in TOOL_DATA[tool]}
+        module = wasm_module(functions) if tool == 'rizin' else b'\0asm\1\0\0\0'
+        self.files[tool + '.wasm'] = module + data_section(data)
+
+    def check(self, manifest=None, check_sources=True, **options):
         manifest = copy.deepcopy(manifest or self.manifest)
         manifest['assets'] = {name: {'sha256': hashlib.sha256(self.files[name]).hexdigest(), 'bytes': len(self.files[name])}
                               for name in ASSETS}
         self.files['manifest.json'] = json.dumps(manifest).encode()
-        verify(self.files.__getitem__, check_sources=True, **options)
+        verify(self.files.__getitem__, check_sources=check_sources, **options)
 
     def test_build_provenance(self):
         self.current()
         self.check()
-        jsdec = dict(PINS['0.9.1']['plugins'])
+        jsdec = dict(next(iter(PINS.values()))['plugins'])
         for path, value, reason in [
                 (('schema',), 3, 'schema'),
                 (('source',), 'b' * 40, 'pinned release'),
@@ -175,6 +186,7 @@ class RuntimePackageTest(unittest.TestCase):
                 (('variant',), 'jsdec', 'plugin'),
                 (('licenses',), None, 'licenses'),
                 (('toolData', 'rz-find'), [], 'tool data'),
+                (('dataSection',), None, 'data section'),
                 (('databaseHashes',), {}, 'database hashes'),
                 (('databaseHashes', 'types/types-atomic.sdb'), 'a' * 64, 'hash mismatch')]:
             with self.subTest(path=path):
@@ -209,32 +221,129 @@ class RuntimePackageTest(unittest.TestCase):
         changed = {**ABI['functions'], 'rzweb_open_file': {**ABI['functions']['rzweb_open_file'], 'result': 'f64'}}
         for functions, name in ((missing, 'rzweb_file_changed'), (changed, 'rzweb_open_file')):
             with self.subTest(name=name):
-                self.files['rizin.wasm'] = wasm_module(functions)
+                self.mount('rizin', functions=functions)
                 with self.assertRaisesRegex(ValueError, name):
                     self.check()
 
     def test_tool_data(self):
         self.current()
-        for pack in ({}, {'magic/magic.sdb': 'BQ=='}, {'magic/magic.sdb': 'Aw==', 'cons/theme': 'BA=='}):
+        for pack in ({}, {'magic/magic.sdb': b'\5'}, {'magic/magic.sdb': b'\3', 'cons/theme': b'\4'}):
             with self.subTest(pack=pack):
-                self.files['rz-find.js'] = data_pack(pack)
+                self.mount('rz-find', pack)
                 with self.assertRaisesRegex(ValueError, 'inventory mismatch: rz-find'):
                     self.check()
+        self.mount('rz-find')
+        complete = self.files['rz-find.wasm']
+        for module, reason in [(complete[:8], 'missing'), (complete + complete[8:], 'missing'),
+                               (complete[:8] + b'\0' + leb(complete[9] + 1) + complete[10:] + b'x', 'damaged')]:
+            self.files['rz-find.wasm'] = module
+            with self.assertRaisesRegex(ValueError, reason + ' database pack: rz-find'):
+                self.check()
+        self.files['rz-find.wasm'] = complete
+        self.files['rz-find.js'] = b'var glue;'
+        with self.assertRaisesRegex(ValueError, 'does not mount its data: rz-find'):
+            self.check()
+
+    def test_data_section(self):
+        files = {'types/a.sdb': b'a' * 300, 'cons/empty': b'', 'magic/é': bytes(range(256)) * 80}
+        module = wasm_module(ABI['functions']) + data_section(files)
+        self.assertEqual(read_section(module, 'rizin'), files)
+        self.assertEqual(exported_functions(module).keys(), ABI['functions'].keys())
+        glue = "function receiveInstance(instance, module) {}\nreceiveInstance(result['instance']);"
+        for script in (glue, glue.replace("'", '"')):
+            script = mounted(script)
+            self.assertTrue(script.startswith(MOUNT))
+            self.assertIn("receiveInstance(result['instance'], result['module']);", script)
+        with self.assertRaisesRegex(SystemExit, 'glue'):
+            mounted(glue + glue)
+
+    def test_older_tool_data(self):
+        self.current()
+        for tool, groups in TOOL_DATA.items():
+            self.files[tool + '.js'] = data_pack({
+                name: base64.b64encode(content).decode() for name, content in self.data.items() if name.split('/')[0] in groups})
+            self.files[tool + '.wasm'] = wasm_module(ABI['functions'])
+        del self.manifest['dataSection']
+        with self.assertRaisesRegex(ValueError, 'data section'):
+            self.check()
+        self.check(check_sources=False)
         self.files['rz-find.js'] = b'var glue;'
         with self.assertRaisesRegex(ValueError, 'missing database pack: rz-find'):
-            self.check()
+            self.check(check_sources=False)
+
+    def test_contract(self):
+        contract = ABI['contract']
+        self.assertEqual(list(contract['functions']), list(ABI['functions']))
+        hooks = set(re.findall(r"Module\['(\w+)'\]\(\)", (ROOT / 'patches/rzweb_session_api.c').read_text()))
+        self.assertEqual({f'Module.{name}' for name in hooks}, set(contract['hooks']))
+        for name, entry in (contract['functions'] | contract['hooks']).items():
+            self.assertTrue(entry['about'] and entry['returns'] and entry['since'] in (1, 2), name)
+        self.assertIn(abi_table(), (ROOT / 'README.md').read_text())
+
+    def test_date_of_a_source_without_a_release(self):
+        with TemporaryDirectory() as folder:
+            git = lambda *args: subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@localhost', *args], cwd=folder, check=True)
+            git('init', '--quiet')
+            with mock.patch.dict('os.environ', GIT_COMMITTER_DATE='2026-12-23T10:00:00Z'):
+                git('commit', '--quiet', '--allow-empty', '-m', 'state')
+            self.assertEqual(between_releases(folder), {'sourceDate': '2026-12-23'})
+            git('tag', 'v0.10.0')
+            self.assertEqual(between_releases(folder), {})
+
+    def test_build_folder(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in build_inputs():
+                (root / name).parent.mkdir(exist_ok=True)
+                shutil.copyfile(ROOT / name, root / name)
+            with mock.patch('package_runtime.ROOT', root):
+                names = [build_folder('0.10.0', variant, tool) for variant in ('stock', 'jsdec') for tool in ('3.1.50', '4.0.0')]
+                self.assertEqual(names[0], build_folder('0.10.0', 'stock', '3.1.50'))
+                with (root / 'patches/wasm32.patch').open('a') as patch:
+                    patch.write('\n')
+                names.append(build_folder('0.10.0', 'stock', '3.1.50'))
+        self.assertEqual(len(set(names)), 5)
+
+    def test_troubleshooting(self):
+        section = (ROOT / 'README.md').read_text().split('## When something fails')[1].split('\n## ')[0]
+        sources = ''.join((ROOT / name).read_text() for name in (
+            'build.sh', 'verify_runtime.py', 'test-profile.sh', 'patches/edit_sources.py')).replace('${EMSDK_VERSION}', '3.1.50')
+        quoted = re.findall(r'^\| `([^`]+)`(?: or `([^`]+)`)?', section, re.M)
+        self.assertGreater(len(quoted), 5)
+        for message in filter(None, (text for row in quoted for text in row)):
+            self.assertIn(message, sources)
+
+    def test_lost_edit(self):
+        with TemporaryDirectory() as folder:
+            target = Path(folder, 'librz/io/p/io_default.c')
+            target.parent.mkdir(parents=True)
+            edits = {name: edit_sources.EDITS[name] for name in ('file-buffer', 'short-reads')}
+            target.write_text(''.join(pairs[0][0] + '\n' for _, pairs in edits.values()))
+            edit_sources.apply(folder, edits)
+            self.assertIn('MEMFS file buffer', target.read_text())
+            with self.assertRaisesRegex(SystemExit, 'edit file-buffer: io_default.c has no'):
+                edit_sources.apply(folder, edits)
+            target.unlink()
+            with self.assertRaisesRegex(SystemExit, 'edit file-buffer: 0 files match'):
+                edit_sources.apply(folder, edits)
 
     def test_patch_inventory(self):
         listed = (ROOT / 'patches/series').read_text().split()
         self.assertEqual(len(listed), len(set(listed)))
+        reference = (ROOT / 'patches/reference').read_text().split()
+        self.assertEqual(listed[:len(reference)], reference)
         for name in listed:
             self.assertTrue((ROOT / 'patches' / name).is_file(), name)
         notes = (ROOT / 'patches/README.md').read_text()
         for path in (ROOT / 'patches').iterdir():
-            if path.is_file() and path.name not in ('README.md', 'series'):
+            if path.is_file() and path.name not in ('README.md', 'series', 'reference'):
                 self.assertIn(f'`{path.name}`', notes)
-                if path.name.endswith('.patch') and path.name not in listed:
-                    self.assertRegex(notes, rf'`{re.escape(path.name)}`[^\n]*not applied')
+                if path.name.endswith('.patch'):
+                    self.assertIn(path.name, listed)
+                    self.assertRegex(notes, rf'\| `{re.escape(path.name)}` \|.*\| (open|fixed by [^|]+) \|')
+        edits = re.findall(r'^\| `([a-z0-9-]+)` \|', notes.split('## edits')[1], re.M)
+        self.assertEqual(edits, [*edit_sources.EDITS, *edit_sources.GENERATED])
+        self.assertNotIn("sed -i 's", (ROOT / 'build.sh').read_text())
 
     def test_native_data(self):
         with TemporaryDirectory() as folder:
