@@ -48,7 +48,6 @@ def several_files(output):
 def generate(fixtures, output):
     output.mkdir(parents=True, exist_ok=True)
     run(['ar', 'rcSD', output / 'samples.a', fixtures / 'tiny', fixtures / 'elf32'], check=True)
-    # The same high-address input is used by the port matrix and the browser.
     (output / 'high.elf').write_bytes((fixtures / 'high.elf').read_bytes())
     objects(output, [('intel.o', 'X86', 'x86_64-apple-macosx12.0', 'generic')])
     data = bytearray(pack('>II', 0xcafebabe, 2))

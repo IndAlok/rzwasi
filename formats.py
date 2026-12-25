@@ -299,8 +299,7 @@ def dex_file():
 
 
 def pe_file(path):
-    # The functions are simple constants. The PE tables describe one handler
-    # range and one RCDATA item. This fixture is only read by the comparison tools.
+    # one handler range and one rcdata item. it is read, never run.
     assembly = '''
 .text
 .globl main
