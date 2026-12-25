@@ -1,4 +1,5 @@
-// run prepared steps in browser sessions, a fresh one for each input line {file, write, cache, base, steps}. the last is @close.
+// run prepared steps in browser sessions, a fresh one for each input line {file, files, write, cache, base, steps}. the last is @close.
+// files: what the session reads besides the sample, the path of each by its name in the session.
 // each step answers with a line "<command status> <bytes>" and its raw output, like native-session.c.
 const { readFileSync, writeSync } = require('node:fs');
 const { createInterface } = require('node:readline');
@@ -57,10 +58,12 @@ function answer(step) {
 async function main() {
   if (!mod.calledRun) await new Promise((done) => { mod.onRuntimeInitialized = done; });
   for await (const line of createInterface({ input: process.stdin })) {
-    const { write = 0, cache = 0, base, steps, ...job } = JSON.parse(line);
+    const { write = 0, cache = 0, base, steps, files = {}, ...job } = JSON.parse(line);
     file = job.file;
-    mod.FS.mkdirTree(dirname(file));
-    mod.FS.writeFile(file, readFileSync(file));
+    for (const [name, path] of Object.entries({ [file]: file, ...files })) {
+      mod.FS.mkdirTree(dirname(resolve('/', name)));
+      mod.FS.writeFile(name, readFileSync(path));
+    }
     id = mod._rzweb_create_session();
     must(base ? call('open_raw64', 'number', id, file, '', 0, 0, base, cache) : call('open_file', 'number', id, file, write, cache));
     steps.forEach(answer);
