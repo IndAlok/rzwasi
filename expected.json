@@ -248,6 +248,18 @@
      "pdj 3 @ function": "0fb0c8288b3941f271634f7d0292304b4f4af507dcde2f01af94139e881ecd56"
     }
    }
+  },
+  "kinds": {
+   "opcodes.bin": {
+    "processor": {
+     "wasm": "2c2d8c01e06b35a59e3b159a00fac655178020ec916eab8da169d25f5c3cbf48"
+    }
+   },
+   "flow.wasm": {
+    "open": {
+     "pdj 8": "d39ee1246f32695105acdc4da5dc11ae190ae8e5e5b24006b8738b98472bc7ca"
+    }
+   }
   }
  },
  "The star belongs to the return type": {
@@ -624,6 +636,44 @@
     "restored": {
      "ahl": " 0x0000006a => high=true opcode='nothing'\n 0x0000006b => immbase=10\n",
      "ahlj": "[{\"addr\":106,\"high\":true,\"opcode\":\"nothing\"},{\"addr\":107,\"immbase\":10}]\n"
+    }
+   }
+  }
+ },
+ "An instruction is decoded with what stands before it, not with the bytes behind it": {
+  "kinds": {
+   "opcodes.bin": {
+    "processor": {
+     "arm": "ecdba4deeb0a139be1cdc0ce39677396a658209ee57417f35a7a2215bf4ca58f",
+     "c166": "e2dd5fb6aff661bfdeac6b322dea50ee3a83a6ae0ccb6f3ff0caade9f7ffdfa7",
+     "java": "450921d6d2a7108885feae28e3803c44153b977d216ed310109a47cc23ce2592"
+    }
+   }
+  }
+ },
+ "The instructions of Malbolge have their text": {
+  "kinds": {
+   "opcodes.bin": {
+    "processor": {
+     "malbolge": "8a4d6be0f040a0830ea58ad6aa480efb5df79c0fc41ae9b9a7e6b3fdb3785561"
+    }
+   }
+  }
+ },
+ "An unknown opcode is invalid, where the pinned release shows what was in memory": {
+  "kinds": {
+   "opcodes.bin": {
+    "processor": {
+     "propeller": "ae6a117a6e79d2003fc315d8c82177845fc354299901223cf3c23e40cb2334ea"
+    }
+   }
+  }
+ },
+ "A block move of the 65816 has three bytes": {
+  "kinds": {
+   "opcodes.bin": {
+    "processor": {
+     "snes": "f840b68409ebad4d312bd3da29d123e85fade4a024d0e4bcfcb23cf06cdf0787"
     }
    }
   }
