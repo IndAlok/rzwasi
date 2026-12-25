@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from commands import BYTES, GIVEN, LATE, MARKS, SETUP, SKIP, SKIPPED, calls, compare, leftover, plan
 from compare import JSDEC, SETTINGS, Answer, Engines, Step, compare_projects, complete, debug, digest, expected, frames, hollow, judge
-from compare import opened, renamed, rows, run, settings, settle, through_project, untyped, written
+from compare import opened, renamed, rows, run, settings, settle, through_project, untyped, widened, written
 from fixtures import MADE_BY, NAMES
 from matrix import accept, answered, changes, count, gaps, load, resolve, summary, write_tables
 
@@ -357,6 +357,12 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual([answer.text for answer in shown], [b'0x10 renamed', b'/ int renamed(int n);\n'])
         self.assertEqual({key: answer for key, (answer, _) in known.items()}, {
             ('linked', 'pdf'): '/ int renamed(int n);\n', ('linked', 'Ps'): '+func.renamed.args=1\n+func.renamed.ret=int\n+renamed=func'})
+
+    def test_an_enum_with_a_large_value_is_wide(self):
+        steps = [Step('typed', 'tj', 'tj'), Step('typed', 'tej', 'tej')]
+        native = [Answer(0, b'[{"type":"char","kind":"atomic","size":8},{"type":"hue_e","kind":"enum","size":32}]'), Answer(0, b'[{"name":"hue_e"}]')]
+        self.assertEqual({key: answer for key, (answer, _) in widened(steps, native).items()},
+                         {('typed', 'tj'): '[{"type":"char","kind":"atomic","size":8},{"type":"hue_e","kind":"enum","size":64}]'})
 
     def test_silent_commands(self):
         before, after, named = ((text, '90') for text in (SAVED, SAVED.replace('first note', 'other'), SAVED.replace('sym.inc', 'inc')))
