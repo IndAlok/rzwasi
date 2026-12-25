@@ -1086,66 +1086,23 @@
    }
   }
  },
- "A saved function keeps that it takes variable arguments": {
-  "owner": "project-types",
+ "Strings of an ELF file are where they are in the file": {
+  "owner": "string-offsets",
+  "review": "0.11.0",
+  "answers": {}
+ },
+ "A file that its first reader refuses goes to the next one": {
+  "owner": "refused-files",
   "review": "0.11.0",
   "answers": {
-   "own": {
-    "functions.elf": {
-     "open": {
-      "e io.cache=true; wx 84c0c3 @ entry0; af @ entry0; Ps saved.rzdb; Poo saved.rzdb; Ps again.rzdb; cat again.rzdb~name\":\"entry0\",\"bits": "077a9854b9b0d1c1c4876a3187d9f63c5e12a4d88aaaa015a6314a67a48269c1"
+   "kinds": {
+    "modem.bin": {
+     "without -F": {
+      "iej": "[{\"vaddr\":32768,\"paddr\":256,\"baddr\":32768,\"laddr\":0,\"hvaddr\":32792,\"haddr\":24,\"type\":\"program\"}]\n",
+      "iSSj": "[{\"name\":\"LOAD0\",\"size\":32,\"vsize\":32,\"perm\":\"-r--\",\"paddr\":256,\"vaddr\":32768,\"align\":4096},{\"name\":\"ehdr\",\"size\":52,\"vsize\":52,\"perm\":\"-rw-\",\"paddr\":0,\"vaddr\":32768}]\n"
      }
     }
    }
   }
- },
- "Rizin 0.10 calls the reader omf": {
-  "owner": "release",
-  "review": "0.11.0",
-  "answers": {},
-  "items": [
-   "plugin.binary/omf166"
-  ]
- },
- "Rizin 0.10 prints nothing where 0.9.1 printed a table without rows, and no sample has virtual calls": {
-  "owner": "release",
-  "review": "0.11.0",
-  "answers": {},
-  "items": [
-   "command/avxt"
-  ]
- },
- "It is about the memory of a process, and a browser has none": {
-  "owner": "browser",
-  "review": "0.11.0",
-  "answers": {},
-  "items": [
-   "plugin.io/self",
-   "plugin.io/shm"
-  ]
- },
- "Rizin 0.10 took this setting out": {
-  "owner": "release",
-  "review": "0.11.0",
-  "answers": {},
-  "items": [
-   "setting/esil.stack.pattern"
-  ]
- },
- "Rizin 0.10 calls it esil.noNULL": {
-  "owner": "release",
-  "review": "0.11.0",
-  "answers": {},
-  "items": [
-   "setting/esil.nonull"
-  ]
- },
- "This version of the decompiler has no such setting": {
-  "owner": "browser",
-  "review": "0.11.0",
-  "answers": {},
-  "items": [
-   "setting/jsdec.slow"
-  ]
  }
 }
