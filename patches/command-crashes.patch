@@ -39,6 +39,28 @@ index d31d261..770189e 100644
  	RzSyscall *syscall;
  	RzIOBind iob;
  	RzFlagBind flb;
+diff --git a/librz/arch/asm.c b/librz/arch/asm.c
+index 680ad83..b8b1054 100644
+--- a/librz/arch/asm.c
++++ b/librz/arch/asm.c
+@@ -688,10 +688,16 @@ RZ_API int rz_asm_disassemble(RzAsm *a, RzAsmOp *op, const ut8 *buf, int len) {
+ 			return -1;
+ 		}
+ 	}
++	// many decoders read a whole instruction, also when fewer bytes are left
++	ut8 padded[32] = { 0 };
++	if (len < sizeof(padded)) {
++		memcpy(padded, buf, len);
++		buf = padded;
++	}
+ 	if (a->cur && a->cur->disassemble) {
+ 		// shift buf N bits
+ 		if (a->bitshift > 0) {
+-			ut8 *tmp = calloc(len, 1);
++			ut8 *tmp = calloc(RZ_MAX(len, sizeof(padded)), 1);
+ 			if (tmp) {
+ 				rz_mem_copybits_delta(tmp, 0, buf, a->bitshift, (len * 8) - a->bitshift);
+ 				ret = a->cur->disassemble(a, op, tmp, len);
 diff --git a/librz/arch/block.c b/librz/arch/block.c
 index 89afefe..48b3dad 100644
 --- a/librz/arch/block.c
@@ -140,6 +162,19 @@ index ff61e34..88c7690 100644
  
  	/* fill the insn structure. */
  	insn->iclass = desc.iclass;
+diff --git a/librz/arch/isa/msp430/msp430_il_getset.h b/librz/arch/isa/msp430/msp430_il_getset.h
+index 8d7aa58..2c29b74 100644
+--- a/librz/arch/isa/msp430/msp430_il_getset.h
++++ b/librz/arch/isa/msp430/msp430_il_getset.h
+@@ -88,7 +88,7 @@ static inline RZ_OWN BVPair get_destination_destructured(const Msp430Instruction
+ 		if (address != NULL) {
+ 			BVPair res;
+ 			res.first = LOAD(address);
+-			res.second = LOAD(ADD(address, U16(1)));
++			res.second = LOAD(ADD(DUP(address), U16(1)));
+ 			return res;
+ 		}
+ 
 diff --git a/librz/arch/isa/pyc/opcode.h b/librz/arch/isa/pyc/opcode.h
 index eaf14ae..4c5346e 100644
 --- a/librz/arch/isa/pyc/opcode.h
@@ -359,6 +394,51 @@ index d535400..54123b1 100644
 -	rz_strbuf_free(rbuf);
 -	return r;
 -}
+diff --git a/librz/arch/isa/sparc/sparc_il_ops.c b/librz/arch/isa/sparc/sparc_il_ops.c
+index cd21032..5f2ca2e 100644
+--- a/librz/arch/isa/sparc/sparc_il_ops.c
++++ b/librz/arch/isa/sparc/sparc_il_ops.c
+@@ -1852,6 +1852,10 @@ static RzILOpEffect *branch_op(const csh handle, const cs_insn *insn, const cs_m
+ 	}
+ 	switch (insn->id) {
+ 	case SPARC_INS_JMPL: {
++		if (insn->detail->sparc.op_count < 2) {
++			// capstone gives no operand for an address without a register
++			return NULL;
++		}
+ 		const char *link_reg = cs_reg_name(handle, INSOP(1).reg);
+ 		RzILOpPure *ea = rz_sparc_cs_get_operand(handle, insn, mode, 0, 0);
+ 		set_delayed_slot(state->delayed_branch, insn->address + SPARC_INSN_SIZE, SETL("EA", CAST_UA(ea)), JMP(VARL("EA")), NULL, false);
+diff --git a/librz/arch/op.c b/librz/arch/op.c
+index 7df2f87..a41dc19 100644
+--- a/librz/arch/op.c
++++ b/librz/arch/op.c
+@@ -114,6 +114,12 @@ RZ_API int rz_analysis_op(RZ_NONNULL RzAnalysis *analysis, RZ_OUT RzAnalysisOp *
+ 
+ 	rz_analysis_op_init(op);
+ 	int ret = RZ_MIN(2, len);
++	// many decoders read a whole instruction, also when fewer bytes are left
++	ut8 padded[32] = { 0 };
++	if (len < sizeof(padded)) {
++		memcpy(padded, data, len);
++		data = padded;
++	}
+ 	if (len > 0 && analysis->cur && analysis->cur->op) {
+ 		// use core binding to set asm.bits correctly based on the addr
+ 		// this is because of the hassle of arm/thumb
+diff --git a/librz/arch/p/asm/asm_x86_zydis.c b/librz/arch/p/asm/asm_x86_zydis.c
+index eab5107..4c6b7e6 100644
+--- a/librz/arch/p/asm/asm_x86_zydis.c
++++ b/librz/arch/p/asm/asm_x86_zydis.c
+@@ -89,7 +89,7 @@ static int x86_zydis_disassemble(const RzAsm *a, RzAsmOp *op, const ut8 *buf, in
+ 											       : 0;
+ 	ZydisStackWidth width = (a->bits == 64) ? ZYDIS_STACK_WIDTH_64 : (a->bits == 32) ? ZYDIS_STACK_WIDTH_32
+ 		: (a->bits == 16)                                                        ? ZYDIS_STACK_WIDTH_16
+-											 : 0;
++											 : ZYDIS_STACK_WIDTH_64; // what is no width of x86 is decoded with 64 bits, as in the analysis
+ 	if (op) {
+ 		op->size = 0;
+ 	}
 diff --git a/librz/arch/p/asm/cs_helper.h b/librz/arch/p/asm/cs_helper.h
 index bf41eda..4d49e42 100644
 --- a/librz/arch/p/asm/cs_helper.h
@@ -809,7 +889,7 @@ index 9086d4f..3644132 100644
  				rz_core_esil_step(core, UT64_MAX, NULL, NULL, false);
  			}
 diff --git a/librz/core/canalysis.c b/librz/core/canalysis.c
-index 3cc5f92..d3c0484 100644
+index 3cc5f92..948a3b1 100644
 --- a/librz/core/canalysis.c
 +++ b/librz/core/canalysis.c
 @@ -3071,8 +3071,6 @@ RZ_API void rz_core_analysis_fcn_merge(RzCore *core, ut64 addr, ut64 addr2) {
@@ -821,7 +901,31 @@ index 3cc5f92..d3c0484 100644
  }
  
  static bool isValidAddress(RzCore *core, ut64 addr) {
-@@ -5265,7 +5263,7 @@ RZ_IPI bool rz_core_analysis_types_propagation(RzCore *core) {
+@@ -5055,10 +5053,11 @@ RZ_API RZ_OWN char *rz_core_analysis_var_display(RZ_NONNULL RzCore *core, RZ_NON
+ 	switch (var->storage.type) {
+ 	case RZ_ANALYSIS_VAR_STORAGE_REG: {
+ 		char *r;
++		RzReg *reg = rz_core_reg_default(core);
++		RzRegItem *ri = reg ? rz_reg_get(reg, var->storage.reg, RZ_REG_TYPE_ANY) : NULL;
++		ut64 regval = ri ? rz_reg_get_value(reg, ri) : 0;
+ 		if (use_hexval) {
+ 			int wordsize = rz_analysis_get_address_bits(core->analysis) / 8;
+-			// Read register value
+-			ut64 regval = rz_debug_reg_get(core->dbg, var->storage.reg);
+ 			r = rz_core_print_hexdump_refs(core, regval, wordsize, wordsize);
+ 		} else {
+ 			/* The legacy `r (regname)` pf specifier was retired by the
+@@ -5073,9 +5072,6 @@ RZ_API RZ_OWN char *rz_core_analysis_var_display(RZ_NONNULL RzCore *core, RZ_NON
+ 			 * (the same data source the legacy `r (...)` path went
+ 			 * through) instead of rz_debug_reg_get(), so the value is
+ 			 * read correctly in non-debug sessions (e.g. ESIL-only). */
+-			RzReg *reg = rz_core_reg_default(core);
+-			RzRegItem *ri = reg ? rz_reg_get(reg, var->storage.reg, RZ_REG_TYPE_ANY) : NULL;
+-			ut64 regval = ri ? rz_reg_get_value(reg, ri) : 0;
+ 			r = rz_str_newf("  : %s : 0x%08" PFMT64x "\n",
+ 				var->storage.reg, regval);
+ 		}
+@@ -5265,7 +5261,7 @@ RZ_IPI bool rz_core_analysis_types_propagation(RzCore *core) {
  	rz_reg_arena_zero(rreg, RZ_REG_TYPE_ANY);
  	rz_core_analysis_esil_init(core);
  	rz_core_analysis_esil_init_mem(core, NULL, UT64_MAX, UT32_MAX);
@@ -830,7 +934,7 @@ index 3cc5f92..d3c0484 100644
  
  	// loop count of rz_core_analysis_type_match
  	// TODO : figure out the reason to hold a `LOOP COUNT` in type_match
-@@ -5294,7 +5292,7 @@ RZ_IPI bool rz_core_analysis_types_propagation(RzCore *core) {
+@@ -5294,7 +5290,7 @@ RZ_IPI bool rz_core_analysis_types_propagation(RzCore *core) {
  	rz_core_analysis_esil_init_mem_del(core, NULL, UT64_MAX, UT32_MAX);
  	rz_config_hold_restore(hold);
  	rz_config_hold_free(hold);
@@ -839,7 +943,31 @@ index 3cc5f92..d3c0484 100644
  	ht_uu_free(loop_table);
  	return true;
  }
-@@ -6213,14 +6211,13 @@ RZ_API bool rz_core_analysis_continue_until_syscall(RZ_NONNULL RzCore *core) {
+@@ -5792,8 +5788,13 @@ static bool analysis_op_context_init(AnalysisOpContext *ctx, RzCore *core, ut64
+ 	return true;
+ }
+ 
++// what is read can end behind the last address, where the end of an interval starts at 0 again.
++static bool is_read(RzInterval itv, ut64 addr) {
++	return !itv.size || addr - itv.addr < itv.size;
++}
++
+ static bool analysis_op_context_can_continue(AnalysisOpContext *ctx) {
+-	if (ctx->itv.size > 0 && !rz_itv_contain(ctx->itv, ctx->current)) {
++	if (!is_read(ctx->itv, ctx->current)) {
+ 		return false;
+ 	}
+ 
+@@ -5880,7 +5881,7 @@ typedef struct core_decoded_bytes_s {
+ } CoreDecodedBytes;
+ 
+ static bool core_decoded_bytes_can_continue(CoreDecodedBytes *ctx) {
+-	if (ctx->itv.size > 0 && !rz_itv_contain(ctx->itv, ctx->current)) {
++	if (!is_read(ctx->itv, ctx->current)) {
+ 		return false;
+ 	}
+ 
+@@ -6213,14 +6214,13 @@ RZ_API bool rz_core_analysis_continue_until_syscall(RZ_NONNULL RzCore *core) {
  	rz_return_val_if_fail(core, false);
  	RzAnalysisEsil *esil = rz_analysis_get_esil(core->analysis);
  	RzReg *rreg = rz_analysis_get_reg(core->analysis);
@@ -855,7 +983,7 @@ index 3cc5f92..d3c0484 100644
  		op = rz_core_analysis_op(core, addr, RZ_ANALYSIS_OP_MASK_BASIC | RZ_ANALYSIS_OP_MASK_HINT);
  		if (!op) {
  			break;
-@@ -6251,14 +6248,13 @@ RZ_API bool rz_core_analysis_continue_until_call(RZ_NONNULL RzCore *core) {
+@@ -6251,14 +6251,13 @@ RZ_API bool rz_core_analysis_continue_until_call(RZ_NONNULL RzCore *core) {
  	rz_return_val_if_fail(core, false);
  	RzAnalysisEsil *esil = rz_analysis_get_esil(core->analysis);
  	RzReg *rreg = rz_analysis_get_reg(core->analysis);
@@ -1388,7 +1516,7 @@ index aecac6b..a39db74 100644
  	free(tmp);
  	if (isinteractive) {
 diff --git a/librz/core/cmd/cmd_search.c b/librz/core/cmd/cmd_search.c
-index bfe9558..95beb61 100644
+index bfe9558..4993ec3 100644
 --- a/librz/core/cmd/cmd_search.c
 +++ b/librz/core/cmd/cmd_search.c
 @@ -624,11 +624,15 @@ static void do_syscall_search(RzCore *core, struct search_parameters *param) {
@@ -1428,6 +1556,16 @@ index bfe9558..95beb61 100644
  				if (item) {
  					rz_cons_printf(core->cons, "0x%08" PFMT64x " %s\n", at, item->name);
  				}
+@@ -1242,6 +1246,9 @@ static void search_similar_pattern_in(RzCore *core, int count, ut64 from, ut64 t
+ 				rz_cons_print(core->cons, rz_strbuf_drain(strbuf));
+ 			}
+ 		}
++		if (to - addr <= core->blocksize) {
++			break;
++		}
+ 		addr += core->blocksize;
+ 	}
+ 	free(block);
 diff --git a/librz/core/ctypes.c b/librz/core/ctypes.c
 index 37e1f83..2201949 100644
 --- a/librz/core/ctypes.c
@@ -1531,7 +1669,7 @@ index 7fdcd7f..a1ef496 100644
  	void **it;
  	RzILEvent *evt;
 diff --git a/librz/core/disasm.c b/librz/core/disasm.c
-index 5c032e6..1e94036 100644
+index 5c032e6..2ddb722 100644
 --- a/librz/core/disasm.c
 +++ b/librz/core/disasm.c
 @@ -222,8 +222,7 @@ typedef struct {
@@ -1544,6 +1682,15 @@ index 5c032e6..1e94036 100644
  	bool esil_likely;
  
  	int nlines;
+@@ -378,7 +377,7 @@ static const char *get_utf8_char(const char line, RzDisasmState *ds) {
+ }
+ 
+ static void ds_print_ref_lines(RzCons *cons, char *line, char *line_col, RzDisasmState *ds) {
+-	if (ds->suppress_ref_lines) {
++	if (ds->suppress_ref_lines || !line) {
+ 		return;
+ 	}
+ 	int i;
 @@ -545,14 +544,12 @@ static void ds_print_esil_analysis_fini(RzDisasmState *ds) {
  		RzRegSet *regset = rz_reg_regset_get(rreg, RZ_REG_TYPE_GPR);
  		if (!regset) {
@@ -1562,7 +1709,44 @@ index 5c032e6..1e94036 100644
  	}
  	RzAnalysisEsil *esil = rz_analysis_get_esil(core->analysis);
  	if (esil) {
-@@ -4845,7 +4842,7 @@ static void ds_print_esil_analysis_init(RzDisasmState *ds) {
+@@ -1398,8 +1395,10 @@ static void ds_begin_cont(RzDisasmState *ds) {
+ 	if (!ds->linesright && ds->show_lines_bb && ds->line) {
+ 		RzAnalysisRefStr *refstr = rz_analysis_reflines_str(ds->core, ds->at,
+ 			ds->linesopts | RZ_ANALYSIS_REFLINE_TYPE_MIDDLE_AFTER);
+-		ds_print_ref_lines(ds->core->cons, refstr->str, refstr->cols, ds);
+-		rz_analysis_reflines_str_free(refstr);
++		if (refstr) {
++			ds_print_ref_lines(ds->core->cons, refstr->str, refstr->cols, ds);
++			rz_analysis_reflines_str_free(refstr);
++		}
+ 	}
+ }
+ 
+@@ -2683,9 +2682,10 @@ static void ds_update_ref_lines(RzDisasmState *ds) {
+ 	if (ds->show_lines_bb) {
+ 		free(ds->line);
+ 		free(ds->line_col);
++		// there are no lines after a stop
+ 		RzAnalysisRefStr *line = rz_analysis_reflines_str(ds->core, ds->at, ds->linesopts);
+-		ds->line = line->str;
+-		ds->line_col = line->cols;
++		ds->line = line ? line->str : NULL;
++		ds->line_col = line ? line->cols : NULL;
+ 		free(ds->refline);
+ 		ds->refline = ds->line ? rz_str_dup(ds->line) : NULL;
+ 		free(ds->refline2);
+@@ -2693,8 +2693,8 @@ static void ds_update_ref_lines(RzDisasmState *ds) {
+ 		free(line);
+ 		line = rz_analysis_reflines_str(ds->core, ds->at,
+ 			ds->linesopts | RZ_ANALYSIS_REFLINE_TYPE_MIDDLE_BEFORE);
+-		ds->refline2 = line->str;
+-		ds->prev_line_col = line->cols;
++		ds->refline2 = line ? line->str : NULL;
++		ds->prev_line_col = line ? line->cols : NULL;
+ 		if (ds->line) {
+ 			if (strchr(ds->line, '<')) {
+ 				ds->indent_level++;
+@@ -4845,7 +4845,7 @@ static void ds_print_esil_analysis_init(RzDisasmState *ds) {
  		const bool no_null = esil_config->no_null;
  		esil_config->no_null = true;
  		if (!(esil = rz_analysis_esil_new(esil_config))) {
@@ -1571,7 +1755,7 @@ index 5c032e6..1e94036 100644
  			return;
  		}
  		rz_analysis_esil_setup(esil, core->analysis, core);
-@@ -4853,20 +4850,16 @@ static void ds_print_esil_analysis_init(RzDisasmState *ds) {
+@@ -4853,20 +4853,16 @@ static void ds_print_esil_analysis_init(RzDisasmState *ds) {
  		esil_config->no_null = no_null;
  	}
  	esil->user = ds;
@@ -1595,7 +1779,7 @@ index 5c032e6..1e94036 100644
  
  	// TODO: emulate N instructions BEFORE the current offset to get proper full function emulation
  	ds_pre_emulation(ds);
-@@ -5081,7 +5074,7 @@ static void ds_print_esil_analysis(RzDisasmState *ds) {
+@@ -5081,7 +5077,7 @@ static void ds_print_esil_analysis(RzDisasmState *ds) {
  			if (pcv == UT64_MAX || !pcv) {
  				rz_analysis_esil_reg_read(esil, "$jt", &pcv, NULL);
  				if (pcv == UT64_MAX || !pcv) {
@@ -1604,7 +1788,24 @@ index 5c032e6..1e94036 100644
  				}
  			}
  		}
-@@ -6856,8 +6849,8 @@ RZ_API int rz_core_disasm_pde(RzCore *core, int nb_opcodes, RzCmdStateOutput *st
+@@ -6026,8 +6022,6 @@ RZ_API int rz_core_print_disasm_instructions_with_buf(RzCore *core, ut64 address
+ 		return 0;
+ 	}
+ 
+-	rz_reg_arena_push(rreg);
+-
+ 	ds = ds_init(core);
+ 	ds->nlines = nb_opcodes;
+ 	ds->len = nb_opcodes * 8;
+@@ -6047,6 +6041,7 @@ RZ_API int rz_core_print_disasm_instructions_with_buf(RzCore *core, ut64 address
+ 		}
+ 	}
+ 
++	rz_reg_arena_push(rreg);
+ 	rz_interrupt_break_push(core->intr, NULL, NULL);
+ 	// build ranges to map addr with bits
+ 	j = 0;
+@@ -6856,8 +6851,8 @@ RZ_API int rz_core_disasm_pde(RzCore *core, int nb_opcodes, RzCmdStateOutput *st
  	}
  	RzAnalysisEsil *esil = rz_analysis_get_esil(core->analysis);
  	RzReg *reg = rz_analysis_get_reg(core->analysis);
@@ -1615,7 +1816,7 @@ index 5c032e6..1e94036 100644
  		return -1;
  	}
  	rz_cmd_state_output_array_start(state);
-@@ -6890,11 +6883,11 @@ RZ_API int rz_core_disasm_pde(RzCore *core, int nb_opcodes, RzCmdStateOutput *st
+@@ -6890,11 +6885,11 @@ RZ_API int rz_core_disasm_pde(RzCore *core, int nb_opcodes, RzCmdStateOutput *st
  	min_op_size = min_op_size > 0 ? min_op_size : 1;
  	const ut64 read_len = max_op_size > 0 ? max_op_size : 32;
  	size_t buf_sz = 0x100, block_sz = 0, block_instr = 0;
@@ -1629,7 +1830,7 @@ index 5c032e6..1e94036 100644
  		if (!read_ahead(core->io, &buf, &buf_sz, op_addr, block_sz, read_len)) {
  			break;
  		}
-@@ -6950,7 +6943,7 @@ RZ_API int rz_core_disasm_pde(RzCore *core, int nb_opcodes, RzCmdStateOutput *st
+@@ -6950,7 +6945,7 @@ RZ_API int rz_core_disasm_pde(RzCore *core, int nb_opcodes, RzCmdStateOutput *st
  			break;
  		}
  		rz_analysis_esil_set_pc(esil, op_addr);
@@ -1638,7 +1839,7 @@ index 5c032e6..1e94036 100644
  		const char *e = rz_strbuf_get(&op.esil);
  		if (RZ_STR_ISNOTEMPTY(e)) {
  			rz_analysis_esil_parse(esil, e);
-@@ -6958,8 +6951,9 @@ RZ_API int rz_core_disasm_pde(RzCore *core, int nb_opcodes, RzCmdStateOutput *st
+@@ -6958,8 +6953,9 @@ RZ_API int rz_core_disasm_pde(RzCore *core, int nb_opcodes, RzCmdStateOutput *st
  		rz_analysis_op_fini(&op);
  
  		if (end_of_block) {

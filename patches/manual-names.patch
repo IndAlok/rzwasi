@@ -576,7 +576,7 @@ index 3644132..df860d4 100644
  		return;
  	}
 diff --git a/librz/core/canalysis.c b/librz/core/canalysis.c
-index d3c0484..bbd076c 100644
+index 948a3b1..5aaa5e4 100644
 --- a/librz/core/canalysis.c
 +++ b/librz/core/canalysis.c
 @@ -2411,7 +2411,10 @@ RZ_API int rz_core_analysis_all(RzCore *core) {
@@ -668,7 +668,7 @@ index d3c0484..bbd076c 100644
  	ret = true;
  beach:
  	rz_analysis_op_free(op);
-@@ -5314,11 +5367,12 @@ RZ_IPI bool rz_core_analysis_function_set_signature(RzCore *core, RzAnalysisFunc
+@@ -5312,11 +5365,12 @@ RZ_IPI bool rz_core_analysis_function_set_signature(RzCore *core, RzAnalysisFunc
  	}
  	// TODO: move this into rz_analysis_function_set_type_str()
  	if (strcmp(fcn->name, fcnname)) {
@@ -682,7 +682,7 @@ index d3c0484..bbd076c 100644
  	}
  err:
  	free(fcnname);
-@@ -6398,11 +6452,12 @@ RZ_API bool rz_core_analysis_rename(RZ_NONNULL RzCore *core, RZ_NONNULL const ch
+@@ -6401,11 +6455,12 @@ RZ_API bool rz_core_analysis_rename(RZ_NONNULL RzCore *core, RZ_NONNULL const ch
  	bool result = false;
  	if (var) {
  		result = rz_analysis_var_rename(var, name, true);
