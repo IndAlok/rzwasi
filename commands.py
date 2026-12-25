@@ -225,7 +225,7 @@ def refused(records, engines, sample, recorded):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--patched', action='store_true', help='rizin is the program of build.sh --native')
+    parser.add_argument('--patched', action='store_true', help='rizin is the program of build.sh --patched')
     parser.add_argument('--bare', action='store_true', help='ask the package without its databases')
     parser.add_argument('rizin', type=Path)
     parser.add_argument('dist', type=Path)

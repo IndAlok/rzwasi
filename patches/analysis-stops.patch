@@ -1,0 +1,96 @@
+diff --git a/librz/core/canalysis.c b/librz/core/canalysis.c
+index 6425f6c..43b2806 100644
+--- a/librz/core/canalysis.c
++++ b/librz/core/canalysis.c
+@@ -880,9 +880,13 @@ static int core_analysis_fcn(RzCore *core, ut64 at, ut64 from, int reftype, int
+ 			goto error;
+ 		}
+ 		if (rz_interrupt_is_breaked(core->intr)) {
+-			break;
++			goto stopped;
+ 		}
+ 		fcnlen = rz_analysis_fcn(core->analysis, fcn, at + delta, aopt->bb_max_size, reftype);
++		// only a stop that the walk has seen, so without asking again
++		if (core->intr->is_breaked) {
++			goto stopped;
++		}
+ 		at = fcn->addr; // potentially shifted by nopskip
+ 		if (aopt->searchstringrefs) {
+ 			rz_analysis_set_stringrefs(core, fcn);
+@@ -981,6 +985,7 @@ static int core_analysis_fcn(RzCore *core, ut64 at, ut64 from, int reftype, int
+ 			if (!rz_analysis_analyze_fcn_refs(core, fcn, depth)) {
+ 				goto error;
+ 			}
++			fcn->stopped = core->intr->is_breaked;
+ 		}
+ 	} while (fcnlen != RZ_ANALYSIS_RET_END);
+ 	rz_analysis_le_addr_pair_reset(core->analysis);
+@@ -994,6 +999,15 @@ static int core_analysis_fcn(RzCore *core, ut64 at, ut64 from, int reftype, int
+ 	rz_analysis_hint_free(hint);
+ 	return true;
+ 
++stopped:
++	// a part of a function would stay a part, no later analysis walks it again.
++	rz_analysis_le_addr_pair_reset(core->analysis);
++	if (!rz_analysis_function_delete(fcn)) {
++		rz_analysis_function_free(fcn);
++	}
++	rz_analysis_hint_free(hint);
++	return false;
++
+ error:
+ 	rz_analysis_le_addr_pair_reset(core->analysis);
+ 	// ugly hack to free fcn
+@@ -1499,6 +1513,10 @@ RZ_API int rz_core_analysis_fcn(RzCore *core, ut64 at, ut64 from, int reftype, i
+ 			if (reftype == RZ_ANALYSIS_XREF_TYPE_CALL && fcn->type == RZ_ANALYSIS_FCN_TYPE_LOC) {
+ 				function_rename(core->flags, fcn);
+ 			}
++			if (fcn->stopped) {
++				rz_analysis_analyze_fcn_refs(core, fcn, depth - 1);
++				fcn->stopped = core->intr->is_breaked;
++			}
+ 
+ 			return 0; // already analyzed function
+ 		}
+diff --git a/librz/core/cesil.c b/librz/core/cesil.c
+index 7d7b8fe..4081771 100644
+--- a/librz/core/cesil.c
++++ b/librz/core/cesil.c
+@@ -1155,9 +1155,6 @@ static inline bool get_next_i(IterCtx *ctx, size_t *next_i) {
+ 				} while (!bbit && !rz_list_empty(ctx->path));
+ 			}
+ 			if (!bbit) {
+-				rz_list_free(ctx->path);
+-				rz_list_free(ctx->switch_path);
+-				rz_list_free(ctx->bbl);
+ 				return false;
+ 			}
+ 			ctx->cur_bb = rz_list_val(bbit);
+@@ -1530,6 +1527,15 @@ RZ_API void rz_core_analysis_esil(RzCore *core, ut64 addr, ut64 size, RZ_NULLABL
+ 		}
+ 	} while (get_next_i(&ictx, &i));
+ #undef CHECKREF
++	// a walk that ends early still holds the registers of each block before the current one
++	if (ictx.path) {
++		for (ut32 left = rz_list_length(ictx.path); left > 1; left--) {
++			rz_reg_arena_pop(rreg);
++		}
++	}
++	rz_list_free(ictx.path);
++	rz_list_free(ictx.switch_path);
++	rz_list_free(ictx.bbl);
+ 	esil->cb.hook_mem_read = NULL;
+ 	esil->cb.hook_mem_write = NULL;
+ 	esil->cb.hook_reg_write = NULL;
+diff --git a/librz/include/rz_analysis.h b/librz/include/rz_analysis.h
+index daf939e..7bb4f16 100644
+--- a/librz/include/rz_analysis.h
++++ b/librz/include/rz_analysis.h
+@@ -176,6 +176,7 @@ typedef struct rz_analysis_function_t {
+ 	bool is_noreturn : 1; // true if function does not return
+ 	bool manual_name : 1; ///< named by the user, later passes keep the name
+ 	bool manual_type : 1; ///< signature set by the user, later passes keep the parameters
++	bool stopped : 1; ///< an analysis stopped before it followed all calls, the next one goes on
+ 	int argnum; // number of arguments;
+ 	RzPVector /*<RzAnalysisBlock *>*/ *bbs;
+ 	RzAnalysisFcnMeta meta;
