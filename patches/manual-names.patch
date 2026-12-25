@@ -1,0 +1,844 @@
+diff --git a/librz/arch/dwarf_process.c b/librz/arch/dwarf_process.c
+index 44e31c5..a4b1be1 100644
+--- a/librz/arch/dwarf_process.c
++++ b/librz/arch/dwarf_process.c
+@@ -2099,6 +2099,212 @@ static bool RzAnalysisDwarfVariable_as_RzAnalysisVar(RzAnalysis *a, RzAnalysisFu
+ 	return RzBinDwarfLocation_as_RzAnalysisVarStorage(a, f, DW_var, loc, var, &var->storage);
+ }
+ 
++/**
++ * \brief the type of a parameter or of the result of a function, without typedefs and qualifiers
++ *
++ * \param type NULL for void
++ * \return false if that is not known
++ */
++static bool type_entry(const RzAnalysis *analysis, ut64 offset, RZ_OUT const RzBinDwarfDie **type) {
++	const RzBinDWARF *dw = analysis->debug_info->dw;
++	HtUP *dies = dw && dw->info ? dw->info->die_by_offset : NULL;
++	const RzBinDwarfDie *die = dies ? ht_up_find(dies, offset, NULL) : NULL;
++	*type = NULL;
++	for (int i = 0; die && i < 100; i++) {
++		const RzBinDwarfAttr *next = rz_bin_dwarf_die_get_attr(die, DW_AT_type);
++		next = next ? next : rz_bin_dwarf_die_get_attr(die, DW_AT_abstract_origin);
++		next = next ? next : rz_bin_dwarf_die_get_attr(die, DW_AT_specification);
++		if (!next) {
++			return true;
++		}
++		die = ht_up_find(dies, rz_bin_dwarf_attr_udata(next), NULL);
++		switch (die ? die->tag : 0) {
++		case DW_TAG_subprogram:
++		case DW_TAG_formal_parameter:
++		case DW_TAG_typedef:
++		case DW_TAG_const_type:
++		case DW_TAG_volatile_type:
++		case DW_TAG_restrict_type:
++		case DW_TAG_atomic_type:
++			break;
++		default:
++			*type = die;
++			return die;
++		}
++	}
++	return false;
++}
++
++static bool is_number(const RzBinDwarfDie *type, ut64 bits) {
++	switch (type->tag) {
++	case DW_TAG_pointer_type:
++	case DW_TAG_reference_type:
++	case DW_TAG_rvalue_reference_type:
++	case DW_TAG_enumeration_type:
++	case DW_TAG_base_type:
++		return die_bits_size(type) <= bits;
++	default:
++		return false;
++	}
++}
++
++// tells if a parameter is passed in register \p reg for integers. only the entry of its type knows a number with a fraction
++static bool is_one_word(const RzAnalysisFunction *fn, const RzAnalysisDwarfVariable *parameter, int reg) {
++	const char *name = rz_analysis_cc_arg(fn->analysis, fn->cc, reg);
++	const RzRegItem *item = name ? rz_reg_get(fn->analysis->reg, name, RZ_REG_TYPE_ANY) : NULL;
++	const RzBinDwarfDie *type;
++	if (!item || !type_entry(fn->analysis, parameter->offset, &type) || !type) {
++		return false;
++	}
++	if (type->tag == DW_TAG_base_type) {
++		const RzBinDwarfAttr *encoding = rz_bin_dwarf_die_get_attr(type, DW_AT_encoding);
++		switch (encoding ? rz_bin_dwarf_attr_udata(encoding) : 0) {
++		case DW_ATE_address:
++		case DW_ATE_boolean:
++		case DW_ATE_signed:
++		case DW_ATE_signed_char:
++		case DW_ATE_unsigned:
++		case DW_ATE_unsigned_char:
++		case DW_ATE_UTF:
++			// the unit type of rust has no bits and takes no register
++			if (!die_bits_size(type)) {
++				return false;
++			}
++			break;
++		default:
++			return false;
++		}
++	}
++	return is_number(type, item->size);
++}
++
++// the caller tells where to put a larger result, and that can take the first register
++static bool has_small_result(const RzAnalysis *analysis, const RzAnalysisDwarfFunction *function) {
++	const RzBinDwarfDie *type;
++	return type_entry(analysis, function->offset, &type) && (!type || is_number(type, 64));
++}
++
++/**
++ * \brief the place of a parameter when its function starts, optimized code moves it later
++ *
++ * \param reg its number among the parameter registers, or -1
++ */
++static void place_at_start(RzAnalysisFunction *fn, RzAnalysisDwarfVariable *dw_var, int reg, RZ_OUT RzAnalysisVar *start) {
++	RzAnalysis *analysis = fn->analysis;
++	const RzBinDwarfLocation *loc = dw_var->location;
++	rz_analysis_var_init(start);
++	start->storage.type = RZ_ANALYSIS_VAR_STORAGE_EVAL_PENDING;
++	switch (loc->kind) {
++	case RzBinDwarfLocationKind_REGISTER:
++		RzBinDwarfLocation_as_RzAnalysisVarStorage(analysis, fn, dw_var, loc, start, &start->storage);
++		return;
++	case RzBinDwarfLocationKind_REGISTER_OFFSET:
++	case RzBinDwarfLocationKind_CFA_OFFSET:
++	case RzBinDwarfLocationKind_FB_OFFSET: {
++		const char *name = reg >= 0 ? rz_analysis_cc_arg(analysis, fn->cc, reg) : NULL;
++		if (name && strcmp(name, "stack")) {
++			rz_analysis_var_storage_init_reg(&start->storage, name);
++		}
++		return;
++	}
++	case RzBinDwarfLocationKind_LOCLIST:
++		break;
++	default:
++		return;
++	}
++	void **it;
++	rz_pvector_foreach (&loc->loclist->entries, it) {
++		const RzBinDwarfLocListEntry *entry = *it;
++		if (!entry->location || fn->addr < entry->range.begin || fn->addr >= entry->range.end) {
++			continue;
++		}
++		switch (entry->location->kind) {
++		case RzBinDwarfLocationKind_REGISTER:
++		case RzBinDwarfLocationKind_REGISTER_OFFSET:
++		case RzBinDwarfLocationKind_CFA_OFFSET:
++		case RzBinDwarfLocationKind_FB_OFFSET:
++			RzBinDwarfLocation_as_RzAnalysisVarStorage(analysis, fn, dw_var, entry->location, start, &start->storage);
++			return;
++		default:
++			break;
++		}
++	}
++}
++
++static bool is_argument_register(RzAnalysisFunction *fn, const char *reg) {
++	const int count = fn->cc ? rz_analysis_cc_max_arg(fn->analysis, fn->cc) : 0;
++	for (int i = 0; i < count; i++) {
++		if (RZ_STR_EQ(rz_analysis_cc_arg(fn->analysis, fn->cc, i), reg)) {
++			return true;
++		}
++	}
++	return false;
++}
++
++/**
++ * what the user named or typed stays, debug info only adds what is still open
++ *
++ * \param var the variable from debug info, a parameter that was set where the function starts keeps that at its new place
++ * \param start where \p var is when the function starts
++ * \return true if the function has \p var already
++ */
++static bool is_set_by_hand(RzAnalysisFunction *fn, RzAnalysisVar *var, const RzAnalysisVar *start) {
++	const bool is_placed = var->kind == RZ_ANALYSIS_VAR_KIND_FORMAL_PARAMETER && start->storage.type != RZ_ANALYSIS_VAR_STORAGE_EVAL_PENDING;
++	// a register for parameters holds what the function got there
++	const bool comes_later = var->storage.type == RZ_ANALYSIS_VAR_STORAGE_REG && is_argument_register(fn, var->storage.reg) &&
++		!(is_placed && rz_analysis_var_storage_equals(&var->storage, &start->storage));
++	RzAnalysisVar *moved = NULL;
++	bool taken = false;
++	bool occupied = false;
++	void **it;
++	rz_pvector_foreach (&fn->vars, it) {
++		RzAnalysisVar *old = *it;
++		if (!old->manual_name && !old->manual_type) {
++			continue;
++		}
++		if (old->origin.kind == RZ_ANALYSIS_VAR_ORIGIN_DWARF) {
++			if (old->origin.dw_var == var->origin.dw_var) {
++				return true;
++			}
++		} else if (comes_later && rz_analysis_var_storage_equals(&old->storage, &var->storage)) {
++			occupied = true;
++		} else if (rz_analysis_var_storage_equals(&old->storage, &var->storage)) {
++			if (!old->manual_type) {
++				rz_analysis_var_set_type(old, rz_type_clone_shallow(var->type), false);
++			}
++			if (old->kind == RZ_ANALYSIS_VAR_KIND_INVALID) {
++				old->kind = var->kind;
++			}
++			old->origin = var->origin;
++			return true;
++		} else if (is_placed && rz_analysis_var_storage_equals(&old->storage, &start->storage)) {
++			moved = old;
++		} else if (old->manual_name && RZ_STR_EQ(old->name, var->name)) {
++			taken = true;
++		}
++	}
++	if (occupied && !is_placed) {
++		return true;
++	}
++	if (occupied) {
++		var->storage = start->storage;
++	}
++	if (taken || !moved) {
++		return taken;
++	}
++	if (moved->manual_name) {
++		free(var->name);
++		var->name = rz_str_dup(moved->name);
++	}
++	if (moved->manual_type) {
++		rz_analysis_var_set_type(var, rz_type_clone_shallow(moved->type), false);
++	}
++	var->manual_name = moved->manual_name;
++	var->manual_type = moved->manual_type;
++	rz_analysis_var_delete(moved);
++	return false;
++}
++
+ static bool dwarf_integrate_function(void *user, const ut64 k, const void *value) {
+ 	RzAnalysis *analysis = user;
+ 	const RzAnalysisDwarfFunction *dw_fn = value;
+@@ -2107,20 +2313,40 @@ static bool dwarf_integrate_function(void *user, const ut64 k, const void *value
+ 		return true;
+ 	}
+ 
+-	if (dw_fn->prefer_name && !rz_str_startswith(dw_fn->prefer_name, "anonymous")) {
++	if (dw_fn->prefer_name && !fn->manual_name && !rz_str_startswith(dw_fn->prefer_name, "anonymous")) {
+ 		char *dwf_name = rz_str_newf("dbg.%s", dw_fn->prefer_name);
+ 		rz_analysis_function_rename((RzAnalysisFunction *)fn, dwf_name);
+ 		free(dwf_name);
+ 	}
+ 
+ 	RzAnalysisDwarfVariable *dw_var;
++	// next register for a parameter, -1 once that is not certain
++	int next = has_small_result(analysis, dw_fn) ? 0 : -1;
+ 	rz_vector_foreach (&dw_fn->variables, dw_var) {
++		const bool is_parameter = dw_var->kind == RZ_ANALYSIS_VAR_KIND_FORMAL_PARAMETER;
++		if (fn->manual_type && is_parameter) {
++			continue;
++		}
++		if (is_parameter && next >= 0 && !is_one_word(fn, dw_var, next)) {
++			next = -1;
++		}
++		const int reg = is_parameter && next >= 0 ? next++ : -1;
+ 		RzAnalysisVar *var = RZ_NEW0(RzAnalysisVar);
+ 		rz_analysis_var_init(var);
+ 		if (!RzAnalysisDwarfVariable_as_RzAnalysisVar(analysis, fn, dw_var, var)) {
+ 			free(var);
+ 			continue;
+ 		}
++		RzAnalysisVar start;
++		place_at_start(fn, dw_var, reg, &start);
++		// optimized code can get fewer parameters than the source has
++		if (reg >= 0 && !(start.storage.type == RZ_ANALYSIS_VAR_STORAGE_REG && RZ_STR_EQ(start.storage.reg, rz_analysis_cc_arg(analysis, fn->cc, reg)))) {
++			next = -1;
++		}
++		if (is_set_by_hand(fn, var, &start)) {
++			rz_analysis_var_free(var);
++			continue;
++		}
+ 		rz_analysis_function_add_var(fn, var);
+ 	}
+ 
+diff --git a/librz/arch/fcn.c b/librz/arch/fcn.c
+index 921097d..abc763b 100644
+--- a/librz/arch/fcn.c
++++ b/librz/arch/fcn.c
+@@ -2381,6 +2381,7 @@ RZ_API RZ_OWN char *rz_analysis_function_get_signature_with_location(RZ_NONNULL
+  * Overwrites all arguments, the return type, calling convention and noreturn property of \p f to
+  * match the contents of \p callable. This is done according to the calling convention in
+  * \p callable, or \p f if it is not defined in \p callable.
++ * the arguments count as set by hand, later passes keep their names and types.
+  *
+  * \param a RzAnalysis instance
+  * \param f Function to update
+@@ -2414,7 +2415,11 @@ RZ_API void rz_analysis_function_set_type(RzAnalysis *a, RZ_NONNULL RzAnalysisFu
+ 			stor.type = RZ_ANALYSIS_VAR_STORAGE_REG;
+ 			stor.reg = rz_str_constpool_get(&a->constpool, loc);
+ 		}
+-		rz_analysis_function_set_var(f, &stor, arg->type, 0, arg->name);
++		RzAnalysisVar *var = rz_analysis_function_set_var(f, &stor, arg->type, 0, arg->name);
++		if (var) {
++			var->kind = RZ_ANALYSIS_VAR_KIND_FORMAL_PARAMETER;
++			var->manual_name = var->manual_type = true;
++		}
+ 	}
+ 	f->is_noreturn = callable->noret;
+ 	rz_type_free(f->ret_type);
+diff --git a/librz/arch/serialize_analysis.c b/librz/arch/serialize_analysis.c
+index 18bbb5b..dee39e3 100644
+--- a/librz/arch/serialize_analysis.c
++++ b/librz/arch/serialize_analysis.c
+@@ -432,6 +432,12 @@ RZ_API void rz_serialize_analysis_var_save(RZ_NONNULL PJ *j, RZ_NONNULL RzAnalys
+ 		pj_ks(j, "kind", rz_analysis_var_kind_as_string(var->kind));
+ 	}
+ 	rz_analysis_var_storage_dump_pj(j, var, &var->storage);
++	if (var->manual_name) {
++		pj_kb(j, "manual_name", true);
++	}
++	if (var->manual_type) {
++		pj_kb(j, "manual_type", true);
++	}
+ 
+ 	if (var->origin.kind != RZ_ANALYSIS_VAR_ORIGIN_NONE) {
+ 		pj_ks(j, "origin", rz_analysis_var_origin_kind_as_string(var->origin.kind));
+@@ -496,6 +502,8 @@ enum {
+ 	VAR_FIELD_KIND,
+ 	VAR_FIELD_ORIGIN,
+ 	VAR_FIELD_DW_VAR,
++	VAR_FIELD_MANUAL_NAME,
++	VAR_FIELD_MANUAL_TYPE,
+ };
+ 
+ RZ_API RzSerializeAnalysisVarParser rz_serialize_analysis_var_parser_new(void) {
+@@ -514,6 +522,8 @@ RZ_API RzSerializeAnalysisVarParser rz_serialize_analysis_var_parser_new(void) {
+ 	rz_key_parser_add(parser, "kind", VAR_FIELD_KIND);
+ 	rz_key_parser_add(parser, "origin", VAR_FIELD_ORIGIN);
+ 	rz_key_parser_add(parser, "dw_var", VAR_FIELD_DW_VAR);
++	rz_key_parser_add(parser, "manual_name", VAR_FIELD_MANUAL_NAME);
++	rz_key_parser_add(parser, "manual_type", VAR_FIELD_MANUAL_TYPE);
+ 	return parser;
+ }
+ 
+@@ -531,6 +541,8 @@ RZ_API RZ_OWN RzAnalysisVar *rz_serialize_analysis_var_load(
+ 	const char *name = NULL;
+ 	const char *type = NULL;
+ 	bool have_storage = false;
++	bool manual_name = false;
++	bool manual_type = false;
+ 	RzAnalysisVarStorage storage = { 0 };
+ 	const char *comment = NULL;
+ 	RzVector accesses;
+@@ -683,6 +695,12 @@ RZ_API RZ_OWN RzAnalysisVar *rz_serialize_analysis_var_load(
+ 			}
+ 			dw_var = child->num.u_value;
+ 			break;
++		case VAR_FIELD_MANUAL_NAME:
++			manual_name = child->type == RZ_JSON_BOOLEAN && child->num.u_value;
++			break;
++		case VAR_FIELD_MANUAL_TYPE:
++			manual_type = child->type == RZ_JSON_BOOLEAN && child->num.u_value;
++			break;
+ 		default:
+ 			break;
+ 	})
+@@ -725,6 +743,8 @@ RZ_API RZ_OWN RzAnalysisVar *rz_serialize_analysis_var_load(
+ 	}
+ 
+ 	ret->kind = k;
++	ret->manual_name = manual_name;
++	ret->manual_type = manual_type;
+ 	if (comment) {
+ 		free(ret->comment);
+ 		ret->comment = rz_str_dup(comment);
+@@ -1120,6 +1140,12 @@ static void function_store(RZ_NONNULL Sdb *db, const char *key, RzAnalysisFuncti
+ 	if (function->is_noreturn) {
+ 		pj_kb(j, "noreturn", true);
+ 	}
++	if (function->manual_name) {
++		pj_kb(j, "manual_name", true);
++	}
++	if (function->manual_type) {
++		pj_kb(j, "manual_type", true);
++	}
+ 
+ 	pj_ka(j, "bbs");
+ 	rz_pvector_foreach (function->bbs, vit) {
+@@ -1181,12 +1207,32 @@ enum {
+ 	FUNCTION_FIELD_BP_FRAME,
+ 	FUNCTION_FIELD_BP_OFF,
+ 	FUNCTION_FIELD_NORETURN,
++	FUNCTION_FIELD_MANUAL_NAME,
++	FUNCTION_FIELD_MANUAL_TYPE,
+ 	FUNCTION_FIELD_BBS,
+ 	FUNCTION_FIELD_IMPORTS,
+ 	FUNCTION_FIELD_VARS,
+ 	FUNCTION_FIELD_LABELS
+ };
+ 
++static bool has_automatic_name(const RzAnalysisFunction *function) {
++	char *name = function->name;
++	static const char *const prefixes[] = { "entry.", "method.", "flirt.", "stub.", "case.", "section.", "segment.", "reloc." };
++	for (size_t i = 0; i < RZ_ARRAY_SIZE(prefixes); i++) {
++		if (rz_str_startswith(name, prefixes[i])) {
++			return true;
++		}
++	}
++	// the functions of a compiled lua file are proto1, proto2... and __index, __len...
++	if (function->type == RZ_ANALYSIS_FCN_TYPE_IMP && rz_str_startswith(name, "__")) {
++		return true;
++	}
++	return !strcmp(name, "main") || (rz_str_startswith(name, "entry") && rz_str_isnumber(name + 5)) ||
++		(rz_str_startswith(name, "proto") && rz_str_isnumber(name + 5)) || rz_analysis_function_is_autonamed(name) ||
++		// the loader has marks for the registers of a file
++		rz_reg_get(function->analysis->reg, name, RZ_REG_TYPE_ANY);
++}
++
+ static bool function_load_cb(void *user, const SdbKv *kv) {
+ 	RzSerializeAnalysisFunctionLoadCtx *ctx = user;
+ 
+@@ -1276,6 +1322,12 @@ static bool function_load_cb(void *user, const SdbKv *kv) {
+ 			}
+ 			noreturn = child->num.u_value ? true : false;
+ 			break;
++		case FUNCTION_FIELD_MANUAL_NAME:
++			function->manual_name = child->type == RZ_JSON_BOOLEAN && child->num.u_value;
++			break;
++		case FUNCTION_FIELD_MANUAL_TYPE:
++			function->manual_type = child->type == RZ_JSON_BOOLEAN && child->num.u_value;
++			break;
+ 		case FUNCTION_FIELD_BBS: {
+ 			if (child->type != RZ_JSON_ARRAY) {
+ 				break;
+@@ -1341,6 +1393,11 @@ static bool function_load_cb(void *user, const SdbKv *kv) {
+ 			break;
+ 	})
+ 
++	// projects from earlier releases have no marks, there the name itself has to tell
++	if (function->name && !has_automatic_name(function)) {
++		function->manual_name = true;
++	}
++
+ 	bool ret = true;
+ 	errno = 0;
+ 	function->addr = strtoull(sdbkv_key(kv), NULL, 0);
+@@ -1389,6 +1446,8 @@ RZ_API bool rz_serialize_analysis_functions_load(RZ_NONNULL Sdb *db, RZ_NONNULL
+ 	rz_key_parser_add(ctx.parser, "bp_frame", FUNCTION_FIELD_BP_FRAME);
+ 	rz_key_parser_add(ctx.parser, "bp_off", FUNCTION_FIELD_BP_OFF);
+ 	rz_key_parser_add(ctx.parser, "noreturn", FUNCTION_FIELD_NORETURN);
++	rz_key_parser_add(ctx.parser, "manual_name", FUNCTION_FIELD_MANUAL_NAME);
++	rz_key_parser_add(ctx.parser, "manual_type", FUNCTION_FIELD_MANUAL_TYPE);
+ 	rz_key_parser_add(ctx.parser, "bbs", FUNCTION_FIELD_BBS);
+ 	rz_key_parser_add(ctx.parser, "imports", FUNCTION_FIELD_IMPORTS);
+ 	rz_key_parser_add(ctx.parser, "vars", FUNCTION_FIELD_VARS);
+diff --git a/librz/arch/var.c b/librz/arch/var.c
+index c42cd91..eabf4c6 100644
+--- a/librz/arch/var.c
++++ b/librz/arch/var.c
+@@ -290,6 +290,10 @@ static RZ_OWN RzType *var_type_default(RzAnalysis *analysis, int size) {
+ 	return type;
+ }
+ 
++static bool set_by_hand(const RzAnalysisVar *var) {
++	return var->manual_name || var->manual_type;
++}
++
+ /**
+  * Given a stack variable, delete all other vars that have their addresses inside of its storage.
+  */
+@@ -321,6 +325,9 @@ RZ_API void rz_analysis_var_resolve_overlaps(RzAnalysisVar *var) {
+ 			continue;
+ 		}
+ 		st64 otheroff = other->storage.stack_off;
++		if (!var->manual_type && set_by_hand(other)) {
++			continue;
++		}
+ 		if (strcmp(var->name, other->name) && otheroff > varoff && otheroff < varoff + varsize) {
+ 			rz_analysis_var_delete(other);
+ 		}
+@@ -385,13 +392,31 @@ RZ_API RZ_BORROW RzAnalysisVar *rz_analysis_function_set_var(
+ 	return var;
+ }
+ 
++static RzAnalysisVar *add_detected_var(RzAnalysisFunction *fcn, RzAnalysisVarStorage *stor, const RzType *type, int size, const char *name) {
++	RzAnalysisVar *var = rz_analysis_function_get_var_at(fcn, stor);
++	if (var && set_by_hand(var)) {
++		return var;
++	}
++	void **it;
++	rz_pvector_foreach (&fcn->vars, it) {
++		var = *it;
++		// the old name of a renamed debug variable stays taken, as it is without the new name
++		if (var->manual_name && var->origin.kind == RZ_ANALYSIS_VAR_ORIGIN_DWARF && RZ_STR_EQ(var->origin.dw_var->prefer_name, name)) {
++			return NULL;
++		}
++	}
++	return rz_analysis_function_set_var(fcn, stor, type, size, name);
++}
++
+ static bool var_clean(RzAnalysisVar *var) {
+ 	void **it;
+ 	RzPVector *remove_plan = rz_pvector_new((RzPVectorFree)rz_analysis_var_delete);
+ 	rz_pvector_foreach (&var->fcn->vars, it) {
+ 		RzAnalysisVar *p = *it;
+ 		if (p->origin.kind == var->origin.kind) {
+-			if (RZ_STR_EQ(p->name, var->name) && rz_analysis_var_storage_equals(&p->storage, &var->storage)) {
++			// two places that only the running program knows are never equal
++			const bool is_same = var->origin.dw_var && p->origin.dw_var == var->origin.dw_var;
++			if (RZ_STR_EQ(p->name, var->name) && (is_same || rz_analysis_var_storage_equals(&p->storage, &var->storage))) {
+ 				goto beach;
+ 			}
+ 		} else {
+@@ -1367,7 +1392,7 @@ static void extract_stack_var(RzAnalysis *analysis, RzAnalysisFunction *fcn, RzA
+ 		if (varname) {
+ 			RzAnalysisVarStorage stor;
+ 			rz_analysis_var_storage_init_stack(&stor, stack_off);
+-			RzAnalysisVar *var = rz_analysis_function_set_var(fcn, &stor, vartype, size, varname);
++			RzAnalysisVar *var = add_detected_var(fcn, &stor, vartype, size, varname);
+ 			if (var) {
+ 				rz_analysis_var_set_access(var, reg, op->addr, rw, addend);
+ 			}
+@@ -1615,7 +1640,7 @@ RZ_API void rz_analysis_extract_rarg(RzAnalysis *analysis, RzAnalysisOp *op, RzA
+ 			}
+ 			RzAnalysisVarStorage stor;
+ 			rz_analysis_var_storage_init_reg(&stor, regname);
+-			rz_analysis_function_set_var(fcn, &stor, type, size, vname);
++			add_detected_var(fcn, &stor, type, size, vname);
+ 			(*count)++;
+ 			free(name);
+ 		}
+@@ -1648,7 +1673,7 @@ RZ_API void rz_analysis_extract_rarg(RzAnalysis *analysis, RzAnalysisOp *op, RzA
+ 			}
+ 			RzAnalysisVarStorage stor;
+ 			rz_analysis_var_storage_init_reg(&stor, regname);
+-			var = rz_analysis_function_set_var(fcn, &stor, type, size, vname);
++			var = add_detected_var(fcn, &stor, type, size, vname);
+ 			free(name);
+ 			(*count)++;
+ 		} else {
+@@ -1673,7 +1698,7 @@ RZ_API void rz_analysis_extract_rarg(RzAnalysis *analysis, RzAnalysisOp *op, RzA
+ 			char *vname = rz_str_dup("self");
+ 			RzAnalysisVarStorage stor;
+ 			rz_analysis_var_storage_init_reg(&stor, selfreg);
+-			RzAnalysisVar *newvar = rz_analysis_function_set_var(fcn, &stor, NULL, size, vname);
++			RzAnalysisVar *newvar = add_detected_var(fcn, &stor, NULL, size, vname);
+ 			if (newvar) {
+ 				rz_analysis_var_set_access(newvar, selfreg, op->addr, RZ_ANALYSIS_VAR_ACCESS_TYPE_READ, 0);
+ 			}
+@@ -1694,7 +1719,7 @@ RZ_API void rz_analysis_extract_rarg(RzAnalysis *analysis, RzAnalysisOp *op, RzA
+ 			char *vname = rz_str_dup("error");
+ 			RzAnalysisVarStorage stor;
+ 			rz_analysis_var_storage_init_reg(&stor, errorreg);
+-			RzAnalysisVar *newvar = rz_analysis_function_set_var(fcn, &stor, NULL, size, vname);
++			RzAnalysisVar *newvar = add_detected_var(fcn, &stor, NULL, size, vname);
+ 			if (newvar) {
+ 				rz_analysis_var_set_access(newvar, errorreg, op->addr, RZ_ANALYSIS_VAR_ACCESS_TYPE_READ, 0);
+ 			}
+diff --git a/librz/core/analysis_objc.c b/librz/core/analysis_objc.c
+index a819504..6f708e4 100644
+--- a/librz/core/analysis_objc.c
++++ b/librz/core/analysis_objc.c
+@@ -514,7 +514,7 @@ static void apply_selector_stub_at(RzCore *core, ut64 addr, ut32 size, char *sel
+ 	rz_flag_item_set_realname(core->flags, fi, rz_strf(name, "objc_msgSend$%s", selector));
+ 	// If there is already a function (e.g. from aa), rename it too
+ 	RzAnalysisFunction *fcn = rz_analysis_get_function_at(core->analysis, addr);
+-	if (fcn) {
++	if (fcn && !fcn->manual_name) {
+ 		rz_core_analysis_function_rename(core, addr, fi->name);
+ 	}
+ }
+diff --git a/librz/core/analysis_tp.c b/librz/core/analysis_tp.c
+index 9086d4f..698c3f5 100644
+--- a/librz/core/analysis_tp.c
++++ b/librz/core/analysis_tp.c
+@@ -71,7 +71,7 @@ static bool type_pos_hit(RzAnalysis *analysis, RzILTraceInstruction *instr_trace
+ }
+ 
+ static void var_rename(RzAnalysis *analysis, RzAnalysisVar *v, const char *name, ut64 addr) {
+-	if (!name || !v) {
++	if (!name || !v || v->manual_name) {
+ 		return;
+ 	}
+ 	if (!*name || !strcmp(name, "...")) {
+@@ -97,7 +97,7 @@ static void var_type_set_sign(RzAnalysis *analysis, RzAnalysisVar *var, bool sig
+ 	rz_return_if_fail(analysis && var);
+ 	RzTypeDB *typedb = rz_analysis_get_type_db(analysis);
+ 	// Check if it's integral number first
+-	if (rz_type_is_integral(typedb, var->type)) {
++	if (!var->manual_type && rz_type_is_integral(typedb, var->type)) {
+ 		rz_type_integral_set_sign(typedb, &var->type, sign);
+ 	}
+ }
+@@ -130,7 +130,7 @@ static void var_type_set(RzAnalysis *analysis, RzAnalysisVar *var, RZ_BORROW RzT
+ 	rz_return_if_fail(analysis && var && type);
+ 	RzTypeDB *typedb = rz_analysis_get_type_db(analysis);
+ 	// removing this return makes 64bit vars become 32bit
+-	if (rz_type_is_default(typedb, type) || rz_type_atomic_is_void(typedb, type)) {
++	if (var->manual_type || rz_type_is_default(typedb, type) || rz_type_atomic_is_void(typedb, type)) {
+ 		// default or void (not void* !) type
+ 		return;
+ 	}
+diff --git a/librz/core/canalysis.c b/librz/core/canalysis.c
+index 2642a7b..ee7b9d5 100644
+--- a/librz/core/canalysis.c
++++ b/librz/core/canalysis.c
+@@ -2411,7 +2411,10 @@ RZ_API int rz_core_analysis_all(RzCore *core) {
+ 			RZ_LOG_WARN("entry0 (0x%08" PFMT64x ") is not mapped or not executable.\n", item->offset);
+ 		} else {
+ 			rz_core_analysis_fcn(core, item->offset, -1, RZ_ANALYSIS_XREF_TYPE_NULL, depth - 1);
+-			rz_core_analysis_function_rename(core, item->offset, "entry0");
++			RzAnalysisFunction *fcn = rz_analysis_get_function_at(core->analysis, item->offset);
++			if (fcn && !fcn->manual_name) {
++				rz_core_analysis_function_rename(core, item->offset, "entry0");
++			}
+ 		}
+ 	} else {
+ 		rz_core_analysis_function_add(core, NULL, core->offset, false);
+@@ -3556,6 +3559,51 @@ RZ_API bool rz_core_analysis_function_rename(RzCore *core, ut64 addr, const char
+ 	return false;
+ }
+ 
++static bool is_name_free(RzCore *core, const RzAnalysisFunction *fcn, const char *name) {
++	const RzAnalysisFunction *other = rz_analysis_get_function_byname(core->analysis, name);
++	if (other && other != fcn) {
++		RZ_LOG_ERROR("core: another function is named %s\n", name);
++		return false;
++	}
++	return true;
++}
++
++/**
++ * \brief rename a function for the user. it keeps its signature, and later analysis passes keep the name
++ */
++RZ_API bool rz_core_analysis_function_rename_manual(RzCore *core, ut64 addr, const char *name) {
++	RzAnalysisFunction *fcn = rz_analysis_get_function_at(core->analysis, addr);
++	if (!fcn || !is_name_free(core, fcn, name)) {
++		return false;
++	}
++	// signatures are found by name, the ones from debug information without its prefix
++	RzTypeDB *typedb = rz_analysis_get_type_db(core->analysis);
++	const bool debug = rz_str_startswith(fcn->name, "dbg.") && !rz_type_func_exist(typedb, fcn->name);
++	char *key = debug ? rz_str_dup(fcn->name + 4) : rz_analysis_function_name_guess(typedb, fcn->name);
++	RzCallable *callable = key ? rz_type_func_get(typedb, key) : NULL;
++	// without a return type it is a guess from the variables, which can still change
++	const bool guess = callable && !callable->ret && !debug && !fcn->has_debuginfo;
++	callable = callable && !guess ? rz_type_callable_clone(callable) : NULL;
++	free(key);
++	const bool renamed = rz_core_analysis_function_rename(core, addr, name);
++	fcn->manual_name |= renamed;
++	if (!callable || !renamed) {
++		if (callable) {
++			rz_type_callable_free(callable);
++		}
++		return renamed;
++	}
++	if (fcn->manual_type) {
++		rz_type_func_delete(typedb, fcn->name);
++	}
++	free(callable->name);
++	callable->name = rz_str_dup(fcn->name);
++	if (!rz_type_func_save(typedb, callable)) {
++		rz_type_callable_free(callable);
++	}
++	return true;
++}
++
+ RZ_API bool rz_core_analysis_function_add(RzCore *core, const char *name, ut64 addr, bool analyze_recursively) {
+ 	int depth = rz_config_get_i(core->config, "analysis.depth");
+ 	RzAnalysisOptions *aopt = rz_analysis_get_options(core->analysis);
+@@ -3635,9 +3683,13 @@ RZ_API bool rz_core_analysis_function_add(RzCore *core, const char *name, ut64 a
+ 			}
+ 		}
+ 	}
+-	if (RZ_STR_ISNOTEMPTY(name) && !rz_core_analysis_function_rename(core, addr, name)) {
+-		RZ_LOG_ERROR("core: cannot find function at 0x%08" PFMT64x "\n", addr);
+-		return false;
++	if (RZ_STR_ISNOTEMPTY(name)) {
++		if (!rz_core_analysis_function_rename(core, addr, name)) {
++			RZ_LOG_ERROR("core: cannot find function at 0x%08" PFMT64x "\n", addr);
++			return false;
++		}
++		fcn = rz_analysis_get_function_at(core->analysis, addr);
++		fcn->manual_name |= !strcmp(fcn->name, name);
+ 	}
+ 	rz_core_analysis_propagate_noreturn(core, addr);
+ 	rz_core_analysis_flag_every_function(core);
+@@ -4017,6 +4069,7 @@ RZ_IPI bool rz_core_analysis_var_rename(RzCore *core, const char *name, const ch
+ 		RZ_LOG_ERROR("core: invalid var name (%s)\n", newname);
+ 		goto beach;
+ 	}
++	v1->manual_name = true;
+ 	ret = true;
+ beach:
+ 	rz_analysis_op_free(op);
+@@ -5314,11 +5367,12 @@ RZ_IPI bool rz_core_analysis_function_set_signature(RzCore *core, RzAnalysisFunc
+ 	}
+ 	// TODO: move this into rz_analysis_function_set_type_str()
+ 	if (strcmp(fcn->name, fcnname)) {
+-		(void)rz_core_analysis_function_rename(core, fcn->addr, fcnname);
++		(void)rz_core_analysis_function_rename_manual(core, fcn->addr, fcnname);
+ 		fcn = rz_analysis_get_fcn_in(core->analysis, fcn->addr, -1);
+ 	}
+ 	if (fcn) {
+ 		res = rz_analysis_function_set_type_str(core->analysis, fcn, fcnstr);
++		fcn->manual_type |= res;
+ 	}
+ err:
+ 	free(fcnname);
+@@ -6400,11 +6454,12 @@ RZ_API bool rz_core_analysis_rename(RZ_NONNULL RzCore *core, RZ_NONNULL const ch
+ 	bool result = false;
+ 	if (var) {
+ 		result = rz_analysis_var_rename(var, name, true);
++		var->manual_name |= result;
+ 	} else if (tgt_addr != UT64_MAX) {
+ 		RzAnalysisFunction *fcn = rz_analysis_get_function_at(core->analysis, tgt_addr);
+ 		RzFlagItem *f = rz_flag_get_i(core->flags, tgt_addr);
+ 		if (fcn) {
+-			result = rz_core_analysis_function_rename(core, tgt_addr, name);
++			result = rz_core_analysis_function_rename_manual(core, tgt_addr, name);
+ 		} else if (f) {
+ 			result = rz_flag_rename(core->flags, f, name);
+ 		} else {
+diff --git a/librz/core/cmd/cmd_analysis.c b/librz/core/cmd/cmd_analysis.c
+index 08b2719..9f18db3 100644
+--- a/librz/core/cmd/cmd_analysis.c
++++ b/librz/core/cmd/cmd_analysis.c
+@@ -2639,6 +2639,7 @@ RZ_IPI RzCmdStatus rz_analysis_function_vars_type_handler(RzCore *core, int argc
+ 		free(error_msg);
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
++	v->manual_type = true;
+ 	rz_analysis_var_set_type(v, v_type, true);
+ 	return RZ_CMD_STATUS_OK;
+ }
+@@ -2936,7 +2937,11 @@ RZ_IPI RzCmdStatus rz_analysis_function_vars_stack_handler(RzCore *core, int arg
+ 		}
+ 		RzAnalysisVarStorage stor;
+ 		rz_analysis_var_storage_init_stack(&stor, delta);
+-		rz_analysis_function_set_var(fcn, &stor, var_type, 4, varname);
++		RzAnalysisVar *var = rz_analysis_function_set_var(fcn, &stor, var_type, 4, varname);
++		if (var) {
++			var->manual_name = var->manual_type = true;
++			rz_analysis_var_resolve_overlaps(var);
++		}
+ 		rz_type_free(var_type);
+ 	}
+ 	return RZ_CMD_STATUS_OK;
+@@ -2993,7 +2998,10 @@ RZ_IPI RzCmdStatus rz_analysis_function_vars_regs_handler(RzCore *core, int argc
+ 		}
+ 		RzAnalysisVarStorage stor;
+ 		rz_analysis_var_storage_init_reg(&stor, i->name);
+-		rz_analysis_function_set_var(fcn, &stor, var_type, 4, varname);
++		RzAnalysisVar *var = rz_analysis_function_set_var(fcn, &stor, var_type, 4, varname);
++		if (var) {
++			var->manual_name = var->manual_type = true;
++		}
+ 		rz_type_free(var_type);
+ 	}
+ 	return RZ_CMD_STATUS_OK;
+@@ -4285,7 +4293,7 @@ exit:
+ }
+ 
+ RZ_IPI RzCmdStatus rz_analysis_function_rename_handler(RzCore *core, int argc, const char **argv) {
+-	return rz_core_analysis_function_rename(core, core->offset, argv[1]) ? RZ_CMD_STATUS_OK : RZ_CMD_STATUS_ERROR;
++	return bool2status(rz_core_analysis_function_rename_manual(core, core->offset, argv[1]));
+ }
+ 
+ RZ_IPI RzCmdStatus rz_analysis_function_autoname_handler(RzCore *core, int argc, const char **argv) {
+diff --git a/librz/core/ctypes.c b/librz/core/ctypes.c
+index 37e1f83..d965b85 100644
+--- a/librz/core/ctypes.c
++++ b/librz/core/ctypes.c
+@@ -759,12 +759,14 @@ static void resolve_global_var_types(RzCore *core, ut64 at, struct GVTAnalysisCo
+ 		// var int local_e0h --> var struct foo
+ 		if (!*resolved) {
+ 			*resolved = true;
+-			rz_analysis_var_set_type(ctx->var, vtpath->root, true);
+ 			const char *tname = rz_type_identifier(vtpath->root);
+-			if (tname) {
++			if (tname && !ctx->var->manual_name) {
+ 				rz_analysis_var_rename(ctx->var, tname, false);
+ 			}
+-			vtpath->root = NULL;
++			if (!ctx->var->manual_type) {
++				rz_analysis_var_set_type(ctx->var, vtpath->root, true);
++				vtpath->root = NULL;
++			}
+ 		}
+ 	} else if (stpaths && rz_list_length(stpaths)) {
+ 		RzTypePathTuple *stpath = rz_list_last_val(stpaths);
+diff --git a/librz/core/devirtualize_cxx.c b/librz/core/devirtualize_cxx.c
+index 7fdcd7f..fe9d44b 100644
+--- a/librz/core/devirtualize_cxx.c
++++ b/librz/core/devirtualize_cxx.c
+@@ -365,6 +365,10 @@ static void add_class_name_to_var(CppVariable *var, const char *name) {
+  * \brief labels the type of the variable with appropriate class name
+  */
+ static void define_and_mark_variable(RzAnalysis *analysis, RzTaintState *state, const CppVariable *var) {
++	RzAnalysisVar *v = rz_analysis_function_get_var_byname(state->var_book->function, var->name);
++	if (v && v->manual_type) {
++		return;
++	}
+ 	RzList *class_names = var->class_names;
+ 	ut64 len = rz_list_length(class_names);
+ 	char *class_name = rz_list_get_n(class_names, 0);
+@@ -385,7 +389,6 @@ static void define_and_mark_variable(RzAnalysis *analysis, RzTaintState *state,
+ 	if (len == 1) {
+ 		RzBaseType *base_type = rz_type_db_get_struct(typedb, class_name);
+ 		var_type = rz_type_pointer_of_base_type(typedb, base_type, false);
+-		RzAnalysisVar *v = rz_analysis_function_get_var_byname(state->var_book->function, var->name);
+ 		rz_analysis_var_set_type(v, var_type, true);
+ 		return;
+ 	}
+@@ -425,7 +428,6 @@ static void define_and_mark_variable(RzAnalysis *analysis, RzTaintState *state,
+ 	}
+ 
+ 	var_type = rz_type_identifier_of_base_type(typedb, base_type, false);
+-	RzAnalysisVar *v = rz_analysis_function_get_var_byname(state->var_book->function, var->name);
+ 	rz_analysis_var_set_type(v, var_type, true);
+ }
+ 
+diff --git a/librz/include/rz_analysis.h b/librz/include/rz_analysis.h
+index 7cd8175..331fd1b 100644
+--- a/librz/include/rz_analysis.h
++++ b/librz/include/rz_analysis.h
+@@ -174,6 +174,8 @@ typedef struct rz_analysis_function_t {
+ 	bool has_debuginfo : 1; ///< true if function has debug informations
+ 	bool bp_frame : 1;
+ 	bool is_noreturn : 1; // true if function does not return
++	bool manual_name : 1; ///< named by the user, later passes keep the name
++	bool manual_type : 1; ///< signature set by the user, later passes keep the parameters
+ 	int argnum; // number of arguments;
+ 	RzPVector /*<RzAnalysisBlock *>*/ *bbs;
+ 	RzAnalysisFcnMeta meta;
+@@ -753,6 +755,8 @@ typedef struct rz_analysis_var_t {
+ 			RzAnalysisDwarfVariable *dw_var; ///< Variable description from DWARF
+ 		};
+ 	} origin; ///< Origin of the variable, i.e. DWARF, PDB, OMF
++	bool manual_name; ///< named by the user, later passes keep the name
++	bool manual_type; ///< type set by the user, later passes keep it
+ } RzAnalysisVar;
+ 
+ /**
+diff --git a/librz/include/rz_core.h b/librz/include/rz_core.h
+index e4704e4..67f03f4 100644
+--- a/librz/include/rz_core.h
++++ b/librz/include/rz_core.h
+@@ -834,6 +834,7 @@ RZ_API void rz_core_analysis_resolve_jumps(RZ_NONNULL RzCore *core);
+ RZ_API bool rz_core_analysis_refs(RZ_NONNULL RzCore *core, size_t nbytes);
+ RZ_API void rz_core_analysis_flag_every_function(RzCore *core);
+ RZ_API bool rz_core_analysis_function_rename(RzCore *core, ut64 addr, const char *_name);
++RZ_API bool rz_core_analysis_function_rename_manual(RzCore *core, ut64 addr, const char *name);
+ RZ_API bool rz_core_analysis_function_add(RzCore *core, const char *name, ut64 addr, bool analyze_recursively);
+ RZ_API int rz_core_analysis_fcn(RzCore *core, ut64 at, ut64 from, int reftype, int depth);
+ RZ_API RZ_OWN char *rz_core_analysis_function_autoname(RZ_NONNULL RzCore *core, RZ_NONNULL RzAnalysisFunction *fcn);
+diff --git a/librz/sign/flirt.c b/librz/sign/flirt.c
+index 0d82b60..aaa59d3 100644
+--- a/librz/sign/flirt.c
++++ b/librz/sign/flirt.c
+@@ -357,7 +357,7 @@ static bool check_crc16(const RzFlirtModule *module, ut8 *b, ut32 b_size) {
+ }
+ 
+ static bool try_rename_function(RzAnalysis *analysis, RzAnalysisFunction *fcn, const char *name) {
+-	if (fcn->type == RZ_ANALYSIS_FCN_TYPE_SYM) {
++	if (fcn->type == RZ_ANALYSIS_FCN_TYPE_SYM || fcn->manual_name) {
+ 		// do not rename if is a symbol but check if
+ 		// another function has the same name
+ 		return !rz_analysis_function_exists_with_name(analysis, name);

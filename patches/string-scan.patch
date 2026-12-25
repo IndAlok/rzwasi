@@ -1,0 +1,68 @@
+diff --git a/librz/util/str_search.c b/librz/util/str_search.c
+index 2fe5f4a..47ac729 100644
+--- a/librz/util/str_search.c
++++ b/librz/util/str_search.c
+@@ -442,7 +442,24 @@ error:
+ 	return NULL;
+ }
+ 
++// no encoding can start a string at a zero byte that has seven more behind it.
++static inline ut64 count_blank(const ut8 *buf, ut64 size) {
++	ut64 n = 0;
++	while (n + 8 <= size && !rz_read_le64(buf + n)) {
++		n += 8;
++	}
++	return n ? n - 7 : 0;
++}
++
++// little endian text has a zero right after its first character.
++static inline bool can_be_wide_le(const ut8 *buf, ut64 size) {
++	return size > 5 && (!buf[1] || !buf[2] || !buf[3] || !buf[4]);
++}
++
+ static inline bool can_be_utf16_le(const ut8 *buf, ut64 size) {
++	if (!can_be_wide_le(buf, size)) {
++		return false;
++	}
+ 	int rc = rz_utf8_decode(buf, size, NULL, true);
+ 	if (!rc || (size - rc) < 5) {
+ 		return false;
+@@ -459,6 +476,9 @@ static inline bool can_be_utf16_be(const ut8 *buf, ut64 size) {
+ }
+ 
+ static inline bool can_be_utf32_le(const ut8 *buf, ut64 size) {
++	if (!can_be_wide_le(buf, size)) {
++		return false;
++	}
+ 	int rc = rz_utf8_decode(buf, size, NULL, true);
+ 	if (!rc || (size - rc) < 5) {
+ 		return false;
+@@ -530,6 +550,14 @@ static int scan_strings_raw(const ut8 *buf, RzList /*<RzDetectedString *>*/ *lis
+ 	while (needle < start_before && !(opt->max_matches && (size_t)count >= opt->max_matches)) {
+ 		ptr = buf + needle - from;
+ 		size = to - needle;
++		if (type == RZ_STRING_ENC_GUESS && opt->min_str_length) {
++			ut64 blank = count_blank(ptr, RZ_MIN(size, start_before - needle + 8));
++			if (blank) {
++				needle += blank;
++				skip_ibm037 = skip_ibm037 > blank ? skip_ibm037 - blank : 0;
++				continue;
++			}
++		}
+ 		--skip_ibm037;
+ 		if (type == RZ_STRING_ENC_GUESS) {
+ 			test_false_positives = true;
+diff --git a/librz/util/unicode.c b/librz/util/unicode.c
+index 2b91af9..1b37f4c 100644
+--- a/librz/util/unicode.c
++++ b/librz/util/unicode.c
+@@ -24,6 +24,9 @@ static bool bin_search_range(RzCodePoint cp, const RzUnicodeRangeTable table, si
+ 	size_t low = 0;
+ 	size_t hi = table_size - 1;
+ 
++	if (cp < table[0].from) {
++		return false;
++	}
+ 	do {
+ 		size_t mid = (low + hi) >> 1;
+ 		if (cp >= table[mid].from && cp <= table[mid].to) {
