@@ -68,7 +68,7 @@ again() {
         "$RZWEB_FIXTURES"/{functions.elf,tiny,pe64.exe} >> "$reports/$name.jsonl" || failed=1
     options+=("$option" "$reports/$name.jsonl")
 }
-# a prefix of build.sh --native with its own driver. what still differs from it comes from the browser and not from a patch.
+# a prefix of build.sh --patched with its own driver. what still differs from it comes from the browser and not from a patch.
 if [[ -n ${RZWEB_PATCHED:-} ]]; then
     again patched "$RZWEB_PATCHED/bin/rizin" --patched
 fi
