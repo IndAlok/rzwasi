@@ -61,10 +61,10 @@ git clone https://github.com/IndAlok/rzwasi
 cd rzwasi
 
 ./setup.sh install
-source ~/.emsdk/emsdk_env.sh
-
-./build.sh
+(source ~/.emsdk/emsdk_env.sh && ./build.sh)
 ```
+
+the brackets keep the older node of emscripten out of your shell.
 
 The compiled artifacts are written to `dist/`. Ship `rizin.js` and `rizin.wasm` together with `manifest.json`. The manifest records the Rizin source commit, selected variant, installed data files, sizes and SHA-256 digests. Each `.wasm` file carries the installed databases it needs in a section named `rizin-data`, and its glue mounts them in MEMFS before the program starts. A page with its own `Module.instantiateWasm` hands the compiled module to the callback as second argument, because the glue reads the section from it. The standalone helper programs use their own glue.
 

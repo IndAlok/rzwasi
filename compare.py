@@ -121,7 +121,8 @@ def without_data(dist, manifest, folder):
     folder.mkdir()
     module = split_section((dist / 'rizin.wasm').read_bytes())[1] + data_section({})
     Path(folder, 'rizin.wasm').write_bytes(module)
-    Path(folder, 'rizin.js').symlink_to(dist / 'rizin.js')
+    # a copy, because node follows a link and takes the module beside the original.
+    Path(folder, 'rizin.js').write_bytes((dist / 'rizin.js').read_bytes())
     assets = {'rizin.js': manifest['assets']['rizin.js'], 'rizin.wasm': dict(bytes=len(module), sha256=digest(module))}
     Path(folder, 'manifest.json').write_text(json.dumps(dict(manifest, assets=assets)))
     return folder
