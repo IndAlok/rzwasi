@@ -11,10 +11,10 @@ import unittest
 from unittest.mock import patch
 
 from commands import BYTES, GIVEN, LATE, MARKS, SETUP, SKIP, SKIPPED, calls, compare, leftover, plan
-from compare import JSDEC, SETTINGS, Answer, Engines, Step, compare_projects, complete, debug, digest, expected, frames, hollow, judge
-from compare import opened, renamed, rows, run, settings, settle, through_project, untyped, widened, written
-from fixtures import MADE_BY, NAMES
-from matrix import accept, answered, changes, count, gaps, load, resolve, summary, write_tables
+from compare import JSDEC, REGISTER, SETTINGS, STAGES, Answer, Engines, Step, compare_projects, complete, debug, digest, expected, facts, frames, hollow, judge
+from compare import as_released, opened, renamed, rows, run, schedule, settings, settle, through_project, untyped, widened, written
+from fixtures import FACTS, MADE_BY, NAMES, STARTED
+from matrix import accept, answered, changes, count, gaps, load, owners, resolve, stale, strays, summary, write_differences, write_tables
 
 HERE = Path(__file__).resolve().parent
 
@@ -194,7 +194,7 @@ const mod = module.exports = {
             engines.adapter(HERE / 'VERSION', ['a', 'fail'])
 
     def test_a_project_that_is_not_saved_fails(self):
-        engines = SimpleNamespace(official=official, browser=lambda *_: [Answer(0, b'')],
+        engines = SimpleNamespace(patched=False, official=official, refusal=lambda *_: None, browser=lambda *_: [Answer(0, b'')],
                                   with_status=lambda answers, _, commands: answers[:len(commands)])
         with self.assertRaisesRegex(ValueError, 'did not save'):
             list(through_project(engines, 'resume', HERE / 'VERSION', [Step('aa', 'aa', 'aa')], [], {}))
@@ -210,11 +210,13 @@ class ReleaseTests(unittest.TestCase):
                 Path(folder, name).touch()
             assets = dict.fromkeys(('rizin.js', 'rizin.wasm'), dict(sha256=digest(b'')))
             manifest = dict(version='0.9.1', source='c3a9', variant='stock', assets=assets)
-            for release, wrong, message in [('0' * 64, {}, 'not the program of the official'), (digest(program.read_bytes()), dict(source='d4'), 'different sources'),
-                                            (digest(program.read_bytes()), dict(version='0.9.0'), 'different sources')]:
+            for release, patched, wrong, message in [
+                    ('0' * 64, False, {}, 'not the program of the official'), (digest(program.read_bytes()), True, {}, 'is the program of the official'),
+                    ('0' * 64, True, dict(source='d4'), 'different sources'), (digest(program.read_bytes()), False, dict(source='d4'), 'different sources'),
+                    (digest(program.read_bytes()), False, dict(version='0.9.0'), 'different sources')]:
                 Path(dist, 'manifest.json').write_text(json.dumps(dict(manifest, **wrong)))
                 with self.subTest(message=message), patch('compare.RELEASE', release), self.assertRaisesRegex(ValueError, message):
-                    Engines(program, dist)
+                    Engines(program, dist, patched)
 
 
 class RunTests(unittest.TestCase):
@@ -250,7 +252,7 @@ class SettingTests(unittest.TestCase):
 
     def outcomes(self, *ignored):
         names = json.dumps([dict(name=name, flags=flags, options=options) for name, (flags, _, options) in self.listed.items()])
-        engines = SimpleNamespace(with_status=lambda answers, *_: answers, browser=lambda _, commands: self.answers(commands, ignored),
+        engines = SimpleNamespace(patched=False, with_status=lambda answers, *_: answers, browser=lambda _, commands: self.answers(commands, ignored),
                                   official=lambda _, commands: [Answer(None, names.encode())] if commands == ['elJ'] else self.answers(commands))
         return {(row['stage'], row['cmd'][2:]): row['status'] for row in settings(engines, Path('tiny'), {})}
 
@@ -270,6 +272,7 @@ class DebugTests(unittest.TestCase):
                      'aflj': f'[{{"name":"{name}","offset":{at}}}]\n'}
             return [Answer(None, texts.get(command, f'{name} at {at:#x}\n').encode()) for command in commands]
         engines = SimpleNamespace(
+            patched=False,
             official=lambda _, commands, options=(): answers(commands, 'area.c', *((0x901106, 'sym.area') if options else (0x401106, 'dbg.area'))),
             browser=lambda _, commands, base=None: answers(commands, *(('area.c', 0x901106, name) if base else (path, 0x401106, 'dbg.area'))))
         return [(row['stage'], row['cmd']) for row in debug(engines, Path('dwarf4'), {}) if row['status'] == 'different']
@@ -344,11 +347,27 @@ class ProjectTests(unittest.TestCase):
         marked = SAVED.replace('"main",', '"main","manual_name":true,')
         for again, status in [(marked, 'equal'), (SAVED, 'different')]:
             projects = [Answer(0, text.encode()) for text in (marked, again)]
-            engines = SimpleNamespace(official=official, project=lambda answer: answer.text.decode(),
+            engines = SimpleNamespace(patched=False, official=official, refusal=lambda *_: None, project=lambda answer: answer.text.decode(),
                                       browser=lambda _, commands: [projects.pop(0) if cmd.startswith('@project') else Answer(0, b'') for cmd in commands],
                                       with_status=lambda answers, _, commands, *options: answers[:len(commands)])
             found = list(through_project(engines, 'edits', HERE / 'VERSION', [Step('aa', 'aa', 'aa')], [], {}, [('main', 'manual_name')]))
             self.assertEqual([row['status'] for row in found if row['cmd'] == 'Ps'], ['equal', status])
+
+    def test_a_project_the_release_refuses_is_compared_with_the_answers_before(self):
+        for shown, status in [(b'one', 'equal'), (b'two', 'different')]:
+            engines = SimpleNamespace(patched=False, official=lambda *args: [answer._replace(text=answer.text or b'one') for answer in official(*args)],
+                                      project=lambda answer: answer.text.decode(), refusal=lambda *_: b'exit status -11',
+                                      browser=lambda _, commands: [Answer(0, SAVED.encode() if cmd.startswith('@project') else shown) for cmd in commands],
+                                      with_status=lambda answers, _, commands, *options: answers[:len(commands)])
+            found = list(through_project(engines, 'resume', HERE / 'VERSION', [Step('aa', 'aa', 'aa')], [Step('restored', 'afl', 'afl')],
+                                         {('restored', 'Poo'): ('exit status -11', 'The release crashes')}))
+            self.assertEqual([(row['cmd'], row['status']) for row in found if row['stage'] == 'restored'],
+                             [('Poo', 'expected'), ('Ps', 'equal'), ('afl', status)])
+
+    def test_imports_are_no_functions_without_an_answer(self):
+        functions = [dict(offset=1, nbbs=0), dict(offset=2, nbbs=1)]
+        steps = [step for step in schedule('tiny', dict.fromkeys(STAGES, functions)) if step.command.startswith('pdfj @') and step.stage == 'aa']
+        self.assertEqual([step[1:] for step in steps], [('pdfj @ functions', 'pdfj @ 0x2'), ('pdfj @ imports', 'pdfj @ 0x1')])
 
     def test_a_renamed_function_keeps_its_debug_information(self):
         steps = [Step('renamed', 'afl', 'afl'), Step('linked', 'pdf', 'pdf')]
@@ -374,6 +393,14 @@ class ProjectTests(unittest.TestCase):
             marked = named[0].replace(f'"{name}",', f'"{name}","manual_name":true,'), '90'
             self.assertEqual(settle(leftover(named, marked, before, before), 'inc manual_name', 'named')['status'], status)
             self.assertEqual(leftover(named, marked, named, named)['status'], 'different')
+
+    def test_a_native_program_with_the_patches_has_the_marks_too(self):
+        text = SAVED.replace('"main",', '"main","manual_name":true,')
+        plain, marked = (SAVED, '90'), (text, '90')
+        self.assertEqual((as_released(text, SAVED), as_released(text, text)), (SAVED, text))
+        for native, browser, status in [(marked, marked, 'equal'), (marked, plain, 'different'), (plain, marked, 'different')]:
+            self.assertEqual(leftover(native, browser, plain, plain, True)['status'], status)
+        self.assertEqual(leftover(plain, plain, marked, marked, True)['status'], 'equal')
 
 
 class ExampleTests(unittest.TestCase):
@@ -424,7 +451,7 @@ class ExampleTests(unittest.TestCase):
                 text = project if word == '@project' else {BYTES: b'90\n', 'tfj': b'[]'}.get(command) or said.get(command, b'')
                 yield Answer(2 * (command in failed), text)
         official, driver, browser = said
-        engines = SimpleNamespace(official=lambda _, commands: list(answers(commands, official)), jsdec=jsdec,
+        engines = SimpleNamespace(patched=False, official=lambda _, commands: list(answers(commands, official)), jsdec=jsdec,
                                   adapter=lambda _, commands: list(answers(commands, driver)),
                                   browser=lambda _, commands: list(answers(commands, browser, ignored, failed)),
                                   project=lambda answer: answer.text.decode())
@@ -539,11 +566,44 @@ class BaselineTests(unittest.TestCase):
                                 for name in ('tiny', 'raw.bin')]
         with TemporaryDirectory() as folder:
             path = Path(folder, 'expected.json')
-            path.write_text('{"old": {}}')
+            entry = dict(owner='wasm32', review='0.9.2')
+            path.write_text(json.dumps({'another opcode': dict(entry, answers={})}))
             accept(load(found)[0], self.manifest, 'another opcode', '^raw.bin, session', path)
-            self.assertEqual(json.loads(path.read_text()), {'old': {}, 'another opcode': {'reports': {'raw.bin': {'aa': {'pd 8': 'nop'}}}}})
-            accept(load(found)[0], self.manifest, 'more', '.', path)
+            self.assertEqual(json.loads(path.read_text()), {'another opcode': dict(entry, answers={'reports': {'raw.bin': {'aa': {'pd 8': 'nop'}}}})})
+            # who looks at it again is written by hand.
+            self.assertRaisesRegex(ValueError, 'owner, review', accept, load(found)[0], self.manifest, 'more', '.', path)
+            accept(load(found)[0], self.manifest, 'another opcode', '.', path)
             self.assertNotIn('tiny', path.read_text())
+
+    def test_accepted_differences_come_up_for_review(self):
+        rows, _ = load(lines(CELLS) + [json.dumps(dict(name='tiny', suite='own', stage='open', cmd='te', status='expected', reason='half an enum',
+                                                       first=['te sum', 'line 2', 'one', 'two']))])
+        entry = lambda review, answers={}: dict(owner='report-text', review=review, answers=answers)
+        register = {'half an enum': entry('0.10.0'), 'gone': entry('0.9.2'), 'decompiler': entry('0.9.2', {'commands with jsdec': {}})}
+        self.assertEqual(list(stale(rows, register, '0.9.1')), ['no report differs any more, report-text: gone'])
+        self.assertEqual([line[:20] for line in stale(rows, register, '0.10.0')], ['due for review since'] * 3)
+        with TemporaryDirectory() as folder:
+            path = Path(folder, 'differences.csv')
+            write_differences(rows, register, path)
+            self.assertEqual(path.read_text().splitlines()[1:], ['half an enum,report-text,0.10.0,,tiny,own,open,te,te sum line 2,one,two'])
+
+    def test_a_native_program_with_the_patches_shows_the_cause(self):
+        fact = json.dumps(dict(name='tiny', suite='facts', stage='native', cmd='entry', status='expected', reason='both wrong', first=['stated and read', '1', '2']))
+        row = lambda cmd, status, **more: json.dumps(dict(name='tiny', suite='own', stage='open', cmd=cmd, status=status, **more))
+        rows, _ = load(lines(CELLS) + [fact, row('te', 'expected', reason='half an enum'), row('e', 'expected', reason='another user'), row('fl', 'equal')])
+        register = {reason: dict(owner=owner, review='0.10.0', answers={}) for reason, owner in
+                    [('half an enum', 'report-text'), ('another user', 'browser'), ('both wrong', 'release')]}
+        same = load(lines(CELLS) + [row('te', 'equal'), row('e', 'different'), row('fl', 'equal')])[0]
+        other = load(lines(CELLS) + [row('te', 'different'), row('e', 'equal'), row('fl', 'different', first=['line 1', 'a', 'b'])])[0]
+        self.assertEqual((list(strays(rows, same)), list(owners(rows, register, same))), ([], []))
+        self.assertEqual(list(strays(rows, other)), ["tiny, own, open, fl: only the native program with the patches differs, ['line 1', 'a', 'b']"])
+        self.assertEqual(list(owners(rows, register, other)), ['the cause is not browser but patch: another user', 'the cause is not report-text but browser: half an enum'])
+        with TemporaryDirectory() as folder:
+            path = Path(folder, 'differences.csv')
+            write_differences(rows, register, path, same)
+            self.assertEqual([line.split(',')[:4] for line in path.read_text().splitlines()[1:]],
+                             [['both wrong', 'release', '0.10.0', 'release'], ['half an enum', 'report-text', '0.10.0', 'patch'],
+                              ['another user', 'browser', '0.10.0', 'browser']])
 
     def test_tables(self):
         with TemporaryDirectory() as folder:
@@ -561,6 +621,21 @@ class CommittedTests(unittest.TestCase):
             self.assertEqual(fixture['madeBy'], list(MADE_BY.get(name, ('cc', 'binutils'))))
         self.assertEqual(set(self.baseline['samples']['matrix'].split()), NAMES)
 
+    def test_every_sample_states_its_facts(self):
+        self.assertEqual(FACTS.keys(), NAMES)
+        self.assertLessEqual(STARTED, NAMES - {name for name, made in MADE_BY.items() if not made})
+
+    def test_facts_are_checked_in_both_engines(self):
+        names = FACTS['parts.elf'][4]
+        texts = lambda bits: [Answer(0, json.dumps(value).encode()) for value in
+                              (dict(arch='x86', bits=bits, endian='LE'), [dict(vaddr=0x400200)],
+                               [dict(name=name, type='FUNC') for name in names])]
+        engines = lambda bits: SimpleNamespace(patched=False, official=lambda *_: texts(64), browser=lambda *_: texts(bits))
+        outcome = lambda bits: [(row['stage'], row['cmd']) for row in facts(engines(bits), Path('parts.elf'), {}) if row['status'] == 'different']
+        self.assertEqual((outcome(64), outcome(32)), ([], [('package', 'bits')]))
+        with patch.dict('compare.FACTS', {'parts.elf': (*FACTS['parts.elf'][:4], ('gone',))}):
+            self.assertEqual(outcome(64), [('native', 'functions'), ('package', 'functions')])
+
     def test_loader_reports_have_data(self):
         opened = self.baseline['answers']['reports']['open']
         for sample, command in [('answer.class', 'icj'), ('answer.class', 'icft'), ('fixture.nes', 'imj'), ('fixture.nes', 'imt'),
@@ -570,13 +645,16 @@ class CommittedTests(unittest.TestCase):
                 self.assertIn(sample, resolve(opened[command], NAMES))
 
     def test_recorded_answers_belong_to_written_samples(self):
-        recorded = json.loads((HERE / 'expected.json').read_text())
-        self.assertIn(MARKS, recorded)
-        for reason, suites in recorded.items():
+        self.assertIn(MARKS, REGISTER)
+        patches = {re.sub(r'^rizin-[\d.]+-|\.patch$', '', name) for name in (HERE / 'patches/series').read_text().split()}
+        for reason, entry in REGISTER.items():
             self.assertTrue(reason and not reason.endswith('.'))
-            for samples in suites.values():
+            self.assertLessEqual(set(entry['owner'].split(', ')), patches | {'browser', 'release'}, reason)
+            self.assertRegex(entry['review'], r'^\d+\.\d+\.\d+$')
+            for samples in entry['answers'].values():
                 for name, stages in samples.items():
-                    self.assertEqual(MADE_BY[name], ())
+                    # the facts of a compiled sample follow from its source.
+                    self.assertTrue(MADE_BY[name] == () or stages.keys() <= {'native', 'package'})
                     self.assertTrue(all(answers and all(isinstance(text, str) for text in answers.values()) for answers in stages.values()))
 
 

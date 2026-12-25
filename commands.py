@@ -13,7 +13,7 @@ from shutil import copyfile
 import sys
 from tempfile import TemporaryDirectory
 
-from compare import Answer, Engines, as_released, complete, expected, first_line, judge, marked, run, same_status, settle, too_slow, unlike, written
+from compare import Answer, Engines, as_released, expected, first_line, judge, marked, run, same_status, settle, too_slow, unlike, whole, written
 
 BYTES = 'p8 0x100 @ entry0'
 # the native side runs on this machine, so nothing here may reach the host, a process or the network.
@@ -143,7 +143,7 @@ def plan(records, skip=lambda call: False):
 MARKS = 'What a person names or types is marked, so that another analysis keeps it'
 
 
-def leftover(native, browser, native_before, browser_before):
+def leftover(native, browser, native_before, browser_before, patched=False):
     """compare (project, bytes) after a call that printed nothing. a difference counts for the call that made it, and its lines
     are the answer. when only marks differ, the new ones are."""
     before, after = (Counter(unlike('\n'.join(theirs), '\n'.join([as_released(mine[0], theirs[0]), mine[1]])))
@@ -152,7 +152,7 @@ def leftover(native, browser, native_before, browser_before):
         theirs, mine = ('\n'.join(line[1:] for line in new if line[0] == side).encode() for side in '-+')
         return dict(status='different', first=first_line(theirs, mine), answer=written(['\n'.join(new).encode()]))
     before, after = (marked(text) for text, _ in (browser_before, browser))
-    if before != after:
+    if before != after and not (patched and marked(native[0]) == after):
         return dict(status='different', first=['marks', before, after], answer=written(' '.join(mark).encode() for mark in after))
     return dict(status='unavailable' if native == native_before else 'equal')
 
@@ -183,14 +183,14 @@ def compare(group, every, engines, sample, recorded):
                 reference, answer = (Answer(item.status, b'\n'.join(sorted(item.text.split()))) for item in (reference, answer))
             if saves[at]:
                 next(theirs)
-                native = complete(plain(Path(folder, str(at)).read_bytes()).decode(errors='replace'), next(theirs).text)
+                native = whole(engines, plain(Path(folder, str(at)).read_bytes()).decode(errors='replace'), next(theirs).text)
                 states[at] = ((unnamed(native), next(theirs).text.decode()), (unnamed(engines.project(next(ours))), next(ours).text.decode()))
             outcome, first = judge(reference, answer)
             row = dict(status=outcome)
             if outcome == 'different':
                 row.update(first=first, answer=written([b'%d' % answer.status] * (not same_status(reference, answer)) + [answer.text]))
             elif quiet[at] and {at - 1, at} <= states.keys():
-                row = leftover(*states[at], *states[at - 1])
+                row = leftover(*states[at], *states[at - 1], engines.patched)
             if not at:
                 if row['status'] == 'different':
                     raise ValueError(f"The prepared sessions differ: {row['first']}")
@@ -201,7 +201,7 @@ def compare(group, every, engines, sample, recorded):
                 known = written([listing[at].text]), 'The optional decompiler adds a plug-in and its settings'
             yield settle(row, *known)
         if not every:
-            yield dict(suite='commands', stage='aaa', cmd='Ps after ' + line, command='Ps', **leftover(*states[at], *states[0]))
+            yield dict(suite='commands', stage='aaa', cmd='Ps after ' + line, command='Ps', **leftover(*states[at], *states[0], engines.patched))
 
 
 REFUSALS = ('Live debugging is not available in this build.', 'Visual mode requires scr.interactive=true.',
@@ -224,11 +224,12 @@ def refused(records, engines, sample, recorded):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--patched', action='store_true', help='rizin is the program of build.sh --native')
     parser.add_argument('rizin', type=Path)
     parser.add_argument('dist', type=Path)
     parser.add_argument('samples', type=Path, nargs='+')
     args = parser.parse_args()
-    engines = Engines(args.rizin, args.dist)
+    engines = Engines(args.rizin, args.dist, args.patched)
     samples = [sample.resolve() for sample in args.samples]
     records = with_plain_names(json.loads(engines.official(samples[0], ['?*j'])[0].text))
     # answers that differ on purpose are only recorded for the sample that is the same on every machine. the others skip these
@@ -238,4 +239,4 @@ if __name__ == '__main__':
     for sample in samples:
         skip = lambda call: too_slow(sample.name, call) or sample.name != 'functions.elf' and call in known
         jobs += [('commands', partial(compare, group, sample == samples[0]), sample) for group in plan(records, skip)]
-    sys.exit(run(args.rizin, args.dist, jobs))
+    sys.exit(run(args.rizin, args.dist, jobs, args.patched))
