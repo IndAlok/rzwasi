@@ -1,7 +1,6 @@
 rizin-0.9.1-callable-index.patch
 rizin-0.9.1-flag-size.patch
 rizin-0.9.1-report-text.patch
-rizin-0.9.1-purity-depth.patch
 rizin-0.9.1-security.patch
 rizin-0.9.1-trace-state.patch
 rizin-0.9.1-header-status.patch
