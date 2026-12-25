@@ -88,6 +88,8 @@ done
 | `temporary-target.patch` | `@a:` leaves `asm.bits` at the word size of the other processor. a raw x86-64 file is read with 32 bits after `pad b5 @a:lh5801` | open |
 | `analysis-stops.patch` | an analysis stopped with ctrl-c leaves half functions that no later analysis completes, and functions whose calls are never followed. the next one goes on with them now. a stopped emulation leaves emulated values in the registers, and the next analysis finds variables that are none | open |
 | `search-windows.patch` | a search lists all its windows of 4 kib before it reads the first one. a damaged header that claims a section of a terabyte takes all memory and ends the session | open |
+| `signed-remainder.patch` | the signed remainder of a positive number divided by a negative one has the wrong sign (`rem` of riscv with 7 and -2 gives -1) | open |
+| `results-mips.patch` | wrong results of mips instructions in the machine: `slt` compares a register with itself, shifts use more than five bits of their count, a 64-bit processor keeps no sign of a word, compact branches link the wrong address, linking branches that are not taken do not link, traps and overflows go on. the integer multiplication for floating point numbers is gone | open |
 
 ## other inputs
 
