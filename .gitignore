@@ -1,7 +1,9 @@
 .wasi-sdk/
 .rizin-src/
 .rizin-nightly/
-.rizin-build/
+.rizin-build-*/
+.rizin-native/
+patched/
 .jsdec-src/
 dist/
 *.zip

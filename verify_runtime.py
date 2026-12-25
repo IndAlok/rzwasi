@@ -86,13 +86,18 @@ def verify_exports(module):
             raise ValueError(f'session function missing or changed: {name}')
 
 
-def read_pack(script, tool):
+def split_pack(script, tool):
+    """the databases of a tool as json, and its script without them."""
     if not script.startswith(PACK_START.encode()):
         raise ValueError(f'missing database pack: {tool}')
-    line, end, _ = script.partition(b'})(Module, ')[2].partition(b');\n')
+    line, end, rest = script.partition(b'})(Module, ')[2].partition(b');\n')
     if not end:
         raise ValueError(f'missing database pack: {tool}')
-    return json.loads(line)
+    return line, rest
+
+
+def read_pack(script, tool):
+    return json.loads(split_pack(script, tool)[0])
 
 
 def compare_data(files, root, groups):
