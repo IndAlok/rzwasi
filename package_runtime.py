@@ -105,9 +105,10 @@ def abi_table():
     return '\n'.join(rows)
 
 
-def build_inputs():
-    """Files of this repository that shape a build."""
-    patches = (ROOT / 'patches/series').read_text().split()
+def build_inputs(version):
+    """Files of this repository that shape a build. A patch named after a release applies to that release only."""
+    patches = [name for name in (ROOT / 'patches/series').read_text().split()
+               if not name.startswith('rizin-') or name.startswith(f'rizin-{version}-')]
     return ['build.sh', 'package_runtime.py', 'session-abi.json', *(f'patches/{name}' for name in (
         'series', 'rzweb_session_api.c', 'rzweb_emscripten_stubs.c', 'rzweb_mmap.js', 'edit_sources.py',
         'patch_threads.py', 'rz_emscripten_thread_stubs.h', *patches))]
@@ -116,19 +117,13 @@ def build_inputs():
 def build_folder(version, variant, *tools):
     """name of the patched copy. it differs with everything that shapes a build."""
     inputs = hashlib.sha256('\0'.join(tools).encode())
-    for name in build_inputs():
+    for name in build_inputs(version):
         inputs.update((ROOT / name).read_bytes())
     return f'.rizin-build-{version}-{variant}-{inputs.hexdigest()[:8]}'
 
 
 def revision(repository):
     return subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repository, text=True).strip()
-
-
-def between_releases(repository):
-    """the date of a source without a release. every state of the dev branch has the version of the next one."""
-    ask = lambda *args: subprocess.check_output(['git', *args], cwd=repository, text=True).strip()
-    return {} if ask('tag', '--points-at', 'HEAD') else {'sourceDate': ask('log', '-1', '--format=%cs')}
 
 
 def source_tree(build):
@@ -144,13 +139,13 @@ def source_tree(build):
 
 
 def wrapped(source):
-    """wrap section and folder of every unpacked dependency. a wrap without a source names a folder of rizin's own."""
+    """wrap section and folder of every unpacked dependency."""
     for path in sorted((source / 'subprojects').glob('*.wrap')):
         wrap = ConfigParser(interpolation=None)
         wrap.read(path)
         section = wrap[next(name for name in wrap.sections() if name.startswith('wrap-'))]
         folder = source / 'subprojects' / section.get('directory', path.stem)
-        if folder.is_dir() and section.keys() & {'url', 'source_url'}:
+        if folder.is_dir():
             yield path.stem, section, folder
 
 
@@ -222,7 +217,7 @@ def provenance(build, variant, version):
         'subprojects': dict(sorted((dep['name'], dep['version']) for dep in subprojects)),
         'dependencies': dependencies(build.parent),
         'tree': source_tree(build),
-        'inputs': {name: digest(ROOT / name) for name in sorted(build_inputs())},
+        'inputs': {name: digest(ROOT / name) for name in sorted(build_inputs(version))},
         'plugins': {name: revision(folder) for name, folder in plugin_folders(variant).items()},
     }
 
@@ -273,7 +268,6 @@ def package(build, dist, variant):
         "licenses": {"sha256": digest(terms), "bytes": terms.stat().st_size},
         "databaseHashes": {name: hashlib.sha256(files[name]).hexdigest() for name in sorted(files)},
         "source": revision(build),
-        **between_releases(build),
         "variant": variant,
         "databases": sorted(files),
         "dataSection": DATA_SECTION,
