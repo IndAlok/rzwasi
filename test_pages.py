@@ -16,13 +16,20 @@ class PagesTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
         self.remote = self.root / 'remote.git'
+        (self.root / 'VERSION').write_text('1\n')
+        release = mock.patch('pages.ROOT', self.root)
+        release.start()
+        self.addCleanup(release.stop)
         subprocess.run(['git', 'init', '--quiet', '--bare', self.remote], check=True)
         self.first, self.second = (self.package(source * 40) for source in 'ab')
 
-    def package(self, source):
+    def package(self, source, version=None):
         case = test_verify_runtime.RuntimePackageTest()
         case.setUp()
         case.manifest['source'] = source
+        if version:
+            case.manifest['version'] = version
+            case.files['VERSION'] = version.encode()
         case.files['manifest.json'] = json.dumps(case.manifest).encode()
         dist = self.root / source
         dist.mkdir()
@@ -49,6 +56,15 @@ class PagesTest(unittest.TestCase):
                 expected.update({f'{self.engine(dist)}/{name}': (dist / name).read_bytes().strip() for name in pages.ENGINE})
             self.assertEqual(self.published(), expected)
             self.assertEqual(self.git('rev-list', '--count', 'gh-pages'), b'1')
+
+    def test_channels(self):
+        nightly = self.package('c' * 40, 'nightly')
+        contents = lambda dist, folder, names: {f'{folder}{name}': (dist / name).read_bytes().strip() for name in names}
+        expected = {}
+        for dist, folder in ((self.first, ''), (nightly, 'nightly/'), (self.second, '')):
+            pages.publish(dist, self.remote)
+            expected |= contents(dist, folder, FILES) | contents(dist, f'{self.engine(dist)}/', pages.ENGINE)
+            self.assertEqual(self.published(), expected)
 
     def test_published_engine_never_changes(self):
         pages.publish(self.first, self.remote)
