@@ -1,10 +1,8 @@
 .wasi-sdk/
 .rizin-src/
 .rizin-nightly/
-.rizin-build/
-.jsdec-src/
-dist/
-*.zip
-*.wasm
-__pycache__/
-dist-jsdec/
+.rizin-build-*/
+.rizin-native/
+.rizin-download/
+.follow/
+reference/
