@@ -1,0 +1,1967 @@
+diff --git a/librz/arch/analysis.c b/librz/arch/analysis.c
+index 3b5afdf..3efdee0 100644
+--- a/librz/arch/analysis.c
++++ b/librz/arch/analysis.c
+@@ -1232,16 +1232,17 @@ RZ_API bool rz_analysis_noreturn_at_addr(RzAnalysis *analysis, ut64 addr) {
+ 	return sdb_noret_addr_get(analysis->sdb_noret, addr);
+ }
+ 
+-static bool noreturn_recurse(RzAnalysis *analysis, ut64 addr) {
++// where a jump or call at the start of a function leads
++static ut64 noreturn_next(RzAnalysis *analysis, ut64 addr) {
+ 	RzAnalysisOp op = { 0 };
+ 	ut8 bbuf[0x10] = { 0 };
+ 	ut64 recurse_addr = UT64_MAX;
+ 	if (!analysis->iob.read_at(analysis->iob.io, addr, bbuf, sizeof(bbuf))) {
+ 		RZ_LOG_ERROR("Cannot read buffer at 0x%" PFMT64x "\n", addr);
+-		return false;
++		return UT64_MAX;
+ 	}
+ 	if (rz_analysis_op(analysis, &op, addr, bbuf, sizeof(bbuf), RZ_ANALYSIS_OP_MASK_BASIC | RZ_ANALYSIS_OP_MASK_VAL) < 1) {
+-		return false;
++		return UT64_MAX;
+ 	}
+ 	switch (op.type & RZ_ANALYSIS_OP_TYPE_MASK) {
+ 	case RZ_ANALYSIS_OP_TYPE_JMP:
+@@ -1262,16 +1263,10 @@ static bool noreturn_recurse(RzAnalysis *analysis, ut64 addr) {
+ 		recurse_addr = op.jump;
+ 		break;
+ 	}
+-	if (recurse_addr == UT64_MAX || recurse_addr == addr) {
+-		return false;
+-	}
+-	return rz_analysis_noreturn_at(analysis, recurse_addr);
++	return recurse_addr == addr ? UT64_MAX : recurse_addr;
+ }
+ 
+-RZ_API bool rz_analysis_noreturn_at(RzAnalysis *analysis, ut64 addr) {
+-	if (!addr || addr == UT64_MAX) {
+-		return false;
+-	}
++static bool noreturn_here(RzAnalysis *analysis, ut64 addr) {
+ 	if (rz_analysis_noreturn_at_addr(analysis, addr)) {
+ 		return true;
+ 	}
+@@ -1288,8 +1283,19 @@ RZ_API bool rz_analysis_noreturn_at(RzAnalysis *analysis, ut64 addr) {
+ 			return true;
+ 		}
+ 	}
+-	if (analysis->recursive_noreturn) {
+-		return noreturn_recurse(analysis, addr);
++	return false;
++}
++
++RZ_API bool rz_analysis_noreturn_at(RzAnalysis *analysis, ut64 addr) {
++	// jumps can lead back to each other
++	for (int i = 0; i < 1000 && addr && addr != UT64_MAX; i++) {
++		if (noreturn_here(analysis, addr)) {
++			return true;
++		}
++		if (!analysis->recursive_noreturn) {
++			return false;
++		}
++		addr = noreturn_next(analysis, addr);
+ 	}
+ 	return false;
+ }
+diff --git a/librz/arch/dwarf_process.c b/librz/arch/dwarf_process.c
+index 3429e75..1c1bbf8 100644
+--- a/librz/arch/dwarf_process.c
++++ b/librz/arch/dwarf_process.c
+@@ -18,11 +18,19 @@ static void String_free(String *str) {
+ 	free(str);
+ }
+ 
++typedef struct open_function_t {
++	ut64 offset;
++	const struct open_function_t *outer;
++} OpenFunction;
++
+ typedef struct dwarf_context_t {
+ 	RzAnalysis *analysis;
+ 	RzBinDwarfCompUnit *unit;
+ 	RzBinDWARF *dw;
+ 	HtUP /*<ut64, String *>*/ *str_escaped;
++	int depth; ///< types and entries that are being parsed
++	const OpenFunction *functions; ///< function types that are being parsed
++	int cuts; ///< how often one of them led back to itself
+ } DwContext;
+ 
+ static RZ_OWN RzType *type_parse_from_offset_internal(
+@@ -834,12 +842,23 @@ err:
+ 	return NULL;
+ }
+ 
++// how many pointers and arrays are around the innermost type
++static size_t type_depth(const RzType *type) {
++	size_t depth = 0;
++	for (; type; depth++) {
++		type = type->kind == RZ_TYPE_KIND_ARRAY ? type->array.type : type->kind == RZ_TYPE_KIND_POINTER ? type->pointer.type
++														 : NULL;
++	}
++	return depth;
++}
++
+ /**
+  * \brief Make \p type the element of the array that \p die describes, every dimension with its length or 0 if that is not known
+  */
+ static RzType *array_parse(DwContext *ctx, const RzBinDwarfDie *die, RZ_OWN RzType *type) {
+ 	const RzTypeDB *typedb = ctx->analysis->typedb;
+ 	const RzType *element = type;
++	size_t depth = type_depth(type);
+ 	RzPVector *children = die->has_children ? die_children(die, ctx->dw) : NULL;
+ 	for (size_t i = children ? rz_pvector_len(children) : 0; i > 0; i--) {
+ 		const RzBinDwarfDie *child = rz_pvector_at(children, i - 1);
+@@ -853,6 +872,10 @@ static RzType *array_parse(DwContext *ctx, const RzBinDwarfDie *die, RZ_OWN RzTy
+ 			break;
+ 		}
+ 		type = array;
++		if (++depth > 1000) {
++			RZ_LOG_ERROR("DWARF: array at 0x%" PFMT64x " has too many dimensions\n", die->offset);
++			break;
++		}
+ 	}
+ 	rz_pvector_free(children);
+ 	RzType *array = type == element ? rz_type_array_of_type(typedb, type, 0) : type;
+@@ -926,7 +949,8 @@ static RZ_OWN RzType *type_parse_from_offset_internal(
+ 		return rz_type_clone_shallow(type);
+ 	}
+ 
+-	if (rz_set_u_contains(visited, offset)) {
++	// function types start with a new set, so the depth ends their loops as well.
++	if (ctx->depth >= 1000 || rz_set_u_contains(visited, offset)) {
+ 		return NULL;
+ 	}
+ 	rz_set_u_add(visited, offset);
+@@ -935,6 +959,8 @@ static RZ_OWN RzType *type_parse_from_offset_internal(
+ 	if (!die) {
+ 		return NULL;
+ 	}
++	ctx->depth++;
++	const int cuts = ctx->cuts;
+ 
+ 	// get size of first type DIE that has size
+ 	if (size && *size == 0) {
+@@ -1009,7 +1035,21 @@ static RZ_OWN RzType *type_parse_from_offset_internal(
+ 	case DW_TAG_subroutine_type: {
+ 		RzCallable *callable = ht_up_find(ctx->analysis->debug_info->callable_by_offset, die->offset, NULL);
+ 		if (!callable) {
+-			if (!function_from_die(ctx, die)) {
++			const OpenFunction *open = ctx->functions;
++			while (open && open->offset != die->offset) {
++				open = open->outer;
++			}
++			if (open) {
++				// takes or returns itself, c would use a `void *` there
++				ctx->cuts++;
++				type = rz_type_identifier_of_base_type_str(ctx->analysis->typedb, "void");
++				goto end;
++			}
++			const OpenFunction function = { die->offset, ctx->functions };
++			ctx->functions = &function;
++			const bool parsed = function_from_die(ctx, die);
++			ctx->functions = function.outer;
++			if (!parsed) {
+ 				goto end;
+ 			}
+ 			callable = ht_up_find(ctx->analysis->debug_info->callable_by_offset, die->offset, NULL);
+@@ -1054,6 +1094,11 @@ static RZ_OWN RzType *type_parse_from_offset_internal(
+ 		break;
+ 	}
+ 
++	if (ctx->functions && ctx->cuts != cuts) {
++		// shortened, only right inside of that function
++		goto end;
++	}
++
+ 	RzType *copy = type ? rz_type_clone_shallow(type) : NULL;
+ 	if (copy && ht_up_insert(ctx->analysis->debug_info->type_by_offset, offset, copy)) {
+ #if RZ_BUILD_DEBUG
+@@ -1067,6 +1112,7 @@ static RZ_OWN RzType *type_parse_from_offset_internal(
+ 	}
+ 
+ end:
++	ctx->depth--;
+ 	rz_set_u_delete(visited, offset);
+ 	return type;
+ }
+@@ -1766,10 +1812,11 @@ beach:
+ }
+ 
+ static void die_parse(DwContext *ctx, RzBinDwarfDie *die) {
+-	if (rz_set_u_contains(ctx->analysis->debug_info->visited, die->offset)) {
++	if (ctx->depth >= 1000 || rz_set_u_contains(ctx->analysis->debug_info->visited, die->offset)) {
+ 		return;
+ 	}
+ 	rz_set_u_add(ctx->analysis->debug_info->visited, die->offset);
++	ctx->depth++;
+ 	switch (die->tag) {
+ 	case DW_TAG_structure_type:
+ 	case DW_TAG_union_type:
+@@ -1791,6 +1838,7 @@ static void die_parse(DwContext *ctx, RzBinDwarfDie *die) {
+ 	default:
+ 		break;
+ 	}
++	ctx->depth--;
+ }
+ 
+ static RzBinDwarfDie *die_next(RzBinDwarfDie *die, RzBinDWARF *dw) {
+diff --git a/librz/arch/omf_process.c b/librz/arch/omf_process.c
+index 0797f8c..7491ec7 100644
+--- a/librz/arch/omf_process.c
++++ b/librz/arch/omf_process.c
+@@ -63,7 +63,7 @@ static inline RzType *TYPE_TI(rz_bin_omf166_obj *omf_obj, ut16 ti) {
+ 	const RzTypeDB *typedb = omf_obj->typedb;
+ 
+ 	const OMF_type *type = ht_up_find(omf_obj->ht_types, ti, &found);
+-	if (!found) {
++	if (!found || rz_bin_omf166_type_is_endless(omf_obj, ti)) {
+ 		return rz_type_identifier_of_base_type_str(typedb, "unknown_t");
+ 	}
+ 	if (found && type->descr_type == ARRAY_DESCRIPTOR) {
+diff --git a/librz/arch/pdb_process.c b/librz/arch/pdb_process.c
+index 7d6bd40..b40d883 100644
+--- a/librz/arch/pdb_process.c
++++ b/librz/arch/pdb_process.c
+@@ -183,6 +183,13 @@ static void arglist_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbT
+ static RzType *procedure_parse(
+ 	const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type, char *name) {
+ 	rz_return_val_if_fail(type && stream && typedb, NULL);
++	if (!name && type->parsed) {
++		char *stored = create_type_name_from_offset(type->index);
++		RzCallable *known = rz_type_func_get((RzTypeDB *)typedb, stored);
++		free(stored);
++		return known ? rz_type_callable(known) : NULL;
++	}
++	type->parsed |= !name;
+ 	Tpi_LF_Procedure *lf_procedure = type->data;
+ 	RzType *typ = RZ_NEW0(RzType);
+ 	RzCallable *callable = RZ_NEW0(RzCallable);
+@@ -238,6 +245,10 @@ static RzType *procedure_parse(
+ 
+ static RzType *mfunction_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type_info, char *name) {
+ 	rz_return_val_if_fail(type_info && stream && typedb, NULL);
++	if (!name && type_info->parsed) {
++		return NULL; // is not stored without a name
++	}
++	type_info->parsed |= !name;
+ 	Tpi_LF_MFcuntion *lf_mfunction = type_info->data;
+ 	RzType *type = RZ_NEW0(RzType);
+ 	RzCallable *callable = RZ_NEW0(RzCallable);
+@@ -546,6 +557,7 @@ static RzType *class_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdb
+ 			return rz_type_clone(base_type->type);
+ 		}
+ 	}
++	type->parsed = true;
+ 	rz_vector_clear(&base_type->struct_data.members);
+ 	RzPVector *members = rz_bin_pdb_get_type_members(stream, type);
+ 	void **it;
+@@ -570,7 +582,6 @@ foreach_members:
+ 		base_type->attrs = RZ_TYPE_TYPECLASS_NONE;
+ 		rz_list_append(stream->print_type, base_type);
+ 	}
+-	type->parsed = true;
+ 	return base_type->type ? rz_type_clone(base_type->type) : NULL;
+ }
+ 
+@@ -678,6 +689,7 @@ static RzType *union_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdb
+ 			return rz_type_clone(base_type->type);
+ 		}
+ 	}
++	type->parsed = true;
+ 	rz_vector_clear(&base_type->union_data.members);
+ 	RzPVector *members = rz_bin_pdb_get_type_members(stream, type);
+ 	void **it;
+@@ -701,7 +713,6 @@ foreach_members:
+ 		base_type->attrs = RZ_TYPE_TYPECLASS_NONE;
+ 		rz_list_append(stream->print_type, base_type);
+ 	}
+-	type->parsed = true;
+ 	return base_type->type ? rz_type_clone(base_type->type) : NULL;
+ }
+ 
+@@ -810,7 +821,7 @@ foreach_members:
+ 	return base_type->type ? rz_type_clone(base_type->type) : NULL;
+ }
+ 
+-static RzType *pdb_type_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type, char *name) {
++static RzType *pdb_type_parse_kind(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type, char *name) {
+ 	switch (type->kind) {
+ 	case TpiKind_SIMPLE_TYPE:
+ 		return pdb_simple_type_parse(typedb, type);
+@@ -857,6 +868,23 @@ static RzType *pdb_type_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, Rz
+ 	return NULL;
+ }
+ 
++static RzType *pdb_type_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type, char *name) {
++	if (type->open) {
++		// takes or returns itself, c would use a `void *` there
++		return rz_type_identifier_of_base_type_str(typedb, "void");
++	}
++	// a damaged file can have types that lead back to themselves.
++	if (stream->depth >= 1000) {
++		return NULL;
++	}
++	stream->depth++;
++	type->open = type->kind == TpiKind_PROCEDURE || type->kind == TpiKind_MFUNCTION;
++	RzType *result = pdb_type_parse_kind(typedb, stream, type, name);
++	type->open = false;
++	stream->depth--;
++	return result;
++}
++
+ /**
+  * \brief Delegate the type parsing to appropriate function
+  *
+diff --git a/librz/arch/rtti_msvc.c b/librz/arch/rtti_msvc.c
+index dbfd178..7470d50 100644
+--- a/librz/arch/rtti_msvc.c
++++ b/librz/arch/rtti_msvc.c
+@@ -691,8 +691,15 @@ void recovery_type_descriptor_free(RecoveryTypeDescriptor *td) {
+ 	free(td);
+ }
+ 
++typedef struct {
++	const char *class_name;
++	RzVector /*<RecoveryBaseDescriptor>*/ *base_descs;
++} RecoveryBases;
++
+ typedef struct rtti_msvc_analysis_context_t {
+ 	RVTableContext *vt_context;
++	ut32 depth;
++	RzVector /*<RecoveryBases>*/ later; ///< the rest of a chain that is too long for the stack
+ 	RzPVector /*<RVTableInfo *>*/ vtables;
+ 	RzPVector /*<RecoveryCompleteObjectLocator *>*/ complete_object_locators;
+ 	HtUP *addr_col; // <ut64, RecoveryCompleteObjectLocator *>
+@@ -861,6 +868,12 @@ static const char *recovery_apply_complete_object_locator(RRTTIMSVCAnalContext *
+ static const char *recovery_apply_type_descriptor(RRTTIMSVCAnalContext *context, RecoveryTypeDescriptor *td);
+ 
+ static void recovery_apply_bases(RRTTIMSVCAnalContext *context, const char *class_name, RzVector /*<RecoveryBaseDescriptor>*/ *base_descs) {
++	if (context->depth > 500) {
++		RecoveryBases rest = { class_name, base_descs };
++		rz_vector_push(&context->later, &rest);
++		return;
++	}
++	context->depth++;
+ 	RecoveryBaseDescriptor *base_desc;
+ 	rz_vector_foreach (base_descs, base_desc) {
+ 		RecoveryTypeDescriptor *base_td = base_desc->td;
+@@ -889,6 +902,7 @@ static void recovery_apply_bases(RRTTIMSVCAnalContext *context, const char *clas
+ 		rz_analysis_class_base_set(context->vt_context->analysis, class_name, &base);
+ 		rz_analysis_class_base_fini(&base);
+ 	}
++	context->depth--;
+ }
+ 
+ static const char *recovery_apply_complete_object_locator(RRTTIMSVCAnalContext *context, RecoveryCompleteObjectLocator *col) {
+@@ -970,6 +984,8 @@ static const char *recovery_apply_type_descriptor(RRTTIMSVCAnalContext *context,
+ RZ_API void rz_analysis_rtti_msvc_recover_all(RVTableContext *vt_context, RzList /*<RVTableInfo *>*/ *vtables) {
+ 	RRTTIMSVCAnalContext context;
+ 	context.vt_context = vt_context;
++	context.depth = 0;
++	rz_vector_init(&context.later, sizeof(RecoveryBases), NULL, NULL);
+ 	rz_pvector_init(&context.vtables, (RzPVectorFree)rz_analysis_vtable_info_free);
+ 
+ 	rz_pvector_init(&context.complete_object_locators, (RzPVectorFree)recovery_complete_object_locator_free);
+@@ -1008,7 +1024,13 @@ RZ_API void rz_analysis_rtti_msvc_recover_all(RVTableContext *vt_context, RzList
+ 		recovery_apply_complete_object_locator(&context, col);
+ 	}
+ #endif
++	while (!rz_vector_empty(&context.later)) {
++		RecoveryBases rest;
++		rz_vector_pop(&context.later, &rest);
++		recovery_apply_bases(&context, rest.class_name, rest.base_descs);
++	}
+ 
++	rz_vector_fini(&context.later);
+ 	rz_pvector_clear(&context.vtables);
+ 	rz_pvector_clear(&context.complete_object_locators);
+ 	ht_up_free(context.addr_col);
+diff --git a/librz/bin/dwarf/op.c b/librz/bin/dwarf/op.c
+index 57e3e7d..43be599 100644
+--- a/librz/bin/dwarf/op.c
++++ b/librz/bin/dwarf/op.c
+@@ -690,6 +690,7 @@ RZ_API RZ_OWN RzBinDwarfEvaluation *rz_bin_dwarf_evaluation_new(
+ 	self->dw = dw;
+ 	self->unit = unit;
+ 	self->fn_die = fn_die;
++	self->max_iterations = 10000; // a damaged expression can jump back forever
+ 	rz_vector_init(&self->stack, sizeof(RzBinDwarfValue), RzVector_Value_fini, NULL);
+ 	rz_vector_init(&self->expression_stack, sizeof(RzBinDwarfExprStackItem), NULL, NULL);
+ 	rz_vector_init(&self->result, sizeof(RzBinDwarfPiece), RzVector_RzBinDwarfPiece_fini, NULL);
+@@ -987,7 +988,8 @@ static bool Evaluation_evaluate_one_operation(
+ 			break;
+ 		}
+ 		if (fb_attr->value.kind == RzBinDwarfAttr_Block) {
+-			RzBinDwarfLocation *loc = rz_bin_dwarf_location_from_block(rz_bin_dwarf_attr_block(fb_attr), self->dw, self->unit, self->fn_die);
++			// a frame base cannot be an offset from itself.
++			RzBinDwarfLocation *loc = rz_bin_dwarf_location_from_block(rz_bin_dwarf_attr_block(fb_attr), self->dw, self->unit, NULL);
+ 			if (!loc) {
+ 				RzBinDWARFDumpOption opt = {
+ 					.loclist_indent = "",
+diff --git a/librz/bin/format/java/class_attribute.c b/librz/bin/format/java/class_attribute.c
+index 5616969..84bf510 100644
+--- a/librz/bin/format/java/class_attribute.c
++++ b/librz/bin/format/java/class_attribute.c
+@@ -57,7 +57,9 @@ bool java_attribute_set_constantvalue(Attribute *attr, RzBuffer *buf) {
+ 	return true;
+ }
+ 
+-bool java_attribute_set_code(ConstPool **pool, ut32 poolsize, Attribute *attr, RzBuffer *buf, bool is_oak) {
++static bool attribute_resolve(ConstPool **pool, ut32 poolsize, Attribute *attr, RzBuffer *buf, bool is_oak, ut32 depth);
++
++static bool java_attribute_set_code(ConstPool **pool, ut32 poolsize, Attribute *attr, RzBuffer *buf, bool is_oak, ut32 depth) {
+ 	AttributeCode *ac = RZ_NEW0(AttributeCode);
+ 	if (!ac) {
+ 		rz_warn_if_reached();
+@@ -138,7 +140,7 @@ bool java_attribute_set_code(ConstPool **pool, ut32 poolsize, Attribute *attr, R
+ 
+ 		for (ut32 i = 0; i < ac->attributes_count; ++i) {
+ 			Attribute *attr = java_attribute_new(buf, UT64_MAX);
+-			if (attr && java_attribute_resolve(pool, poolsize, attr, buf, false)) {
++			if (attr && attribute_resolve(pool, poolsize, attr, buf, false, depth + 1)) {
+ 				ac->attributes[i] = attr;
+ 			} else {
+ 				java_attribute_free(attr);
+@@ -502,7 +504,7 @@ bool java_attribute_set_modulemainclass(Attribute *attr, RzBuffer *buf) {
+ 	return true;
+ }
+ 
+-bool java_attribute_resolve(ConstPool **pool, ut32 poolsize, Attribute *attr, RzBuffer *buf, bool is_oak) {
++static bool attribute_resolve(ConstPool **pool, ut32 poolsize, Attribute *attr, RzBuffer *buf, bool is_oak, ut32 depth) {
+ 	char *name = resolve_const_pool_index(pool, poolsize, attr->attribute_name_index);
+ 	if (!name) {
+ 		return false;
+@@ -511,8 +513,8 @@ bool java_attribute_resolve(ConstPool **pool, ut32 poolsize, Attribute *attr, Rz
+ 	bool result = false;
+ 	if (!strcmp(name, "ConstantValue")) {
+ 		result = java_attribute_set_constantvalue(attr, buf);
+-	} else if (!strcmp(name, "Code")) {
+-		result = java_attribute_set_code(pool, poolsize, attr, buf, is_oak);
++	} else if (!strcmp(name, "Code") && depth < 1000) {
++		result = java_attribute_set_code(pool, poolsize, attr, buf, is_oak, depth);
+ 	} else if (!strcmp(name, "SourceFile")) {
+ 		result = java_attribute_set_sourcefile(attr, buf);
+ 	} else if (!strcmp(name, "SourceDebugExtension")) {
+@@ -538,6 +540,10 @@ bool java_attribute_resolve(ConstPool **pool, ut32 poolsize, Attribute *attr, Rz
+ 	return result;
+ }
+ 
++bool java_attribute_resolve(ConstPool **pool, ut32 poolsize, Attribute *attr, RzBuffer *buf, bool is_oak) {
++	return attribute_resolve(pool, poolsize, attr, buf, is_oak, 0);
++}
++
+ Attribute *java_attribute_new(RzBuffer *buf, ut64 offset) {
+ 	Attribute *attr = RZ_NEW0(Attribute);
+ 	rz_return_val_if_fail(attr, NULL);
+diff --git a/librz/bin/format/java/class_bin.c b/librz/bin/format/java/class_bin.c
+index b4b276a..d16a912 100644
+--- a/librz/bin/format/java/class_bin.c
++++ b/librz/bin/format/java/class_bin.c
+@@ -649,16 +649,13 @@ static inline bool is_dual_index(const ConstPool *cpool) {
+ 		cpool->tag == CONSTANT_POOL_INVOKEDYNAMIC;
+ }
+ 
+-/**
+- * \brief Returns the string linked to the class const pool index
+- */
+-RZ_API RZ_OWN char *rz_bin_java_class_const_pool_resolve_index(RZ_NONNULL RzBinJavaClass *bin, st32 index) {
+-	rz_return_val_if_fail(bin && index >= 0, NULL);
++static char *resolve_index(RzBinJavaClass *bin, st32 index, int depth) {
+ 	ut16 arg0, arg1;
+ 	char *tmp;
+ 	const ConstPool *cpool = java_class_constant_pool_at(bin, index);
+ 
+-	if (!cpool || !index) {
++	// a method names a class that names a string. more levels come from constants that refer to themselves.
++	if (!cpool || !index || depth > 8) {
+ 		return NULL;
+ 	}
+ 	if (java_constant_pool_is_string(cpool) ||
+@@ -669,7 +666,10 @@ RZ_API RZ_OWN char *rz_bin_java_class_const_pool_resolve_index(RZ_NONNULL RzBinJ
+ 			RZ_LOG_ERROR("java bin: can't resolve constant pool index %u\n", index);
+ 			return NULL;
+ 		}
+-		tmp = rz_bin_java_class_const_pool_resolve_index(bin, arg0);
++		tmp = resolve_index(bin, arg0, depth + 1);
++		if (!tmp) {
++			return NULL;
++		}
+ 		if (tmp[0] == '[' && tmp[1] == 'L') {
+ 			return tmp;
+ 		}
+@@ -681,8 +681,8 @@ RZ_API RZ_OWN char *rz_bin_java_class_const_pool_resolve_index(RZ_NONNULL RzBinJ
+ 			RZ_LOG_ERROR("java bin: can't resolve constant pool index %u\n", index);
+ 			return NULL;
+ 		}
+-		char *s0 = rz_bin_java_class_const_pool_resolve_index(bin, arg0);
+-		tmp = rz_str_newf("\"%s\"", s0);
++		char *s0 = resolve_index(bin, arg0, depth + 1);
++		tmp = s0 ? rz_str_newf("\"%s\"", s0) : NULL;
+ 		free(s0);
+ 		return tmp;
+ 	} else if (is_dual_index(cpool)) {
+@@ -690,8 +690,8 @@ RZ_API RZ_OWN char *rz_bin_java_class_const_pool_resolve_index(RZ_NONNULL RzBinJ
+ 			RZ_LOG_ERROR("java bin: can't resolve constant pool index %u\n", index);
+ 			return NULL;
+ 		}
+-		char *s0 = arg0 ? rz_bin_java_class_const_pool_resolve_index(bin, arg0) : NULL;
+-		char *s1 = rz_bin_java_class_const_pool_resolve_index(bin, arg1);
++		char *s0 = arg0 ? resolve_index(bin, arg0, depth + 1) : NULL;
++		char *s1 = resolve_index(bin, arg1, depth + 1);
+ 		if ((arg0 && !s0) || !s1) {
+ 			RZ_LOG_ERROR("java bin: can't resolve constant pool index %u\n", index);
+ 			free(s0);
+@@ -713,6 +713,14 @@ RZ_API RZ_OWN char *rz_bin_java_class_const_pool_resolve_index(RZ_NONNULL RzBinJ
+ 	return NULL;
+ }
+ 
++/**
++ * \brief Returns the string linked to the class const pool index
++ */
++RZ_API RZ_OWN char *rz_bin_java_class_const_pool_resolve_index(RZ_NONNULL RzBinJavaClass *bin, st32 index) {
++	rz_return_val_if_fail(bin && index >= 0, NULL);
++	return resolve_index(bin, index, 0);
++}
++
+ /**
+  * \brief Returns the class info as text source code
+  */
+diff --git a/librz/bin/format/luac/luac_common.h b/librz/bin/format/luac/luac_common.h
+index 3ac41b2..b210073 100644
+--- a/librz/bin/format/luac/luac_common.h
++++ b/librz/bin/format/luac/luac_common.h
+@@ -165,6 +165,7 @@ typedef struct lua_header_info {
+ 	bool is_openwrt; ///< may be custom system
+ 	size_t psize; ///< physical size of header in bytes
+ 	int proto_count; ///< proto index
++	int depth; ///< functions around the one that is being parsed
+ 	char *src_file_name;
+ } LuaHeaderInfo;
+ 
+diff --git a/librz/bin/format/luac/luajit/luajit.c b/librz/bin/format/luac/luajit/luajit.c
+index ab41578..a3425c0 100644
+--- a/librz/bin/format/luac/luajit/luajit.c
++++ b/librz/bin/format/luac/luajit/luajit.c
+@@ -253,9 +253,12 @@ static ut64 handle_kgc_type(LuaJITProto *proto, LuaJITKgcObj *kgc_obj, RzBuffer
+ 	switch (type) {
+ 	case LUAJIT_KGCCHILD: {
+ 		void *tmp = rz_list_pop(proto_stack);
+-		LuaJITProto *child = (LuaJITProto *)rz_list_pop(proto_stack);
+-		if (child) {
++		LuaJITProto *child = (LuaJITProto *)rz_list_last_val(proto_stack);
++		// what is nested too deeply stays on the stack and goes to the main function.
++		if (child && child->depth < 1000) {
++			rz_list_pop(proto_stack);
+ 			rz_list_append(proto->proto_entries, child);
++			proto->depth = RZ_MAX(proto->depth, child->depth + 1);
+ 		}
+ 		rz_list_append(proto_stack, tmp);
+ 		break;
+@@ -451,6 +454,7 @@ static void parse_debug_info(RzBuffer *buf, LuaJITProto *proto, ut64 offset) {
+ }
+ 
+ RZ_IPI LuaJITProto *luajit_parse_proto(RzBuffer *buff, RzList /*<LuaJITProto *>*/ *proto_list, ut64 base_offset, ut64 byte_rd, bool last_proto) {
++next:;
+ 	LuaJITProto *proto = luajit_new_proto();
+ 	luajit_return_if_null(proto, NULL);
+ 	RzListIter *iter;
+@@ -584,7 +588,9 @@ RZ_IPI LuaJITProto *luajit_parse_proto(RzBuffer *buff, RzList /*<LuaJITProto *>*
+ 	last_proto = false;
+ 
+ 	if (bytes_read_rem > 1) { // The last bytes will be 00
+-		return luajit_parse_proto(buff, proto_list, proto->end_offset, bytes_read_rem, last_proto);
++		base_offset = proto->end_offset;
++		byte_rd = bytes_read_rem;
++		goto next;
+ 	} else { // Left children are merged to main
+ 		LuaJITProto *left_children;
+ 		rz_list_pop(proto_list);
+diff --git a/librz/bin/format/luac/luajit/luajit.h b/librz/bin/format/luac/luajit/luajit.h
+index e777d7e..1d14747 100644
+--- a/librz/bin/format/luac/luajit/luajit.h
++++ b/librz/bin/format/luac/luajit/luajit.h
+@@ -107,6 +107,7 @@ typedef struct LuaJIT_Proto {
+ 
+ 	/* Protos body */
+ 	RzList /*<LuaJITProto *>*/ *proto_entries; ///< Nested protos
++	int depth; ///< levels of nested protos below this one
+ 
+ 	int num_istr_cnt; ///< Number of bytecode instructions
+ 	ut64 instr_offset; ///< Instructions start offset.
+diff --git a/librz/bin/format/luac/parse.c b/librz/bin/format/luac/parse.c
+index f8f09b4..5e73b64 100644
+--- a/librz/bin/format/luac/parse.c
++++ b/librz/bin/format/luac/parse.c
+@@ -574,12 +574,18 @@ static ut64 lua_parse_protos(LuaProto *proto, RzBuffer *buffer, LuaHeaderInfo *h
+ 	delta_offset = lua_parse_count(buffer, &proto_cnt, offset, data_size, minor);
+ 	lua_check_error_offset(delta_offset);
+ 	offset += delta_offset;
++	if (header->depth >= 1000) {
++		RZ_LOG_ERROR("luac: functions are nested too deeply.\n");
++		return 0;
++	}
++	header->depth++;
+ 	for (int i = 0; i < proto_cnt; ++i) {
+ 		LuaProto *current_proto = lua_parse_body(buffer, header, offset, data_size);
+ 		lua_return_if_null(current_proto);
+ 		rz_list_append(proto->proto_entries, current_proto);
+ 		offset += current_proto->size - 1; // update offset
+ 	}
++	header->depth--;
+ 	// return the delta between offset and base_offset
+ 	return offset - base_offset;
+ }
+diff --git a/librz/bin/format/omf/omf166.c b/librz/bin/format/omf/omf166.c
+index 99121d7..088e8ef 100644
+--- a/librz/bin/format/omf/omf166.c
++++ b/librz/bin/format/omf/omf166.c
+@@ -62,6 +62,24 @@ static bool is_data_ti(const rz_bin_omf166_obj *obj, const ut16 ti_index) {
+ 	return found ? type->is_data : false;
+ }
+ 
++/**
++ * \brief tells if a type leads back to itself, as pointers and arrays of a damaged file can
++ */
++RZ_API bool rz_bin_omf166_type_is_endless(const rz_bin_omf166_obj *obj, ut16 ti_index) {
++	// C asks compilers for 12 levels
++	for (int i = 0; i < 64; i++) {
++		const OMF_type *type = ht_up_find(obj->ht_types, ti_index, NULL);
++		if (type && type->descr_type == POINTER_DESCRIPTOR) {
++			ti_index = type->descriptor.pointer.ti;
++		} else if (type && type->descr_type == ARRAY_DESCRIPTOR) {
++			ti_index = type->descriptor.array.ti;
++		} else {
++			return false;
++		}
++	}
++	return true;
++}
++
+ static const char *name_of_ti(const rz_bin_omf166_obj *obj, const ut16 ti_index) {
+ 	if (ti_index == 0x00)
+ 		return "void";
+@@ -78,6 +96,9 @@ static const char *name_of_ti(const rz_bin_omf166_obj *obj, const ut16 ti_index)
+ 		return type->label ? type->label : "COMPONENT_LIST";
+ 	}
+ 	case POINTER_DESCRIPTOR: {
++		if (rz_bin_omf166_type_is_endless(obj, ti_index)) {
++			return NULL;
++		}
+ 		const char *x = name_of_ti(obj, type->descriptor.pointer.ti);
+ 		static char x2[MAX_NAME_LEN] = { 0 };
+ 		if (type->descriptor.pointer.attrib == 1)
+diff --git a/librz/bin/format/omf/omf166.h b/librz/bin/format/omf/omf166.h
+index 6183a36..251d72e 100644
+--- a/librz/bin/format/omf/omf166.h
++++ b/librz/bin/format/omf/omf166.h
+@@ -448,4 +448,5 @@ ut64 rz_bin_omf166_get_paddr_sym(rz_bin_omf166_obj *obj, OMF_symbol *sym);
+ ut64 rz_bin_omf166_get_vaddr_sym(rz_bin_omf166_obj *obj, OMF_symbol *sym);
+ const char *rz_bin_omf166_get_module_information(rz_bin_omf166_obj *obj);
+ const char *get_data_type166(ut8 data_type);
++RZ_API bool rz_bin_omf166_type_is_endless(const rz_bin_omf166_obj *obj, ut16 ti_index);
+ #endif // OMF166_H
+diff --git a/librz/bin/format/pe/pe_rsrc.c b/librz/bin/format/pe/pe_rsrc.c
+index 02fb8dd..233a2db 100644
+--- a/librz/bin/format/pe/pe_rsrc.c
++++ b/librz/bin/format/pe/pe_rsrc.c
+@@ -1324,7 +1324,11 @@ static RZ_OWN PeResource *resource_new(RZ_NONNULL PeObj *bin, RZ_NONNULL const P
+  * The resource directory has three levels: the type, the name or id, and the language.
+  */
+ static void parse_resource_directory(RZ_NONNULL PeObj *bin, RZ_BORROW RZ_NONNULL RzBuffer *buf, RZ_NONNULL const Pe_image_resource_directory *dir, ut64 dir_offset,
+-	ut32 type, ut32 id, RZ_NONNULL HtUU *dirs, RZ_NULLABLE const char *resource_name) {
++	ut32 type, ut32 id, RZ_NONNULL HtUU *dirs, RZ_NULLABLE const char *resource_name, int depth) {
++	if (depth > 1000) {
++		RZ_LOG_ERROR("resource directories are nested too deeply\n");
++		return;
++	}
+ 	const ut32 total = dir->NumberOfNamedEntries + dir->NumberOfIdEntries;
+ 	const ut64 rsrc_base = bin->resource_directory_offset;
+ 	if (total > RZ_PE_MAX_RESOURCES) {
+@@ -1359,7 +1363,7 @@ static void parse_resource_directory(RZ_NONNULL PeObj *bin, RZ_BORROW RZ_NONNULL
+ 			if (entry.u1.Name & RESOURCE_NAME_IS_STRING) {
+ 				name = read_resource_name(buf, rsrc_base + (entry.u1.Name & RESOURCE_OFFSET_MASK));
+ 			}
+-			parse_resource_directory(bin, buf, &subdir, subdir_offset, type, entry.u1.Name & RESOURCE_ID_MASK, dirs, name);
++			parse_resource_directory(bin, buf, &subdir, subdir_offset, type, entry.u1.Name & RESOURCE_ID_MASK, dirs, name, depth + 1);
+ 			free(name);
+ 			continue;
+ 		}
+@@ -1459,7 +1463,7 @@ RZ_IPI void PE_(bin_pe_parse_resource)(RZ_NONNULL PeObj *bin, RZ_BORROW RZ_NONNU
+ 			RZ_LOG_ERROR("pe: cannot read the resource directory\n");
+ 			continue;
+ 		}
+-		parse_resource_directory(bin, buf, &subdir, subdir_offset, type_entry.u1.Name & RESOURCE_ID_MASK, 0, dirs, NULL);
++		parse_resource_directory(bin, buf, &subdir, subdir_offset, type_entry.u1.Name & RESOURCE_ID_MASK, 0, dirs, NULL, 0);
+ 	}
+ 	ht_uu_free(dirs);
+ 	store_resource_sdb(bin);
+diff --git a/librz/bin/format/pyc/marshal.c b/librz/bin/format/pyc/marshal.c
+index 9840699..352aa6a 100644
+--- a/librz/bin/format/pyc/marshal.c
++++ b/librz/bin/format/pyc/marshal.c
+@@ -1182,7 +1182,7 @@ ut64 get_code_object_addr(RzBinPycObj *pyc, RzBuffer *buffer, ut32 magic) {
+ 	return result;
+ }
+ 
+-static pyc_object *get_object(RzBinPycObj *pyc, RzBuffer *buffer) {
++static pyc_object *read_object(RzBinPycObj *pyc, RzBuffer *buffer) {
+ 	bool error = false;
+ 	pyc_object *ret = NULL;
+ 	ut8 code = get_ut8(buffer, &error);
+@@ -1316,6 +1316,17 @@ static pyc_object *get_object(RzBinPycObj *pyc, RzBuffer *buffer) {
+ 	return ret;
+ }
+ 
++static pyc_object *get_object(RzBinPycObj *pyc, RzBuffer *buffer) {
++	if (pyc->depth >= 1000) {
++		RZ_LOG_ERROR("pyc: objects are nested too deeply.\n");
++		return NULL;
++	}
++	pyc->depth++;
++	pyc_object *ret = read_object(pyc, buffer);
++	pyc->depth--;
++	return ret;
++}
++
+ static bool extract_sections_symbols(RzBinPycObj *pyc, pyc_object *obj, RzPVector /*<RzBinSection *>*/ *sections, RzPVector /*<RzBinSymbol *>*/ *symbols, RzList /*<pyc_code_object *>*/ *cobjs, char *prefix) {
+ 	pyc_code_object *cobj = NULL;
+ 	RzBinSection *section = NULL;
+diff --git a/librz/bin/format/pyc/marshal.h b/librz/bin/format/pyc/marshal.h
+index 272071b..6970559 100644
+--- a/librz/bin/format/pyc/marshal.h
++++ b/librz/bin/format/pyc/marshal.h
+@@ -95,6 +95,7 @@ typedef struct pyc_context {
+ 	RzList /*<pyc_object *>*/ *refs; // If you don't have a good reason, do not change this. And also checkout !refs in get_code_object()
+ 	ut32 magic_int;
+ 	ut32 symbols_ordinal;
++	ut32 depth; ///< objects around the one that is being read
+ } RzBinPycObj;
+ 
+ bool get_sections_symbols_from_code_objects(RzBinPycObj *pyc, RzBuffer *buffer, RzPVector /*<RzBinSection *>*/ *sections, RzPVector /*<RzBinSymbol *>*/ *symbols, RzList /*<pyc_code_object *>*/ *objs, ut32 magic);
+diff --git a/librz/bin/pdb/tpi.c b/librz/bin/pdb/tpi.c
+index 0abd57e..ca0be73 100644
+--- a/librz/bin/pdb/tpi.c
++++ b/librz/bin/pdb/tpi.c
+@@ -1015,6 +1015,11 @@ static Tpi_LF_FieldList *fieldlist_parse(RzBuffer *b) {
+ 	fieldlist->substructs = rz_pvector_new(tpi_type_free);
+ 	map_err(fieldlist->substructs);
+ 	while (!buf_empty(b)) {
++		ut16 leaf;
++		if (rz_buf_read_le16_at(b, rz_buf_tell(b), &leaf) && leaf == LF_FIELDLIST) {
++			// a list in a list takes all that is left, and nothing reads it
++			break;
++		}
+ 		RzPdbTpiType *t = RzPdbTpiType_from_buf(b, 0, 0);
+ 		map_err(t);
+ 		buf_read_padding(b);
+diff --git a/librz/core/cgraph.c b/librz/core/cgraph.c
+index adee148..459a201 100644
+--- a/librz/core/cgraph.c
++++ b/librz/core/cgraph.c
+@@ -845,6 +845,21 @@ static RZ_OWN RzGraphNode *get_graph_node_of_fcn(RZ_BORROW RzGraph /*<RzGraphNod
+ 	return icfg_node;
+ }
+ 
++typedef struct {
++	RzGraphNode *node;
++	RzList /*<RzAnalysisXRef *>*/ *xrefs;
++	RzListIter *next;
++} IcfgLevel;
++
++static void icfg_enter(RzVector /*<IcfgLevel>*/ *levels, RzGraph *icfg, HtUU *graph_idx, const RzAnalysisFunction *fcn) {
++	IcfgLevel level = {
++		.node = get_graph_node_of_fcn(icfg, graph_idx, fcn),
++		.xrefs = rz_analysis_function_get_xrefs_from(fcn),
++	};
++	level.next = rz_list_head(level.xrefs);
++	rz_vector_push(levels, &level);
++}
++
+ /**
+  * \brief Adds all call xrefs from \p fcn as edges to the iCFG
+  * and recurses into each of them.
+@@ -856,11 +871,19 @@ static RZ_OWN RzGraphNode *get_graph_node_of_fcn(RZ_BORROW RzGraph /*<RzGraphNod
+  */
+ static void extend_icfg(const RzAnalysis *analysis, RZ_BORROW RzGraph /*<RzGraphNodeInfo *, None *>*/ *icfg, RZ_BORROW HtUU *graph_idx, const RzAnalysisFunction *fcn) {
+ 	rz_return_if_fail(analysis && icfg && graph_idx && fcn);
+-	RzGraphNode *from_node = get_graph_node_of_fcn(icfg, graph_idx, fcn);
+-	RzListIter *it;
+-	const RzAnalysisXRef *xref;
+-	RzList *xrefs = rz_analysis_function_get_xrefs_from(fcn);
+-	rz_list_foreach (xrefs, it, xref) {
++	// chains of calls can be longer than the stack is deep.
++	RzVector /*<IcfgLevel>*/ levels;
++	rz_vector_init(&levels, sizeof(IcfgLevel), NULL, NULL);
++	icfg_enter(&levels, icfg, graph_idx, fcn);
++	while (!rz_vector_empty(&levels)) {
++		IcfgLevel *level = rz_vector_tail(&levels);
++		if (!level->next) {
++			rz_list_free(level->xrefs);
++			rz_vector_pop(&levels, NULL);
++			continue;
++		}
++		const RzAnalysisXRef *xref = rz_list_val(level->next);
++		level->next = rz_list_next(level->next);
+ 		if (xref->type != RZ_ANALYSIS_XREF_TYPE_CALL) {
+ 			continue;
+ 		}
+@@ -870,15 +893,14 @@ static void extend_icfg(const RzAnalysis *analysis, RZ_BORROW RzGraph /*<RzGraph
+ 			continue;
+ 		}
+ 		RzGraphNode *to_node = get_graph_node_of_fcn(icfg, graph_idx, called_fcn);
+-		if (rz_graph_has_edge(icfg, from_node, to_node) == RZ_GRAPH_STATUS_OK) {
+-			// Edge already added and walked. Don't recurse.
++		if (rz_graph_has_edge(icfg, level->node, to_node) == RZ_GRAPH_STATUS_OK) {
++			// Edge already added and walked.
+ 			continue;
+ 		}
+-		rz_graph_add_edge(icfg, from_node, to_node, NULL);
+-		// Recurse into called function.
+-		extend_icfg(analysis, icfg, graph_idx, called_fcn);
++		rz_graph_add_edge(icfg, level->node, to_node, NULL);
++		icfg_enter(&levels, icfg, graph_idx, called_fcn);
+ 	}
+-	rz_list_free(xrefs);
++	rz_vector_fini(&levels);
+ }
+ 
+ /**
+diff --git a/librz/core/cmd/cmd.c b/librz/core/cmd/cmd.c
+index dd4b952..0da3e9d 100644
+--- a/librz/core/cmd/cmd.c
++++ b/librz/core/cmd/cmd.c
+@@ -7,6 +7,7 @@
+ #include <rz_util/rz_log.h>
+ #include <rz_util/rz_str.h>
+ #include <rz_util/rz_sys.h>
++#include <rz_util/rz_ts_depth.h>
+ #define INTERACTIVE_MAX_REP 1024
+ 
+ #include <rz_core.h>
+@@ -579,6 +580,9 @@ static int bb_cmp(const void *a, const void *b, void *user) {
+ 	return ba->addr - bb->addr;
+ }
+ 
++// temporary operators and loops around one command
++#define MAX_COMMAND_DEPTH 256
++
+ struct tsr2cmd_state {
+ 	TSParser *parser;
+ 	RzCore *core;
+@@ -591,6 +595,7 @@ struct tsr2cmd_state {
+ 	TSNode substitute_cmd;
+ 	RzCmdStatus failed; ///< Last failure of the line, which a later `q` must not hide
+ 	bool in_loop; ///< the output of a loop is filtered when it ends
++	int depth;
+ };
+ 
+ struct tsr2cmd_edit {
+@@ -1282,7 +1287,7 @@ RZ_IPI bool rz_core_cmd_has_push(const char *cstr) {
+ 		return false;
+ 	}
+ 	TSNode root = ts_tree_root_node(tree);
+-	bool ret = !ts_node_has_error(root) && has_push(root, cstr);
++	bool ret = !ts_node_has_error(root) && !rz_ts_is_too_deep(root) && has_push(root, cstr);
+ 	ts_tree_delete(tree);
+ 	ts_parser_delete(parser);
+ 	return ret;
+@@ -1557,6 +1562,11 @@ static uint32_t tmp_get_idx(TSNode node) {
+ }
+ 
+ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(tmp_stmt) {
++	// finding the next operator takes longer with each one
++	if (ts_node_named_child_count(node) > MAX_COMMAND_DEPTH) {
++		RZ_LOG_ERROR("core: The command is nested too deeply\n");
++		return RZ_CMD_STATUS_INVALID;
++	}
+ 	TSNode first_tmp = ts_node_named_child(node, 1);
+ 	return handle_ts_stmt(state, first_tmp);
+ }
+@@ -2846,8 +2856,12 @@ static RzCmdStatus handle_ts_stmt(struct tsr2cmd_state *state, TSNode node) {
+ 	if (held) {
+ 		rz_cons_push(core->cons);
+ 	}
+-	if (handler) {
++	if (state->depth >= MAX_COMMAND_DEPTH) {
++		RZ_LOG_ERROR("core: The command is nested too deeply\n");
++	} else if (handler) {
++		state->depth++;
+ 		ret = handler(state, node);
++		state->depth--;
+ 	} else {
+ 		RZ_LOG_WARN("No handler for this kind of command `%s`\n", type);
+ 	}
+@@ -3018,18 +3032,24 @@ static RzCmdStatus core_cmd_tsrzcmd(RzCore *core, const char *cstr, bool split_l
+ 	state.split_lines = split_lines;
+ 	state.failed = RZ_CMD_STATUS_OK;
+ 	state.in_loop = false;
++	state.depth = 0;
+ 	rz_pvector_init(&state.saved_input, NULL);
+ 	rz_pvector_init(&state.saved_tree, NULL);
+ 
+-	if (state.log && !has_push(root, state.input)) {
++	const bool too_deep = rz_ts_is_too_deep(root);
++	if (state.log && !too_deep && !has_push(root, state.input)) {
+ 		rz_line_hist_add(line, state.input);
+ 	}
+ 
+-	char *ts_str = ts_node_string(root);
+-	RZ_LOG_DEBUG("s-expr %s\n", ts_str);
+-	free(ts_str);
++	if (rz_log_get_level() <= RZ_LOGLVL_DEBUG && !too_deep) {
++		char *ts_str = ts_node_string(root);
++		RZ_LOG_DEBUG("s-expr %s\n", ts_str);
++		free(ts_str);
++	}
+ 
+-	if (is_ts_statements(root) && !ts_node_has_error(root)) {
++	if (too_deep) {
++		RZ_LOG_ERROR("core: The command is nested too deeply\n");
++	} else if (is_ts_statements(root) && !ts_node_has_error(root)) {
+ 		res = handle_ts_statements(&state, root);
+ 	} else {
+ 		// TODO: print a more meaningful error message and use the ERROR
+diff --git a/librz/include/rz_magic.h b/librz/include/rz_magic.h
+index 845cdd6..92b6e24 100644
+--- a/librz/include/rz_magic.h
++++ b/librz/include/rz_magic.h
+@@ -401,6 +401,7 @@ typedef struct rz_magic_state_t {
+ 	int matched;
+ 	size_t start;
+ 	int reverse;
++	int named; ///< named rules used so far
+ } RzMagicState;
+ 
+ RZ_API RZ_OWN RzMagic *rz_magic_new();
+diff --git a/librz/include/rz_pdb.h b/librz/include/rz_pdb.h
+index 32bdb8d..6f5b029 100644
+--- a/librz/include/rz_pdb.h
++++ b/librz/include/rz_pdb.h
+@@ -179,6 +179,7 @@ typedef struct tpi_types {
+ 	RzPDBTpiKind kind;
+ 	void *data;
+ 	bool parsed;
++	bool open; ///< a function that is being parsed
+ } RzPdbTpiType;
+ 
+ typedef struct tpi_stream_t {
+@@ -186,6 +187,7 @@ typedef struct tpi_stream_t {
+ 	RBTree types;
+ 	ut64 type_index_base;
+ 	RzList /*<RzBaseType *>*/ *print_type;
++	int depth; ///< types that are being parsed
+ } RzPdbTpiStream;
+ 
+ // PDB
+diff --git a/librz/include/rz_pf.h b/librz/include/rz_pf.h
+index 996a597..6970210 100644
+--- a/librz/include/rz_pf.h
++++ b/librz/include/rz_pf.h
+@@ -361,6 +361,8 @@ typedef struct {
+ 	RzPfReadAtCb read_at;
+ 	void *read_at_user;
+ 	int max_depth; //<< recursion guard (default 32)
++	struct pf_nested_t *nested; //<< formats inside the current field, set by rz_pf_read()
++	int level; //<< tlv records around the current format
+ } RzPfCtx;
+ 
+ /* Context */
+diff --git a/librz/include/rz_util/rz_ts_depth.h b/librz/include/rz_util/rz_ts_depth.h
+new file mode 100644
+index 0000000..1b65c5b
+--- /dev/null
++++ b/librz/include/rz_util/rz_ts_depth.h
+@@ -0,0 +1,32 @@
++// SPDX-License-Identifier: LGPL-3.0-only
++
++#ifndef RZ_TS_DEPTH_H
++#define RZ_TS_DEPTH_H
++
++#include <rz_types.h>
++#include <tree_sitter/api.h>
++
++/**
++ * \brief tells if a syntax tree has too many levels for functions that call themselves for each level
++ *
++ * compilers stop much earlier: clang takes 256 nested brackets, and C asks for 63.
++ */
++static inline bool rz_ts_is_too_deep(TSNode node) {
++	const size_t max = 1000;
++	size_t depth = 0;
++	TSTreeCursor cursor = ts_tree_cursor_new(node);
++	bool more = true;
++	while (more && depth <= max) {
++		if (ts_tree_cursor_goto_first_child(&cursor)) {
++			depth++;
++			continue;
++		}
++		while (!(more = ts_tree_cursor_goto_next_sibling(&cursor)) && ts_tree_cursor_goto_parent(&cursor)) {
++			depth--;
++		}
++	}
++	ts_tree_cursor_delete(&cursor);
++	return depth > max;
++}
++
++#endif
+diff --git a/librz/magic/magic-test.c b/librz/magic/magic-test.c
+index b2bfd2f..38918cc 100644
+--- a/librz/magic/magic-test.c
++++ b/librz/magic/magic-test.c
+@@ -1369,6 +1369,9 @@ static int magic_test_line(RzMagicLine *ml, RzMagicState *ms) {
+ 		ms->offset, ml->result == NULL ? "" : ml->result);
+ 
+ 	if (ml->type == MAGIC_TYPE_USE) {
++		if (++ms->named > 1000) {
++			return (0); // a rule can lead back to itself
++		}
+ 		if (*ml->name == '^')
+ 			named = magic_get_named(m, ml->name + 1);
+ 		else
+diff --git a/librz/sign/flirt.c b/librz/sign/flirt.c
+index aaa59d3..b613147 100644
+--- a/librz/sign/flirt.c
++++ b/librz/sign/flirt.c
+@@ -178,6 +178,7 @@ typedef struct parse_status_t {
+ 	bool eof;
+ 	bool error;
+ 	ut8 version;
++	ut32 depth; ///< nodes around the one that is being parsed
+ } ParseStatus;
+ 
+ #define is_status_err_or_eof(p) (p->eof || p->error)
+@@ -975,9 +976,15 @@ static ut8 parse_tree(ParseStatus *b, RzFlirtNode *root_node) {
+ 			RZ_LOG_ERROR("FLIRT: failed to read pattern.\n");
+ 			goto err_exit;
+ 		}
++		if (b->depth >= 1000) {
++			RZ_LOG_ERROR("FLIRT: the tree is nested too deeply.\n");
++			goto err_exit;
++		}
++		b->depth++;
+ 		if (!parse_tree(b, node)) {
+ 			goto err_exit; // parse child nodes
+ 		}
++		b->depth--;
+ 		rz_list_append(root_node->child_list, node);
+ 		node = NULL;
+ 	}
+diff --git a/librz/type/format.c b/librz/type/format.c
+index f6daf72..6fa3ca2 100644
+--- a/librz/type/format.c
++++ b/librz/type/format.c
+@@ -74,6 +74,22 @@ static RzType *array_to_format(RzStrBuf *format, const RzType *type) {
+ 
+ static bool type_to_format_pair(const RzTypeDB *typedb, RzStrBuf *format, RzStrBuf *fields, RZ_NULLABLE const char *identifier, RZ_NONNULL RzType *type);
+ 
++// go and pascal allow types like `typedef b *a; typedef a *b;`
++static bool is_endless_typedef(const RzTypeDB *typedb, const RzBaseType *type) {
++	for (int i = 0; i < 100; i++) {
++		const RzType *target = type->type;
++		while (target && target->kind != RZ_TYPE_KIND_IDENTIFIER) {
++			target = target->kind == RZ_TYPE_KIND_POINTER ? target->pointer.type : target->kind == RZ_TYPE_KIND_ARRAY ? target->array.type
++																  : NULL;
++		}
++		type = target ? rz_type_db_get_base_type(typedb, target->identifier.name) : NULL;
++		if (!type || type->kind != RZ_BASE_TYPE_KIND_TYPEDEF) {
++			return false;
++		}
++	}
++	return true;
++}
++
+ // This logic applies only to the structure/union members, not the toplevel types
+ static void base_type_to_format_no_unfold(const RzTypeDB *typedb, RZ_NONNULL RzBaseType *type, RZ_NONNULL const char *identifier, RzStrBuf *format, RzStrBuf *fields) {
+ 	rz_return_if_fail(typedb && type && identifier && format && fields);
+@@ -106,7 +122,7 @@ static void base_type_to_format_no_unfold(const RzTypeDB *typedb, RZ_NONNULL RzB
+ 	case RZ_BASE_TYPE_KIND_TYPEDEF: {
+ 		// It might go recursively to find all types behind the alias
+ 		// so we check first if it leads back to itself
+-		if (!rz_type_db_base_type_unwrap_typedef(typedb, type)) {
++		if (is_endless_typedef(typedb, type)) {
+ 			// show it as a pointer instead
+ 			rz_strbuf_append(format, "p");
+ 			rz_strbuf_appendf(fields, "%s ", identifier);
+@@ -226,6 +242,11 @@ static void base_type_to_format_unfold(const RzTypeDB *typedb, RZ_NONNULL RzBase
+ 		break;
+ 	}
+ 	case RZ_BASE_TYPE_KIND_TYPEDEF: {
++		if (is_endless_typedef(typedb, type)) {
++			rz_strbuf_append(format, "p");
++			rz_strbuf_appendf(fields, "%s ", identifier ? identifier : type->name);
++			break;
++		}
+ 		RzType *unwrapped = rz_type_db_base_type_unwrap_typedef(typedb, type);
+ 		if (!unwrapped) {
+ 			break;
+diff --git a/librz/type/parser/c_cpp_parser.c b/librz/type/parser/c_cpp_parser.c
+index 940b8e3..95706df 100644
+--- a/librz/type/parser/c_cpp_parser.c
++++ b/librz/type/parser/c_cpp_parser.c
+@@ -5,6 +5,7 @@
+ #include <rz_types.h>
+ #include <rz_list.h>
+ #include <rz_util/rz_file.h>
++#include <rz_util/rz_ts_depth.h>
+ #include <rz_type.h>
+ #include <tree_sitter/api.h>
+ 
+@@ -218,11 +219,11 @@ static char *blank_comments(const char *code) {
+ }
+ 
+ static ut32 first_error_row(TSNode node) {
+-	const ut32 count = ts_node_child_count(node);
+-	for (ut32 i = 0; i < count; i++) {
+-		TSNode child = ts_node_child(node, i);
++	for (ut32 i = 0; i < ts_node_child_count(node);) {
++		TSNode child = ts_node_child(node, i++);
+ 		if (ts_node_has_error(child)) {
+-			return first_error_row(child);
++			node = child;
++			i = 0;
+ 		}
+ 	}
+ 	return ts_node_start_point(node).row;
+@@ -253,7 +254,7 @@ static int type_parse_string(CParserState *state, const char *source, char **err
+ 	}
+ 
+ 	// Some debugging
+-	if (state->verbose) {
++	if (state->verbose && !rz_ts_is_too_deep(root_node)) {
+ 		parser_debug(state, "root_node (%d children): %s\n", root_node_child_count, ts_node_type(root_node));
+ 		// Print the syntax tree as an S-expression.
+ 		char *string = ts_node_string(root_node);
+@@ -286,6 +287,11 @@ static int type_parse_string(CParserState *state, const char *source, char **err
+ 			continue;
+ 		}
+ 		free(node_code);
++		if (rz_ts_is_too_deep(child)) {
++			parser_error(state, "Declaration on line %u is nested too deeply\n", ts_node_start_point(child).row + 1);
++			result |= 1;
++			continue;
++		}
+ 		parser_debug(state, "Processing %d child...\n", i);
+ 		// failures are 1 or -1 and would cancel out in a sum.
+ 		result |= parse_type_nodes_save(state, child, code);
+@@ -622,8 +628,9 @@ static RzType *type_parse_expression(RzTypeParser *parser, const char *code, cha
+ 	// Get the root node of the syntax tree.
+ 	TSNode root_node = ts_tree_root_node(tree);
+ 	int root_node_child_count = ts_node_named_child_count(root_node);
+-	if (!root_node_child_count) {
+-		parser_warning(parser->state, "Root node is empty!\n");
++	const bool too_deep = rz_ts_is_too_deep(root_node);
++	if (!root_node_child_count || too_deep) {
++		parser_warning(parser->state, too_deep ? "Type is nested too deeply!\n" : "Root node is empty!\n");
+ 		ts_tree_delete(tree);
+ 		ts_parser_delete(tsparser);
+ 		free(patched_code);
+@@ -714,8 +721,9 @@ RZ_API RZ_OWN RzType *rz_type_parse_string_declaration_single(RzTypeParser *pars
+ 	// Get the root node of the syntax tree.
+ 	TSNode root_node = ts_tree_root_node(tree);
+ 	int root_node_child_count = ts_node_named_child_count(root_node);
+-	if (!root_node_child_count) {
+-		parser_warning(parser->state, "Root node is empty!\n");
++	const bool too_deep = rz_ts_is_too_deep(root_node);
++	if (!root_node_child_count || too_deep) {
++		parser_warning(parser->state, too_deep ? "Type is nested too deeply!\n" : "Root node is empty!\n");
+ 		ts_tree_delete(tree);
+ 		ts_parser_delete(tsparser);
+ 		return NULL;
+diff --git a/librz/type/pf/pf_internal.h b/librz/type/pf/pf_internal.h
+index ce064a1..d9f0e74 100644
+--- a/librz/type/pf/pf_internal.h
++++ b/librz/type/pf/pf_internal.h
+@@ -115,6 +115,17 @@ int pf_resolve_array_count(const RzPfField *fld, const ReadState *st);
+ 
+ /* ---- Struct / union read (pf_parser_struct.c) ------------------------ */
+ 
++#define PF_MAX_LEVEL 1000
++
++/* Formats read or measured inside one field. A format that names itself twice
++ * doubles its work with each level, so their number is limited like the depth. */
++typedef struct pf_nested_t {
++	ut32 count;
++	bool cut; //<< something was left out, said only once
++} PfNested;
++
++bool pf_enter_nested(PfNested *nested, int depth, int max_depth, const char *name);
++
+ int pf_read_nested_struct(const RzPfField *fld, const ut8 *buf,
+ 	int off, int buf_len, ut64 base_addr,
+ 	const RzPfCtx *ctx, int depth, RzPfValue *val);
+diff --git a/librz/type/pf/pf_parser.c b/librz/type/pf/pf_parser.c
+index 26d24a7..12bd87b 100644
+--- a/librz/type/pf/pf_parser.c
++++ b/librz/type/pf/pf_parser.c
+@@ -2076,9 +2076,13 @@ RZ_API RZ_OWN RzPfValue *rz_pf_read(
+ 	RZ_BORROW const RzPfCtx *ctx,
+ 	RZ_OUT int *out_count) {
+ 	rz_return_val_if_fail(fmt && buf, NULL);
+-	RzPfCtx fallback = { .bits = 64, .max_depth = 32 };
+-	if (!ctx) {
+-		ctx = &fallback;
++	PfNested nested = { 0 };
++	RzPfCtx own = { .bits = 64, .max_depth = 32 };
++	if (ctx) {
++		own = *ctx;
++	}
++	if (!own.nested) {
++		own.nested = &nested;
+ 	}
+ 
+ 	int total_cap = fmt->nfields * fmt->repeat;
+@@ -2111,9 +2115,10 @@ RZ_API RZ_OWN RzPfValue *rz_pf_read(
+ 			 * and broke the displayed addresses on rep>0 (the data
+ 			 * read was still correct because read_field uses the
+ 			 * off arg as its buf index). */
++			nested = (PfNested){ 0 };
+ 			int c = pf_read_field(&fmt->fields[fi], buf,
+ 				cur_off + off, buf_len,
+-				base_addr, ctx, 0, &st, &vals[idx]);
++				base_addr, &own, 0, &st, &vals[idx]);
+ 			idx++;
+ 			if (fmt->is_union) {
+ 				max_off = RZ_MAX(max_off, c);
+@@ -2508,7 +2513,7 @@ RZ_API RZ_OWN char *rz_pf_format(
+  * Forward-declared here because pf_field_static_size() (below) recurses
+  * back into it for nested-struct fields. */
+ static int pf_struct_size_impl(const RzTypeDB *typedb, const char *f,
+-	int depth);
++	int depth, PfNested *nested);
+ 
+ /* Static (context-free) byte size of a single field, used by both the
+  * sum and union passes of pf_struct_size_impl. Pointers fall back to an
+@@ -2516,7 +2521,7 @@ static int pf_struct_size_impl(const RzTypeDB *typedb, const char *f,
+  * walk has no RzPfCtx); variable-length fields report 0. \p typedb and
+  * \p depth feed nested-struct recursion. */
+ static int pf_field_static_size(const RzPfField *fld,
+-	const RzTypeDB *typedb, int depth) {
++	const RzTypeDB *typedb, int depth, PfNested *nested) {
+ 	if (fld->is_pointer || fld->type == RZ_PF_POINTER) {
+ 		return fld_ptr_size(fld, NULL);
+ 	}
+@@ -2524,7 +2529,7 @@ static int pf_field_static_size(const RzPfField *fld,
+ 		return rz_pf_timefmt_size(fld->timefmt);
+ 	}
+ 	if (fld->type == RZ_PF_STRUCT && typedb && fld->type_name) {
+-		return pf_struct_size_impl(typedb, fld->type_name, depth + 1);
++		return pf_struct_size_impl(typedb, fld->type_name, depth + 1, nested);
+ 	}
+ 	if (fld->type == RZ_PF_UINT128) {
+ 		return 16;
+@@ -2541,12 +2546,8 @@ static int pf_field_static_size(const RzPfField *fld,
+ }
+ 
+ static int pf_struct_size_impl(const RzTypeDB *typedb, const char *f,
+-	int depth) {
+-	if (RZ_STR_ISEMPTY(f)) {
+-		return 0;
+-	}
+-	if (depth >= PF_STRUCT_SIZE_MAX_DEPTH) {
+-		RZ_LOG_WARN("pf: struct-size recursion limit at '%s'\n", f);
++	int depth, PfNested *nested) {
++	if (RZ_STR_ISEMPTY(f) || !pf_enter_nested(nested, depth, PF_STRUCT_SIZE_MAX_DEPTH, f)) {
+ 		return 0;
+ 	}
+ 	const char *raw = f;
+@@ -2565,7 +2566,7 @@ static int pf_struct_size_impl(const RzTypeDB *typedb, const char *f,
+ 	for (int i = 0; i < fmt->nfields; i++) {
+ 		const RzPfField *fld = &fmt->fields[i];
+ 		int cnt = (fld->array_count > 0) ? fld->array_count : 1;
+-		total += pf_field_static_size(fld, typedb, depth) * cnt;
++		total += pf_field_static_size(fld, typedb, depth, nested) * cnt;
+ 	}
+ 
+ 	int repeat = fmt->is_union ? 1 : fmt->repeat;
+@@ -2575,7 +2576,7 @@ static int pf_struct_size_impl(const RzTypeDB *typedb, const char *f,
+ 		for (int i = 0; i < fmt->nfields; i++) {
+ 			const RzPfField *fld = &fmt->fields[i];
+ 			int cnt = (fld->array_count > 0) ? fld->array_count : 1;
+-			int sz = pf_field_static_size(fld, typedb, depth);
++			int sz = pf_field_static_size(fld, typedb, depth, nested);
+ 			total = RZ_MAX(total, sz * cnt);
+ 		}
+ 	}
+@@ -2603,5 +2604,6 @@ RZ_API int rz_type_format_struct_size(const RzTypeDB *typedb,
+ 	const char *f, int mode, int n) {
+ 	(void)mode;
+ 	(void)n;
+-	return pf_struct_size_impl(typedb, f, 0);
++	PfNested nested = { 0 };
++	return pf_struct_size_impl(typedb, f, 0, &nested);
+ }
+diff --git a/librz/type/pf/pf_parser_struct.c b/librz/type/pf/pf_parser_struct.c
+index 8f39d4a..d8ef527 100644
+--- a/librz/type/pf/pf_parser_struct.c
++++ b/librz/type/pf/pf_parser_struct.c
+@@ -23,14 +23,25 @@
+ #include "pf_parser.h"
+ #include "pf_internal.h"
+ 
++bool pf_enter_nested(PfNested *nested, int depth, int max_depth, const char *name) {
++	if (depth < max_depth && nested->count < 1 << 16) {
++		nested->count++;
++		return true;
++	}
++	if (!nested->cut) {
++		RZ_LOG_WARN("pf: max depth for '%s'\n", name);
++		nested->cut = true;
++	}
++	return false;
++}
++
+ int pf_read_nested_struct(const RzPfField *fld, const ut8 *buf,
+ 	int off, int buf_len, ut64 base_addr,
+ 	const RzPfCtx *ctx, int depth, RzPfValue *val) {
+ 	if (!ctx || !ctx->typedb || !fld->type_name) {
+ 		return 0;
+ 	}
+-	if (depth >= ctx->max_depth) {
+-		RZ_LOG_WARN("pf: max depth for '%s'\n", fld->type_name);
++	if (!pf_enter_nested(ctx->nested, depth, ctx->max_depth, fld->type_name)) {
+ 		return 0;
+ 	}
+ 	const char *sub_str = rz_pf_resolve_name(
+diff --git a/librz/type/pf/pf_parser_tlv.c b/librz/type/pf/pf_parser_tlv.c
+index 526090d..eb12266 100644
+--- a/librz/type/pf/pf_parser_tlv.c
++++ b/librz/type/pf/pf_parser_tlv.c
+@@ -349,7 +349,7 @@ int pf_tlv_read(const RzPfField *fld, const ut8 *buf,
+ 		ctx ? ctx->typedb : NULL,
+ 		spec->dispatch_name, tag);
+ 
+-	if (child_fmt_name && ctx && depth + 1 < ctx->max_depth) {
++	if (child_fmt_name && ctx && depth + 1 < ctx->max_depth && ctx->level < PF_MAX_LEVEL) {
+ 		/* Recurse through the named child format. Reuse a
+ 		 * nested-struct-style approach but keep it self-contained
+ 		 * here so we don't expose internals. */
+@@ -359,9 +359,11 @@ int pf_tlv_read(const RzPfField *fld, const ut8 *buf,
+ 			RzPfFormat *sub = rz_pf_parse(child_fmt);
+ 			if (sub) {
+ 				int sub_count = 0;
++				RzPfCtx inner = *ctx;
++				inner.level++;
+ 				RzPfValue *sub_vals = rz_pf_read(sub,
+ 					buf + value_off, (int)value_len,
+-					base_addr + value_off, ctx,
++					base_addr + value_off, &inner,
+ 					&sub_count);
+ 				rz_pf_format_free(sub);
+ 				if (sub_vals && sub_count > 0) {
+diff --git a/librz/type/type.c b/librz/type/type.c
+index ac5ed96..3e10cee 100644
+--- a/librz/type/type.c
++++ b/librz/type/type.c
+@@ -790,8 +790,8 @@ static ut64 struct_union_bitsize(const RzTypeDB *typedb, RZ_NONNULL RzBaseType *
+ 		rz_pvector_init(&visited_btypes_owned, NULL);
+ 		visited_btypes = &visited_btypes_owned;
+ 	} else {
+-		if (rz_pvector_contains(visited_btypes, btype)) {
+-			// loop detected
++		// a loop, or too deep for the stack
++		if (rz_pvector_len(visited_btypes) >= 1000 || rz_pvector_contains(visited_btypes, btype)) {
+ 			return 0;
+ 		}
+ 	}
+@@ -824,7 +824,25 @@ static ut64 typedef_bitsize(const RzTypeDB *typedb, RZ_NONNULL RzBaseType *btype
+ 	if (!unwrapped) {
+ 		return 0;
+ 	}
+-	return type_get_bitsize_recurse(typedb, unwrapped, visited_btypes);
++	if (unwrapped->kind != RZ_TYPE_KIND_ARRAY) {
++		return type_get_bitsize_recurse(typedb, unwrapped, visited_btypes);
++	}
++	// an array can lead back to its own name
++	RzPVector visited_btypes_owned;
++	if (!visited_btypes) {
++		rz_pvector_init(&visited_btypes_owned, NULL);
++		visited_btypes = &visited_btypes_owned;
++	} else if (rz_pvector_len(visited_btypes) >= 1000 || rz_pvector_contains(visited_btypes, btype)) {
++		return 0;
++	}
++	rz_pvector_push(visited_btypes, btype);
++	const ut64 size = type_get_bitsize_recurse(typedb, unwrapped, visited_btypes);
++	if (visited_btypes == &visited_btypes_owned) {
++		rz_pvector_fini(&visited_btypes_owned);
++	} else {
++		rz_pvector_pop(visited_btypes);
++	}
++	return size;
+ }
+ 
+ /**
+diff --git a/librz/util/asn1.c b/librz/util/asn1.c
+index c273a7d..ea83f15 100644
+--- a/librz/util/asn1.c
++++ b/librz/util/asn1.c
+@@ -7,8 +7,10 @@
+ #include <stdio.h>
+ #include <string.h>
+ 
+-static ut64 asn1_ber_indefinite(const ut8 *buffer, ut64 length) {
+-	if (!buffer || length < 3) {
++#define ASN1_MAX_DEPTH 1000
++
++static ut64 asn1_ber_indefinite(const ut8 *buffer, ut64 length, ut32 depth) {
++	if (!buffer || length < 3 || depth > ASN1_MAX_DEPTH) {
+ 		return 0;
+ 	}
+ 	const ut8 *next = buffer + 2;
+@@ -19,7 +21,7 @@ static ut64 asn1_ber_indefinite(const ut8 *buffer, ut64 length) {
+ 		}
+ 		if (next[0] == 0x80 && (next[-1] & RZ_ASN1_FORM) == RZ_ASN1_FORM_CONSTRUCTED) {
+ 			next--;
+-			st64 sz = (st64)asn1_ber_indefinite(next, end - next);
++			st64 sz = (st64)asn1_ber_indefinite(next, end - next, depth + 1);
+ 			if (sz < (st64)1) {
+ 				break;
+ 			}
+@@ -66,7 +68,7 @@ static RzASN1Object *asn1_parse_header(const ut8 *buffer, ut64 length, const ut8
+ 			}
+ 			object->sector += length8;
+ 		} else {
+-			length64 = asn1_ber_indefinite(object->sector, remaining);
++			length64 = asn1_ber_indefinite(object->sector, remaining, 0);
+ 			if (length64 > remaining) {
+ 				// Malformed object - overflow from data ptr
+ 				goto out_error;
+@@ -136,7 +138,10 @@ static ut32 asn1_count_objects(RzASN1Object *object) {
+ 	return counter;
+ }
+ 
+-static RzASN1Object *asn1_create_object(const ut8 *buffer, ut64 length, const ut8 *start_pointer) {
++static RzASN1Object *asn1_create_object(const ut8 *buffer, ut64 length, const ut8 *start_pointer, ut32 depth) {
++	if (depth > ASN1_MAX_DEPTH) {
++		return NULL;
++	}
+ 	RzASN1Object *object = asn1_parse_header(buffer, length, start_pointer);
+ 	if (object && (object->form == RZ_ASN1_FORM_CONSTRUCTED || object->tag == RZ_ASN1_TAG_BITSTRING || object->tag == RZ_ASN1_TAG_OCTETSTRING)) {
+ 		const ut8 *next = object->sector;
+@@ -154,7 +159,7 @@ static RzASN1Object *asn1_create_object(const ut8 *buffer, ut64 length, const ut
+ 				return NULL;
+ 			}
+ 			for (ut32 i = 0; next >= buffer && next < end && i < count; i++) {
+-				RzASN1Object *inner = asn1_create_object(next, end - next, start_pointer);
++				RzASN1Object *inner = asn1_create_object(next, end - next, start_pointer, depth + 1);
+ 				if (!inner || next == inner->sector) {
+ 					rz_asn1_object_free(inner);
+ 					break;
+@@ -177,7 +182,7 @@ static RzASN1Object *asn1_create_object(const ut8 *buffer, ut64 length, const ut
+  */
+ RZ_API RZ_OWN RzASN1Object *rz_asn1_object_parse(RZ_NONNULL const ut8 *buffer, ut32 length) {
+ 	rz_return_val_if_fail(buffer && length > 0, NULL);
+-	return asn1_create_object(buffer, length, buffer);
++	return asn1_create_object(buffer, length, buffer, 0);
+ }
+ 
+ /**
+diff --git a/librz/util/num/evaluator.c b/librz/util/num/evaluator.c
+index 7797d00..c79afcc 100644
+--- a/librz/util/num/evaluator.c
++++ b/librz/util/num/evaluator.c
+@@ -3388,7 +3388,7 @@ RZ_API bool rz_num_math_value_ex(RZ_NULLABLE RzNum *num, RZ_NONNULL const char *
+ 		const char *msg = pr->error_msg ? pr->error_msg : "parse error";
+ 		out_value->err = strstr(msg, "empty expression")
+ 			? RZ_NUM_ERR_EMPTY
+-			: RZ_NUM_ERR_PARSE;
++			: (strstr(msg, "nested too deeply") ? RZ_NUM_ERR_DEPTH : RZ_NUM_ERR_PARSE);
+ 		if (error_msg) {
+ 			*error_msg = rz_str_dup(msg);
+ 		}
+diff --git a/librz/util/num/parser.c b/librz/util/num/parser.c
+index 27d6f17..0721ec4 100644
+--- a/librz/util/num/parser.c
++++ b/librz/util/num/parser.c
+@@ -14,6 +14,7 @@
+ #include <rz_types.h>
+ #include <rz_util/rz_str.h>
+ #include <rz_util/rz_assert.h>
++#include <rz_util/rz_ts_depth.h>
+ #include <tree_sitter/api.h>
+ 
+ #include "parser.h"
+@@ -163,6 +164,11 @@ RZ_API RZ_OWN RzNumParseResult *rz_num_parse(RZ_NONNULL const char *expr) {
+ 		r->error_msg = rz_str_dup("empty expression");
+ 		return r;
+ 	}
++	if (rz_ts_is_too_deep(root)) {
++		r->has_error = true;
++		r->error_msg = rz_str_dup("nested too deeply");
++		return r;
++	}
+ 	char *err = NULL;
+ 	if (!tree_is_clean(root, &err)) {
+ 		r->has_error = true;
+diff --git a/librz/util/sdb/src/query.c b/librz/util/sdb/src/query.c
+index 408841f..0a8f415 100644
+--- a/librz/util/sdb/src/query.c
++++ b/librz/util/sdb/src/query.c
+@@ -282,9 +282,10 @@ repeat:
+ 		*next = 0;
+ 	}
+ 	slash = strchr(cmd, '/');
+-	while (slash) {
++	for (int levels = 0; slash; levels++) {
+ 		*slash = 0;
+-		s = sdb_ns(s, cmd, eq ? 1 : 0);
++		// freeing a namespace frees the ones below it.
++		s = levels < 1000 ? sdb_ns(s, cmd, eq ? 1 : 0) : NULL;
+ 		if (!s) {
+ 			eprintf("Cant find namespace %s\n", cmd);
+ 			out = strbuf_free(out);
+diff --git a/librz/util/sdb/src/text.c b/librz/util/sdb/src/text.c
+index ce66345..5445198 100644
+--- a/librz/util/sdb/src/text.c
++++ b/librz/util/sdb/src/text.c
+@@ -310,6 +310,7 @@ typedef struct {
+ 	RzList /*<void *>*/ *path;
+ 	LoadState state;
+ 	bool unescape; // whether the prev char was a backslash, i.e. the current one is escaped
++	bool too_deep; // a path has more levels than the functions for namespaces can walk
+ } LoadCtx;
+ 
+ // to be called at the end of a line.
+@@ -322,6 +323,11 @@ static void load_process_line(LoadCtx *ctx) {
+ 	switch (ctx->state) {
+ 	case STATE_PATH: {
+ 		rz_list_append(ctx->path, (void *)ctx->token_begin);
++		if (rz_list_length(ctx->path) > 1000) {
++			ctx->too_deep = true;
++			rz_list_purge(ctx->path);
++			break;
++		}
+ 		RzListIter *it;
+ 		void *token_off_tmp;
+ 		ctx->cur_db = ctx->root_db;
+@@ -460,6 +466,7 @@ static bool load_ctx_init(LoadCtx *ctx, Sdb *s, char *buf, size_t sz) {
+ 	ctx->path = rz_list_new();
+ 	ctx->state = STATE_NEWLINE;
+ 	ctx->unescape = false;
++	ctx->too_deep = false;
+ 	if (!ctx->buf || !ctx->path) {
+ 		load_ctx_fini(ctx);
+ 		return false;
+@@ -475,15 +482,14 @@ RZ_API bool sdb_text_load_buf(Sdb *s, char *buf, size_t sz) {
+ 	if (!load_ctx_init(&ctx, s, buf, sz)) {
+ 		return false;
+ 	}
+-	bool ret = true;
+-	while (ctx.pos < ctx.bufsz) {
++	while (ctx.pos < ctx.bufsz && !ctx.too_deep) {
+ 		load_process_single_char(&ctx);
+ 	}
+ 	if (ctx.line_begin < ctx.bufsz && ctx.state != STATE_NEWLINE) {
+ 		load_process_final_line(&ctx);
+ 	}
+ 	load_ctx_fini(&ctx);
+-	return ret;
++	return !ctx.too_deep;
+ }
+ 
+ RZ_API bool sdb_text_load(Sdb *s, const char *file) {
+diff --git a/subprojects/libdemangle/src/borland.c b/subprojects/libdemangle/src/borland.c
+index 33d84eb..c850f91 100644
+--- a/subprojects/libdemangle/src/borland.c
++++ b/subprojects/libdemangle/src/borland.c
+@@ -182,10 +182,10 @@ fail:
+ 	return NULL;
+ }
+ 
+-char *borland_delphi_type(const char *begin, const char *end, const char **leftovers);
++char *borland_delphi_type(const char *begin, const char *end, const char **leftovers, int depth);
+ 
+-char *borland_delphi_custom_type(const char *begin, const char *end, const char **leftovers) {
+-	if (begin >= end) {
++char *borland_delphi_custom_type(const char *begin, const char *end, const char **leftovers, int depth) {
++	if (begin >= end || depth > 256) {
+ 		return NULL;
+ 	}
+ 
+@@ -213,7 +213,7 @@ char *borland_delphi_custom_type(const char *begin, const char *end, const char
+ 				is_pointer = true;
+ 			}
+ 			// custom subtype.
+-			subtype = borland_delphi_custom_type(begin, type_end, &begin);
++			subtype = borland_delphi_custom_type(begin, type_end, &begin, depth + 1);
+ 			if (!subtype) {
+ 				goto fail;
+ 			}
+@@ -272,7 +272,7 @@ char *borland_delphi_custom_type(const char *begin, const char *end, const char
+ 			}
+ 			parse_digit = true;
+ 
+-			subtype = borland_delphi_type(type_beg, type_end, &begin);
++			subtype = borland_delphi_type(type_beg, type_end, &begin, depth + 1);
+ 			if (!subtype) {
+ 				goto fail;
+ 			}
+@@ -310,8 +310,8 @@ fail:
+ 	return NULL;
+ }
+ 
+-char *borland_delphi_array(const char *begin, const char *end, const char **leftovers) {
+-	if (begin >= end) {
++char *borland_delphi_array(const char *begin, const char *end, const char **leftovers, int depth) {
++	if (begin >= end || depth > 256) {
+ 		return NULL;
+ 	}
+ 
+@@ -341,7 +341,7 @@ char *borland_delphi_array(const char *begin, const char *end, const char **left
+ 			continue;
+ 		} else if (IS_DIGIT(begin[0])) {
+ 			// custom ctype.
+-			char *ctype = borland_delphi_custom_type(begin, end, &begin);
++			char *ctype = borland_delphi_custom_type(begin, end, &begin, depth + 1);
+ 			if (!ctype) {
+ 				goto fail;
+ 			}
+@@ -366,8 +366,8 @@ fail:
+ 	return NULL;
+ }
+ 
+-char *borland_delphi_type(const char *begin, const char *end, const char **leftovers) {
+-	if (begin >= end) {
++char *borland_delphi_type(const char *begin, const char *end, const char **leftovers, int depth) {
++	if (begin >= end || depth > 256) {
+ 		return NULL;
+ 	}
+ 
+@@ -428,14 +428,14 @@ char *borland_delphi_type(const char *begin, const char *end, const char **lefto
+ 		}
+ 
+ 		if (IS_DIGIT(begin[0])) {
+-			ctype = borland_delphi_custom_type(begin, end, &begin);
++			ctype = borland_delphi_custom_type(begin, end, &begin, depth + 1);
+ 			if (!ctype) {
+ 				goto fail;
+ 			}
+ 			dem_string_append(prefix, ctype);
+ 			free(ctype);
+ 		} else if (begin[0] == 'a') {
+-			ctype = borland_delphi_array(begin + 1, end, &begin);
++			ctype = borland_delphi_array(begin + 1, end, &begin, depth + 1);
+ 			if (!ctype) {
+ 				goto fail;
+ 			}
+@@ -472,7 +472,7 @@ char *borland_delphi_type(const char *begin, const char *end, const char **lefto
+ 
+ 		if (begin < end && begin[0] == '$') {
+ 			// append operator return type
+-			char *type = borland_delphi_type(begin + 1, end, &begin);
++			char *type = borland_delphi_type(begin + 1, end, &begin, depth + 1);
+ 			if (!type) {
+ 				goto fail;
+ 			}
+@@ -695,7 +695,7 @@ char *demangle_borland_delphi(const char *mangled) {
+ 				dem_string_append(prefix, ctype);
+ 			} else {
+ 				bool is_custom = IS_DIGIT(begin[0]);
+-				char *type = borland_delphi_type(begin, end, &begin);
++				char *type = borland_delphi_type(begin, end, &begin, 0);
+ 				if (!type) {
+ 					goto demangle_fail;
+ 				}
+@@ -744,7 +744,7 @@ char *demangle_borland_delphi(const char *mangled) {
+ 			dem_string_appends(suffix, " volatile");
+ 			continue;
+ 		case 'o':
+-			tmp = borland_delphi_type(begin + 1, strchr(begin, '$'), &begin);
++			tmp = borland_delphi_type(begin + 1, strchr(begin, '$'), &begin, 0);
+ 			if (!tmp) {
+ 				goto demangle_fail;
+ 			}
+@@ -785,7 +785,7 @@ procedure:
+ 			tmp--;
+ 		} else {
+ 			bool is_custom = IS_DIGIT(tmp[0]);
+-			char *type = borland_delphi_type(tmp, end, &tmp);
++			char *type = borland_delphi_type(tmp, end, &tmp, 0);
+ 			if (!type) {
+ 				goto demangle_fail;
+ 			}
+@@ -803,7 +803,7 @@ procedure:
+ 
+ 	if (tmp < end && tmp[0] == '$') {
+ 		// append operator return type
+-		char *type = borland_delphi_type(tmp + 1, end, &tmp);
++		char *type = borland_delphi_type(tmp + 1, end, &tmp, 0);
+ 		if (!type) {
+ 			goto demangle_fail;
+ 		}
+diff --git a/subprojects/libdemangle/src/d/dmd.c b/subprojects/libdemangle/src/d/dmd.c
+index 727eb02..7abbde6 100644
+--- a/subprojects/libdemangle/src/d/dmd.c
++++ b/subprojects/libdemangle/src/d/dmd.c
+@@ -15,10 +15,16 @@ typedef struct DDemangleContext_t {
+ 	DemString *demangled;
+ 	DemString *attr;
+ 	size_t curr;
++	size_t size; // length of the mangled name
++	size_t written;
++	int depth;
+ 	bool in_template_arg;
+ 	bool err;
+ } DDemangleContext;
+ 
++#define D_MAX_DEPTH  1000
++#define D_MAX_LENGTH 65536
++
+ typedef struct DDemangleCtxRef_t {
+ 	size_t len;
+ 	size_t attr_len;
+@@ -100,7 +106,7 @@ static void ctxRestore(DDemangleContext *ctx, DDemangleCtxRef ref) {
+ }
+ 
+ static char lookAhead(const char *mangled, DDemangleContext *ctx, size_t n) {
+-	if (!mangled || !ctx || ctx->curr + n > strlen(mangled)) {
++	if (!mangled || !ctx || ctx->curr + n > ctx->size) {
+ 		return '\0';
+ 	}
+ 
+@@ -108,7 +114,7 @@ static char lookAhead(const char *mangled, DDemangleContext *ctx, size_t n) {
+ }
+ 
+ static char consumeN(const char *mangled, DDemangleContext *ctx, size_t n) {
+-	if (!mangled || !ctx || ctx->curr + n > strlen(mangled)) {
++	if (!mangled || !ctx || ctx->curr + n > ctx->size) {
+ 		return '\0';
+ 	}
+ 
+@@ -188,6 +194,7 @@ static bool demangleAppend(DDemangleContext *ctx, const char *fmt, ...) {
+ 		return false;
+ 	}
+ 
++	size_t before = ctx->demangled->len;
+ 	va_list args;
+ 	va_start(args, fmt);
+ 	bool res = dem_string_appendv(ctx->demangled, fmt, args);
+@@ -195,9 +202,19 @@ static bool demangleAppend(DDemangleContext *ctx, const char *fmt, ...) {
+ 	if (!res) {
+ 		ERR(ctx, false);
+ 	}
++	ctx->written += ctx->demangled->len - before;
+ 	return res;
+ }
+ 
++// a type can nest, and a short name can repeat its parts without end by back references.
++static bool enterNested(DDemangleContext *ctx) {
++	if (ctx->depth >= D_MAX_DEPTH || ctx->written > D_MAX_LENGTH) {
++		ERR(ctx, false);
++	}
++	ctx->depth++;
++	return true;
++}
++
+ static bool isCallConvention(char c) {
+ 	switch (c) {
+ 	case 'F':
+@@ -380,29 +397,41 @@ static void writeFuncAttrs(FuncAttributes attrs, DemString *dest) {
+ }
+ 
+ static bool parseType(const char *mangled, DDemangleContext *ctx) {
++	if (!enterNested(ctx)) {
++		return false;
++	}
+ 	DemString *saved_attr = ctx->attr;
+ 	ctx->attr = dem_string_new();
+ 	bool res = parseTypeImpl(mangled, ctx);
+ 	dem_string_free(ctx->attr);
+ 	ctx->attr = saved_attr;
++	ctx->depth--;
+ 	return res;
+ }
+ 
+ static bool parseValue(const char *mangled, DDemangleContext *ctx, const char *type_name, char type_char) {
++	if (!enterNested(ctx)) {
++		return false;
++	}
+ 	DemString *saved_attr = ctx->attr;
+ 	ctx->attr = dem_string_new();
+ 	bool res = parseValueImpl(mangled, ctx, type_name, type_char);
+ 	dem_string_free(ctx->attr);
+ 	ctx->attr = saved_attr;
++	ctx->depth--;
+ 	return res;
+ }
+ 
+ static bool parseTemplateArg(const char *mangled, DDemangleContext *ctx) {
++	if (!enterNested(ctx)) {
++		return false;
++	}
+ 	DemString *saved_attr = ctx->attr;
+ 	ctx->attr = dem_string_new();
+ 	bool res = parseTemplateArgImpl(mangled, ctx);
+ 	dem_string_free(ctx->attr);
+ 	ctx->attr = saved_attr;
++	ctx->depth--;
+ 	return res;
+ }
+ 
+@@ -534,7 +563,7 @@ static bool parseLName(const char *mangled, DDemangleContext *ctx) {
+ 		if (!parseName(mangled, ctx, len)) {
+ 			ERR(ctx, false);
+ 		}
+-		if (len + start <= strlen(mangled)) {
++		if (len + start <= ctx->size) {
+ 			demangleAppend(ctx, "%.*s", (int)len, mangled + start);
+ 		}
+ 	}
+@@ -1087,7 +1116,7 @@ static bool parseTemplateInstanceName(const char *mangled, DDemangleContext *ctx
+ 	ERR(ctx, false);
+ }
+ 
+-static bool parseSymbolName(const char *mangled, DDemangleContext *ctx) {
++static bool parseSymbolNameImpl(const char *mangled, DDemangleContext *ctx) {
+ 	if (!mangled || !ctx || ctx->err) {
+ 		return false;
+ 	}
+@@ -1113,6 +1142,15 @@ static bool parseSymbolName(const char *mangled, DDemangleContext *ctx) {
+ 	return true;
+ }
+ 
++static bool parseSymbolName(const char *mangled, DDemangleContext *ctx) {
++	if (!enterNested(ctx)) {
++		return false;
++	}
++	bool res = parseSymbolNameImpl(mangled, ctx);
++	ctx->depth--;
++	return res;
++}
++
+ static bool parseCallingConvention(const char *mangled, DDemangleContext *ctx, DemString *dest) {
+ 	if (!mangled || !ctx || ctx->err) {
+ 		return false;
+@@ -1845,6 +1883,9 @@ DEM_LIB_EXPORT char *libdemangle_handler_d(const char *mangled, RzDemangleOpts o
+ 	ctx->demangled = dem_string_new();
+ 	ctx->attr = dem_string_new();
+ 	ctx->curr = 0;
++	ctx->size = mangled ? strlen(mangled) : 0;
++	ctx->written = 0;
++	ctx->depth = 0;
+ 	ctx->err = false;
+ 	ctx->in_template_arg = false;
+ 	if (!mangled) {
+diff --git a/subprojects/libdemangle/src/microsoft_demangle.c b/subprojects/libdemangle/src/microsoft_demangle.c
+index 0b18625..6898a74 100644
+--- a/subprojects/libdemangle/src/microsoft_demangle.c
++++ b/subprojects/libdemangle/src/microsoft_demangle.c
+@@ -12,6 +12,8 @@
+ typedef struct SAbbrState {
+ 	DemList *types;
+ 	DemList *names;
++	int depth;
++	bool too_deep; ///< the limit was reached, so the name is incomplete
+ } SAbbrState;
+ 
+ typedef enum EObjectType {
+@@ -194,6 +196,48 @@ static EDemanglerErr parse_function(SAbbrState *abbr, const char *sym, STypeCode
+ static EDemanglerErr parse_microsoft_mangled_name(SAbbrState *abbr, const char *sym, char **demangled_name, size_t *chars_read);
+ static EDemanglerErr parse_microsoft_rtti_mangled_name(SAbbrState *abbr, const char *sym, char **demangled_name, size_t *chars_read);
+ 
++// these three call each other for every level of a type, a template needs all three.
++#define MICROSOFT_MAX_DEPTH 512
++
++static EDemanglerErr read_type_code_string(SAbbrState *abbr, const char *sym, size_t *amount_of_read_chars, char **str_type_code, size_t *declarator_pos);
++static size_t read_template(SAbbrState *abbr, const char *buf, SStrInfo *str_info, bool memorize);
++static size_t read_namespace_and_name(SAbbrState *abbr, const char *buf, STypeCodeStr *type_code_str, const char *tag, bool memorize);
++
++static EDemanglerErr get_type_code_string(SAbbrState *abbr, const char *sym, size_t *amount_of_read_chars, char **str_type_code, size_t *declarator_pos) {
++	if (abbr->depth >= MICROSOFT_MAX_DEPTH) {
++		abbr->too_deep = true;
++		*str_type_code = NULL;
++		*amount_of_read_chars = 0;
++		return eDemanglerErrUncorrectMangledSymbol;
++	}
++	abbr->depth++;
++	EDemanglerErr err = read_type_code_string(abbr, sym, amount_of_read_chars, str_type_code, declarator_pos);
++	abbr->depth--;
++	return err;
++}
++
++static size_t get_template(SAbbrState *abbr, const char *buf, SStrInfo *str_info, bool memorize) {
++	if (abbr->depth >= MICROSOFT_MAX_DEPTH) {
++		abbr->too_deep = true;
++		return 0;
++	}
++	abbr->depth++;
++	size_t len = read_template(abbr, buf, str_info, memorize);
++	abbr->depth--;
++	return len;
++}
++
++static size_t get_namespace_and_name(SAbbrState *abbr, const char *buf, STypeCodeStr *type_code_str, const char *tag, bool memorize) {
++	if (abbr->depth >= MICROSOFT_MAX_DEPTH) {
++		abbr->too_deep = true;
++		return 0;
++	}
++	abbr->depth++;
++	size_t len = read_namespace_and_name(abbr, buf, type_code_str, tag, memorize);
++	abbr->depth--;
++	return len;
++}
++
+ static void run_state(SAbbrState *abbr, SStateInfo *state_info, STypeCodeStr *type_code_str) {
+ 	state_table[state_info->state](abbr, state_info, type_code_str);
+ }
+@@ -859,12 +903,12 @@ fail:
+ }
+ 
+ ///////////////////////////////////////////////////////////////////////////////
+-static size_t get_template(SAbbrState *abbr, const char *buf, SStrInfo *str_info, bool memorize) {
++static size_t read_template(SAbbrState *abbr, const char *buf, SStrInfo *str_info, bool memorize) {
+ 	size_t len = 0;
+ 	char *str_type_code = NULL;
+ 	STypeCodeStr type_code_str;
+ 	// A template argument list has its own name and parameter type back-references.
+-	SAbbrState args = { .types = dem_list_newf(free), .names = dem_list_newf(free) };
++	SAbbrState args = { .types = dem_list_newf(free), .names = dem_list_newf(free), .depth = abbr->depth };
+ 	memset(str_info, 0, sizeof(*str_info));
+ 	if (!init_type_code_str_struct(&type_code_str) || !args.types || !args.names) {
+ 		goto get_template_err;
+@@ -932,6 +976,7 @@ get_template_err:
+ 		str_info->len = type_code_str.curr_pos;
+ 	}
+ 
++	abbr->too_deep |= args.too_deep;
+ 	dem_list_free(args.names);
+ 	dem_list_free(args.types);
+ 
+@@ -976,7 +1021,7 @@ static bool is_simd_intrinsic(const char *name, const char *tag) {
+ /// \param tag Optional type keyword, such as "struct" or "union"
+ /// \return Return amount of processed chars
+ ///
+-static size_t get_namespace_and_name(SAbbrState *abbr, const char *buf, STypeCodeStr *type_code_str, const char *tag, bool memorize) {
++static size_t read_namespace_and_name(SAbbrState *abbr, const char *buf, STypeCodeStr *type_code_str, const char *tag, bool memorize) {
+ 	const char *curr_pos = NULL, *prev_pos = NULL, *tmp = NULL;
+ 	DemList /* <SStrInfo *> */ *names_l = NULL;
+ 	DemListIter *it = NULL;
+@@ -2030,7 +2075,7 @@ static char *type_code_str_get(STypeCodeStr *type_code_str) {
+ // End of machine functions for parsing type codes
+ ///////////////////////////////////////////////////////////////////////////////
+ 
+-static EDemanglerErr get_type_code_string(SAbbrState *abbr, const char *sym, size_t *amount_of_read_chars, char **str_type_code, size_t *declarator_pos) {
++static EDemanglerErr read_type_code_string(SAbbrState *abbr, const char *sym, size_t *amount_of_read_chars, char **str_type_code, size_t *declarator_pos) {
+ 	EDemanglerErr err = eDemanglerErrOK;
+ 	STypeCodeStr type_code_str;
+ 	SStateInfo state;
+@@ -2699,7 +2744,7 @@ EDemanglerErr microsoft_demangle(SDemangler *demangler, char **demangled_name) {
+ 	//	char *tmp = NULL;
+ 
+ 	// TODO: need refactor... maybe remove the static variable somewhere?
+-	SAbbrState abbr;
++	SAbbrState abbr = { 0 };
+ 	abbr.types = dem_list_newf(free);
+ 	abbr.names = dem_list_newf(free);
+ 
+@@ -2713,6 +2758,10 @@ EDemanglerErr microsoft_demangle(SDemangler *demangler, char **demangled_name) {
+ 	} else {
+ 		err = parse_microsoft_mangled_name(&abbr, demangler->symbol + 1, demangled_name, NULL);
+ 	}
++	if (abbr.too_deep) {
++		RZ_FREE(*demangled_name);
++		err = eDemanglerErrUncorrectMangledSymbol;
++	}
+ 
+ microsoft_demangle_err:
+ 	dem_list_free(abbr.names);
