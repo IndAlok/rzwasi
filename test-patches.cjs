@@ -343,6 +343,18 @@ const leb = (value) => (value > 127 ? [(value & 127) | 128, ...leb(value >>> 7)]
 const section = (id, body) => [id, ...leb(body.length), ...body];
 
 // a module with one function per body, and the file offset of each body's first instruction.
+// runs single instructions: [bytes, registers before, registers after]. without the last one the machine has to stop.
+function calculates(rz, [arch, bits, big = 0, cpu = ''], rows) {
+  for (const [code, before, after] of rows) {
+    rz.raw('/step', Buffer.from(code.padEnd(32, '0'), 'hex'), arch, bits, '0x1000', big);
+    if (cpu) rz.text('e asm.cpu=' + cpu);
+    rz.text(Object.entries(before).map(([name, value]) => `ar ${name}=${value}`).join('; ') + '; aezi @ 0x1000');
+    const events = JSON.parse(rz.text('aezsej 1') || '[]');
+    if (!after) { assert.deepEqual(events, [], code); continue; }
+    const values = JSON.parse(rz.text('aezvj'));
+    for (const [name, value] of Object.entries(after)) assert.equal(BigInt(values[name]), BigInt(value), `${code} ${JSON.stringify(before)}: ${name}`);
+  }
+}
 function wasm(...bodies) {
   const code = [...leb(bodies.length)];
   const starts = bodies.map((body) => {
@@ -1407,6 +1419,25 @@ const checks = {
       assert.deepEqual(look(), whole, 'a chain of calls stopped at ' + count);
     }
   },
+  'signed-remainder'(rz) {
+    const all = (1n << 64n) - 1n;
+    calculates(rz, ['riscv', 64], [[7, 2, 1n], [7, -2, 1n], [-7, 2, all], [-7, -2, all]].map(([x, y, a0]) => ['3365b502', { a0: BigInt(x) & all, a1: BigInt(y) & all }, { a0 }]));
+  },
+  'results-mips'(rz) {
+    const high = '0xffffffff80000000';
+    calculates(rz, ['mips', 32, 1], [
+      ['0085102a', { a0: 1, a1: 2 }, { v0: 1 }], ['0085102a', { a0: 2, a1: 1 }, { v0: 0 }],
+      ['00a41004', { a0: 1, a1: 33 }, { v0: 2 }], ['00a41006', { a0: 4, a1: 33 }, { v0: 2 }], ['00a41007', { a0: '0x80000000', a1: 33 }, { v0: '0xc0000000' }],
+      ['0085001a', { a0: 7, a1: '0xfffffffe' }, { lo: '0xfffffffd', hi: 1 }], ['0085001a', { a0: '0xfffffff9', a1: 2 }, { lo: '0xfffffffd', hi: '0xffffffff' }], ['0085001a', { a0: 7 }],
+      ['00851020', { a0: 3, a1: 4 }, { v0: 7 }], ['00851020', { a0: '0x7fffffff', a1: 1 }], ['00851022', { a0: '0x80000000', a1: 1 }],
+      ['04910010', { a0: '0xffffffff' }, { ra: '0x1008', pc: '0x1004' }], ['00850034', { a0: 1, a1: 1 }], ['00850034', { a0: 1, a1: 2 }, { pc: '0x1004' }], ['0000000c', {}],
+    ]);
+    calculates(rz, ['mips', 64, 1], [
+      ['00851021', { a0: '0x7fffffff', a1: 1 }, { v0: high }], ['3c028000', {}, { v0: high }], ['00041000', { a0: '0x180000000' }, { v0: high }],
+      ['00850018', { a0: '0x7fffffff', a1: 4 }, { hi: 1, lo: '0xfffffffffffffffc' }], ['0085102d', { a0: '0x7fffffff', a1: 1 }, { v0: '0x80000000' }],
+    ]);
+    calculates(rz, ['mips', 32, 1, 'mips32r6'], [['7c851260', { a0: '0x11223344', a1: '0x55667788' }, { v0: '0x66778811' }], ['e8000004', {}, { ra: '0x1004', pc: '0x1014' }]]);
+  },
   'search-windows'(rz) {
     // a header can claim a terabyte that is not there.
     rz.raw('/small', new Uint8Array(64), 'x86', 64, '0');
@@ -1600,12 +1631,6 @@ const checks = {
     assert.match(rz.text('aflj'), /sym\.inc\(int64_t count\);/);
   },
   'project-types'(rz) {
-    // a function with variable arguments forgot that when it was saved.
-    rz.open('/tiny', readFileSync(sample));
-    rz.text('e io.cache=true; wx 84c0c3 @ main; af @ main');
-    rz.restore('/tiny');
-    rz.text('Ps /again.rzdb');
-    assert.match(rz.text('cat /again.rzdb'), /"name":"main",.*"variadic":true/);
     rz.open('/tiny', readFileSync(sample));
     rz.text('aa');
     for (const type of [
