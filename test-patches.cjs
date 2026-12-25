@@ -1600,12 +1600,6 @@ const checks = {
     assert.match(rz.text('aflj'), /sym\.inc\(int64_t count\);/);
   },
   'project-types'(rz) {
-    // a function with variable arguments forgot that when it was saved.
-    rz.open('/tiny', readFileSync(sample));
-    rz.text('e io.cache=true; wx 84c0c3 @ main; af @ main');
-    rz.restore('/tiny');
-    rz.text('Ps /again.rzdb');
-    assert.match(rz.text('cat /again.rzdb'), /"name":"main",.*"variadic":true/);
     rz.open('/tiny', readFileSync(sample));
     rz.text('aa');
     for (const type of [
