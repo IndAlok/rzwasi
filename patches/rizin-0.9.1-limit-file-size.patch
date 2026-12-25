@@ -1,0 +1,325 @@
+diff --git a/librz/arch/fcn.c b/librz/arch/fcn.c
+index 9f28c7b..f0cedcb 100644
+--- a/librz/arch/fcn.c
++++ b/librz/arch/fcn.c
+@@ -2514,7 +2514,7 @@ static void calc_reachable_and_remove_block(RzList /*<RzAnalysisFunction *>*/ *f
+ 	rz_analysis_function_remove_block(fcn, bb);
+ }
+ 
+-RZ_API void rz_analysis_update_analysis_range(RzAnalysis *analysis, ut64 addr, int size) {
++RZ_API void rz_analysis_update_analysis_range(RzAnalysis *analysis, ut64 addr, ut64 size) {
+ 	rz_return_if_fail(analysis);
+ 	RzListIter *it, *it2, *tmp;
+ 	RzAnalysisBlock *bb;
+diff --git a/librz/bin/format/mdmp/mdmp.c b/librz/bin/format/mdmp/mdmp.c
+index 8f1d547..7f41cab 100644
+--- a/librz/bin/format/mdmp/mdmp.c
++++ b/librz/bin/format/mdmp/mdmp.c
+@@ -1229,7 +1229,7 @@ MiniDmpObj *rz_bin_mdmp_new_buf(RzBuffer *buf) {
+ 		return NULL;
+ 	}
+ 	obj->kv = sdb_new0();
+-	obj->size = (ut32)rz_buf_size(buf);
++	obj->size = rz_buf_size(buf);
+ 	if (!obj->kv ||
+ 		!(obj->streams.ex_threads = rz_list_new()) ||
+ 		!(obj->streams.memories = rz_list_newf((RzListFree)free)) ||
+diff --git a/librz/bin/format/mdmp/mdmp.h b/librz/bin/format/mdmp/mdmp.h
+index 0dc5659..ef6307e 100644
+--- a/librz/bin/format/mdmp/mdmp.h
++++ b/librz/bin/format/mdmp/mdmp.h
+@@ -53,7 +53,7 @@ typedef struct minidump_object_t {
+ 	RzList /*<struct Pe64_rz_bin_mdmp_pe_bin *>*/ *pe64_bins;
+ 
+ 	RzBuffer *b;
+-	size_t size;
++	ut64 size;
+ 	Sdb *kv;
+ } MiniDmpObj;
+ 
+diff --git a/librz/bin/format/mz/mz.h b/librz/bin/format/mz/mz.h
+index 88328d9..b126797 100644
+--- a/librz/bin/format/mz/mz.h
++++ b/librz/bin/format/mz/mz.h
+@@ -30,7 +30,7 @@ struct rz_bin_mz_obj_t {
+ 
+ 	int dos_extended_header_size;
+ 
+-	int size;
++	ut64 size;
+ 	int dos_file_size; /* Size of dos file from dos executable header */
+ 	int load_module_size; /* Size of load module: dos_file_size - header size */
+ 	const char *file;
+diff --git a/librz/core/cbin.c b/librz/core/cbin.c
+index 126fcc5..1f8e350 100644
+--- a/librz/core/cbin.c
++++ b/librz/core/cbin.c
+@@ -3217,7 +3217,7 @@ RZ_API RZ_OWN RzPVector /*<RzBinString *>*/ *rz_core_bin_whole_strings(RZ_NONNUL
+ 			return NULL;
+ 		}
+ 		bf->file = rz_str_dup(desc->name);
+-		bf->size = (int)rz_io_desc_size(desc);
++		bf->size = rz_io_desc_size(desc);
+ 		if (bf->size == UT64_MAX) {
+ 			free(bf);
+ 			return NULL;
+@@ -5071,7 +5071,7 @@ static void core_bin_file_print(RzCore *core, RzBinFile *bf, RzCmdStateOutput *s
+ 	const char *name = bf ? bf->file : NULL;
+ 	RzBinObject *o = rz_bin_cur_object(core->bin);
+ 	(void)rz_bin_object_get_info(o); // XXX is this necssary for proper iniitialization
+-	ut32 bin_sz = bf ? bf->size : 0;
++	ut64 bin_sz = bf ? bf->size : 0;
+ 	RzBinObject *obj = bf->o;
+ 	RzBinInfo *info = obj->info;
+ 	ut8 bits = info ? info->bits : 0;
+@@ -5087,7 +5087,7 @@ static void core_bin_file_print(RzCore *core, RzBinFile *bf, RzCmdStateOutput *s
+ 		pj_ks(state->d.pj, "name", name ? name : "");
+ 		pj_ki(state->d.pj, "iofd", bf->fd);
+ 		pj_ki(state->d.pj, "bfid", bf->id);
+-		pj_ki(state->d.pj, "size", bin_sz);
++		pj_kn(state->d.pj, "size", bin_sz);
+ 		pj_ko(state->d.pj, "obj");
+ 		pj_ks(state->d.pj, "arch", arch);
+ 		pj_ki(state->d.pj, "bits", bits);
+diff --git a/librz/core/cfile.c b/librz/core/cfile.c
+index 66793f1..c8a26cd 100644
+--- a/librz/core/cfile.c
++++ b/librz/core/cfile.c
+@@ -550,6 +550,9 @@ static bool file_resize(RzCore *core, ut64 newsize, st64 delta) {
+ 		newsize = oldsize + delta;
+ 	}
+ 	bool grow = (newsize > oldsize);
++	if (delta && core->offset < oldsize && !rz_core_io_can_move(core, oldsize - core->offset)) {
++		return false;
++	}
+ 	if (grow) {
+ 		ret = rz_io_resize(core->io, newsize);
+ 		if (ret < 1) {
+@@ -1749,6 +1752,10 @@ static bool reopen_in_malloc_cb(void *user, void *data, ut32 id) {
+ 	}
+ 
+ 	ut64 size = rz_io_desc_size(desc);
++	if (size > ST32_MAX) {
++		RZ_LOG_ERROR("%s is too large to be held in memory\n", desc->uri);
++		return false;
++	}
+ 
+ 	char *uri = rz_str_newf("malloc://%" PFMT64u, size);
+ 	if (!uri) {
+diff --git a/librz/core/cio.c b/librz/core/cio.c
+index b5b94de..275a9da 100644
+--- a/librz/core/cio.c
++++ b/librz/core/cio.c
+@@ -194,6 +194,33 @@ RZ_API bool rz_core_extend_at(RzCore *core, ut64 addr, ut64 size) {
+ 	return ret;
+ }
+ 
++/// Whether the write cache is off or has room for a move, it keeps the old bytes too
++RZ_IPI bool rz_core_io_can_move(RZ_NONNULL RzCore *core, ut64 size) {
++	if (!(core->io->cached & RZ_PERM_W) || size <= SIZE_MAX / 4) {
++		return true;
++	}
++	RZ_LOG_ERROR("core: the write cache cannot hold the %" PFMT64u " MiB that would move. Commit the edits and set io.cache to false first.\n", size >> 20);
++	return false;
++}
++
++// moves everything from addr to the end of the file in pieces. what comes from behind the end reads as 0xff.
++static bool shift_large_file(RzCore *core, ut64 addr, ut64 end, st64 dist) {
++	const ut64 chunk = 1 << 20;
++	ut8 *buf = addr + dist <= end && rz_core_io_can_move(core, end - addr) ? malloc(chunk) : NULL;
++	const ut64 size = buf ? end - (addr + dist) : 0;
++	const bool res = buf != NULL;
++	rz_io_use_fd(core->io, core->file->fd);
++	for (ut64 done = 0; done < size; done += chunk) {
++		const ut64 len = RZ_MIN(chunk, size - done);
++		const ut64 from = dist > 0 ? addr + size - done - len : addr + done;
++		rz_io_read_at_mapped(core->io, from, buf, len);
++		rz_io_write_at(core->io, from + dist, buf, len);
++	}
++	free(buf);
++	rz_core_seek(core, addr, true);
++	return res;
++}
++
+ /**
+  * \brief Shift a block of data from \p addr of size \p b_size left or right based on \p dist.
+  *
+@@ -229,6 +256,9 @@ RZ_API bool rz_core_shift_block(RzCore *core, ut64 addr, ut64 b_size, st64 dist)
+ 	if ((st64)b_size < 1) {
+ 		return false;
+ 	}
++	if (b_size > ST32_MAX) {
++		return shift_large_file(core, addr, fend, dist);
++	}
+ 	shift_buf = calloc(b_size, 1);
+ 	if (!shift_buf) {
+ 		RZ_LOG_ERROR("core: cannot allocate %d byte(s)\n", (int)b_size);
+diff --git a/librz/core/cmd/cmd_shell.c b/librz/core/cmd/cmd_shell.c
+index d1a828f..c9e33d8 100644
+--- a/librz/core/cmd/cmd_shell.c
++++ b/librz/core/cmd/cmd_shell.c
+@@ -14,7 +14,7 @@ static char *showfile(char *res, const int nth, const char *fpath, const char *n
+ #endif
+ 	const char *n = fpath;
+ 	char *nn, *u_rwx = NULL;
+-	int sz = rz_file_size(n);
++	ut64 sz = rz_file_size(n);
+ 	int perm, uid = 0, gid = 0;
+ 	int fch = '-';
+ 	if (!strncmp(fpath, "./", 2)) {
+@@ -97,7 +97,7 @@ static char *showfile(char *res, const int nth, const char *fpath, const char *n
+ 		}
+ 		res = rz_str_appendf(res, "%s %s\n", icon, nn);
+ 	} else if (printfmt == FMT_RAW) {
+-		res = rz_str_appendf(res, "%c%s%s%s  1 %4d:%-4d  %-10d  %s\n",
++		res = rz_str_appendf(res, "%c%s%s%s  1 %4d:%-4d  %-10" PFMT64u "  %s\n",
+ 			isdir ? 'd' : fch,
+ 			u_rwx ? u_rwx : "-",
+ 			rz_str_rwx_i((perm >> 3) & 7),
+@@ -107,7 +107,7 @@ static char *showfile(char *res, const int nth, const char *fpath, const char *n
+ 		if (nth > 0) {
+ 			res = rz_str_append(res, ",");
+ 		}
+-		res = rz_str_appendf(res, "{\"name\":\"%s\",\"size\":%d,\"uid\":%d,"
++		res = rz_str_appendf(res, "{\"name\":\"%s\",\"size\":%" PFMT64u ",\"uid\":%d,"
+ 					  "\"gid\":%d,\"perm\":%d,\"isdir\":%s}",
+ 			name, sz, uid, gid, perm, isdir ? "true" : "false");
+ 	}
+diff --git a/librz/core/cmd/cmd_write.c b/librz/core/cmd/cmd_write.c
+index 74e2bc4..cbe2ad4 100644
+--- a/librz/core/cmd/cmd_write.c
++++ b/librz/core/cmd/cmd_write.c
+@@ -135,9 +135,18 @@ RZ_IPI RzCmdStatus rz_write_base64_decode_handler(RzCore *core, int argc, const
+ 	return rz_core_write_base64d_at(core, core->offset, argv[1]) ? RZ_CMD_STATUS_OK : RZ_CMD_STATUS_ERROR;
+ }
+ 
+-static bool ioMemcpy(RzCore *core, ut64 dst, ut64 src, int len) {
++// one buffer holds all that is copied or exchanged
++static bool fits_in_buffer(ut64 len) {
++	if (len > ST32_MAX) {
++		RZ_LOG_ERROR("core: cannot copy more than 0x%x bytes at once\n", ST32_MAX);
++		return false;
++	}
++	return true;
++}
++
++static bool ioMemcpy(RzCore *core, ut64 dst, ut64 src, ut64 len) {
+ 	bool ret = false;
+-	if (len > 0) {
++	if (len > 0 && fits_in_buffer(len)) {
+ 		ut8 *buf = calloc(1, len);
+ 		if (buf) {
+ 			if (rz_io_read_at_mapped(core->io, src, buf, len)) {
+@@ -167,7 +176,7 @@ RZ_IPI RzCmdStatus rz_write_from_io_xchg_handler(RzCore *core, int argc, const c
+ 	ut64 dst = core->offset;
+ 	ut64 src = rz_num_math(core->num, argv[1]);
+ 	ut64 len = rz_num_math(core->num, argv[2]);
+-	if (len < 0) {
++	if (!fits_in_buffer(len)) {
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+ 
+diff --git a/librz/core/core_private.h b/librz/core/core_private.h
+index 45b82a8..6ba7cc5 100644
+--- a/librz/core/core_private.h
++++ b/librz/core/core_private.h
+@@ -164,6 +164,9 @@ RZ_IPI void rz_core_debug_listinfo_to_table(RZ_NONNULL RzTable *table, RZ_NULLAB
+ RZ_IPI RzCoreIOMapInfo *rz_core_io_map_info_new(RzCoreFile *cf, int perm_orig);
+ RZ_IPI void rz_core_io_map_info_free(RzCoreIOMapInfo *info);
+ 
++/* cio.c */
++RZ_IPI bool rz_core_io_can_move(RZ_NONNULL RzCore *core, ut64 size);
++
+ /* cmark.c */
+ RZ_IPI void rz_core_mark_print(RzMark *b, RzCmdStateOutput *state);
+ RZ_IPI void rz_core_mark_range_print(RzMark *b, RzCmdStateOutput *state, ut64 range_from, ut64 range_to);
+diff --git a/librz/include/rz_analysis.h b/librz/include/rz_analysis.h
+index 7b499f8..98629d0 100644
+--- a/librz/include/rz_analysis.h
++++ b/librz/include/rz_analysis.h
+@@ -1536,7 +1536,7 @@ RZ_API bool rz_analysis_fcn_add_bb(RzAnalysis *analysis, RzAnalysisFunction *fcn
+ RZ_API bool rz_analysis_check_fcn(RzAnalysis *analysis, ut8 *buf, ut16 bufsz, ut64 addr, ut64 low, ut64 high);
+ 
+ RZ_API void rz_analysis_function_check_bp_use(RzAnalysisFunction *fcn);
+-RZ_API void rz_analysis_update_analysis_range(RzAnalysis *analysis, ut64 addr, int size);
++RZ_API void rz_analysis_update_analysis_range(RzAnalysis *analysis, ut64 addr, ut64 size);
+ RZ_API void rz_analysis_function_update_analysis(RzAnalysisFunction *fcn);
+ 
+ RZ_API bool rz_analysis_task_item_new(RZ_NONNULL RzAnalysis *analysis, RZ_NONNULL RzVector /*<RzAnalysisTaskItem>*/ *tasks, RZ_NONNULL RzAnalysisFunction *fcn, RZ_NULLABLE RzAnalysisBlock *block, ut64 address, RzStackAddr sp);
+diff --git a/librz/include/rz_bin.h b/librz/include/rz_bin.h
+index ab8db43..dab0f57 100644
+--- a/librz/include/rz_bin.h
++++ b/librz/include/rz_bin.h
+@@ -371,7 +371,7 @@ typedef struct rz_bin_object_t {
+ struct rz_bin_file_t {
+ 	char *file;
+ 	int fd; ///< when used in combination with RzIO, this refers to the io fd.
+-	int size;
++	ut64 size;
+ 	ut32 id;
+ 	RzBuffer *buf;
+ 	ut64 offset;
+diff --git a/librz/include/rz_util/rz_sys.h b/librz/include/rz_util/rz_sys.h
+index 9f404e9..98a1ca9 100644
+--- a/librz/include/rz_util/rz_sys.h
++++ b/librz/include/rz_util/rz_sys.h
+@@ -138,7 +138,7 @@ RZ_API int rz_sys_open_perms(int rizin_perms);
+ RZ_API int rz_sys_open(const char *path, int perm, int mode);
+ RZ_API FILE *rz_sys_fopen(const char *path, const char *mode);
+ RZ_API int rz_sys_truncate_fd(int fd, ut64 length);
+-RZ_API int rz_sys_truncate(const char *file, int sz);
++RZ_API int rz_sys_truncate(const char *file, ut64 sz);
+ RZ_API int rz_sys_cmdf(const char *fmt, ...) RZ_PRINTF_CHECK(1, 2);
+ RZ_API char *rz_sys_cmd_str(const char *cmd, const char *input, int *len);
+ RZ_API char *rz_sys_cmd_strf(const char *cmd, ...) RZ_PRINTF_CHECK(1, 2);
+diff --git a/librz/io/io.c b/librz/io/io.c
+index 40dd1a8..5561f18 100644
+--- a/librz/io/io.c
++++ b/librz/io/io.c
+@@ -540,11 +540,14 @@ RZ_API bool rz_io_extend_at(RzIO *io, ut64 addr, ut64 size) {
+ 	free(buffer);
+ 
+ 	// Put the zero bytes at the right place
+-	ut8 *empty = RZ_NEWS0(ut8, size);
++	const ut64 chunk = RZ_MIN(size, 1 << 20);
++	ut8 *empty = RZ_NEWS0(ut8, chunk);
+ 	if (!empty) {
+ 		return false;
+ 	}
+-	rz_io_pwrite_at(io, addr, empty, size);
++	for (ut64 done = 0; done < size; done += chunk) {
++		rz_io_pwrite_at(io, addr + done, empty, RZ_MIN(chunk, size - done));
++	}
+ 	free(empty);
+ 
+ 	return true;
+diff --git a/librz/util/file.c b/librz/util/file.c
+index 5ef28e8..962582a 100644
+--- a/librz/util/file.c
++++ b/librz/util/file.c
+@@ -632,7 +632,11 @@ RZ_API RZ_OWN char *rz_file_slurp_range(RZ_NONNULL const char *str, ut64 off, in
+ 		return NULL;
+ 	}
+ 	// XXX handle out of bound reads (eof)
+-	if (fseek(fd, off, SEEK_SET) < 0) {
++#if __WINDOWS__
++	if (_fseeki64(fd, off, SEEK_SET) < 0) {
++#else
++	if (fseeko(fd, off, SEEK_SET) < 0) {
++#endif
+ 		fclose(fd);
+ 		return NULL;
+ 	}
+diff --git a/librz/util/sys.c b/librz/util/sys.c
+index c4653ba..b87df17 100644
+--- a/librz/util/sys.c
++++ b/librz/util/sys.c
+@@ -1979,7 +1979,7 @@ RZ_API int rz_sys_truncate_fd(int fd, ut64 length) {
+ #endif
+ }
+ 
+-RZ_API int rz_sys_truncate(const char *file, int sz) {
++RZ_API int rz_sys_truncate(const char *file, ut64 sz) {
+ #if __WINDOWS__
+ 	int fd = rz_sys_open(file, O_RDWR, 0644);
+ 	if (fd == -1) {

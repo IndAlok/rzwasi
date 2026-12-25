@@ -1,0 +1,200 @@
+diff --git a/librz/config/old_config.c b/librz/config/old_config.c
+index f460a72..eff7de3 100644
+--- a/librz/config/old_config.c
++++ b/librz/config/old_config.c
+@@ -187,6 +187,10 @@ RZ_IPI bool rz_config_node_set_bool(RzConfigNode *node, bool value, void *user)
+ 		return false;
+ 	}
+ 
++	if (!node->setter && rz_config_node_is_bool(node) && node->i_value == value && node->value && !strcmp(node->value, rz_str_bool(value))) {
++		return true;
++	}
++
+ 	oi = node->i_value;
+ 	if (node->value) {
+ 		ov = rz_str_dup(node->value);
+@@ -218,15 +222,28 @@ RZ_IPI bool rz_config_node_set_bool(RzConfigNode *node, bool value, void *user)
+ 	return true;
+ }
+ 
++/// Whether \p text is what rz_config_node_value_format_i() makes of a small number
++static bool is_formatted(const char *text, ut64 i) {
++	ut64 n = 0;
++	const char *end = text;
++	for (; n < 1024 && IS_DIGIT(*end); end++) {
++		n = n * 10 + (*end - '0');
++	}
++	return i < 1024 && n == i && end != text && !*end && (*text != '0' || end == text + 1);
++}
++
+ RZ_IPI bool rz_config_node_set_integer(RzConfigNode *node, ut64 i, void *user) {
+ 	char buf[128], *ov = NULL;
+ 	if (rz_config_node_is_ro(node)) {
+ 		return false;
+ 	}
++	if (!node->setter && node->i_value == i && node->value && is_formatted(node->value, i)) {
++		return true;
++	}
++	rz_config_node_value_format_i(buf, sizeof(buf), i, NULL);
+ 	if (node->value) {
+ 		ov = rz_str_dup(node->value);
+ 	}
+-	rz_config_node_value_format_i(buf, sizeof(buf), i, NULL);
+ 	free(node->value);
+ 	node->value = rz_str_dup(buf);
+ 	if (!node->value) {
+@@ -260,6 +277,9 @@ RZ_IPI bool rz_config_node_set_string(RzConfigNode *node, const char *value, voi
+ 	if (node->value == value) {
+ 		return true;
+ 	}
++	if (!node->setter && rz_config_node_is_str(node) && !rz_config_node_is_bool(node) && node->value && value && !strcmp(node->value, value)) {
++		return true;
++	}
+ 	oi = node->i_value;
+ 	if (node->value) {
+ 		ov = rz_str_dup(node->value);
+@@ -410,9 +430,9 @@ RZ_API void rz_config_node_value_format_i(RZ_OUT char *buf, size_t buf_size, con
+ 		return;
+ 	}
+ 	if (i < 1024) {
+-		snprintf(buf, buf_size, "%" PFMT64d, i);
++		rz_str_format(buf, buf_size, "%" PFMT64d, i);
+ 	} else {
+-		snprintf(buf, buf_size, "0x%08" PFMT64x, i);
++		rz_str_format(buf, buf_size, "0x%08" PFMT64x, i);
+ 	}
+ }
+ 
+diff --git a/librz/core/canalysis.c b/librz/core/canalysis.c
+index 91fe727..7a011f5 100644
+--- a/librz/core/canalysis.c
++++ b/librz/core/canalysis.c
+@@ -5342,7 +5342,26 @@ RZ_API void rz_core_analysis_cc_init_by_path(RzCore *core, RZ_NULLABLE const cha
+ 	}
+ }
+ 
++/// Whether \p path is the file with the calling conventions of the target
++static bool is_cc_path(const char *path, const char *prefix, const char *arch, int bits) {
++	const char *parts[] = { prefix, RZ_SYS_DIR RZ_SDB_TYPES RZ_SYS_DIR "cc-", arch, "-" };
++	for (size_t i = 0; i < RZ_ARRAY_SIZE(parts); i++) {
++		const size_t length = strlen(parts[i]);
++		if (strncmp(path, parts[i], length)) {
++			return false;
++		}
++		path += length;
++	}
++	char *end;
++	return strtol(path, &end, 10) == bits && !strcmp(end, ".sdb");
++}
++
+ RZ_API void rz_core_analysis_cc_init(RzCore *core) {
++	// nearly always the conventions of this target are in place already.
++	const Sdb *cc = rz_analysis_get_sdb_cc(core->analysis);
++	if (cc->path && is_cc_path(cc->path, rz_path_prefix(core->sys_path), rz_analysis_get_arch(core->analysis), rz_analysis_get_bits(core->analysis))) {
++		return;
++	}
+ 	char *types_dir = rz_path_system(core->sys_path, RZ_SDB_TYPES);
+ 	if (!types_dir) {
+ 		return;
+diff --git a/librz/core/carch.c b/librz/core/carch.c
+index 124150b..adaa770 100644
+--- a/librz/core/carch.c
++++ b/librz/core/carch.c
+@@ -298,20 +298,25 @@ RZ_DEPRECATE static bool core_arch_set_cpu(RzCore *core, const char *arch, const
+ 
+ 	core_update_text_align(core);
+ 
+-	char *cpus_dir = rz_path_system(core->sys_path, RZ_SDB_ARCH_CPUS);
+-	if (!cpus_dir) {
+-		RZ_LOG_WARN("core: failed to get " RZ_SDB_ARCH_CPUS " via sys path\n");
+-		return false;
+-	}
+ 	RzPlatformTarget *arch_target = rz_analysis_get_arch_target(core->analysis);
+-	rz_platform_profiles_init(arch_target, cpu, arch, cpus_dir);
+-	free(cpus_dir);
++	if (RZ_STR_NE(arch_target->arch, arch) || RZ_STR_NE(arch_target->cpu, cpu)) {
++		char *cpus_dir = rz_path_system(core->sys_path, RZ_SDB_ARCH_CPUS);
++		if (!cpus_dir) {
++			RZ_LOG_WARN("core: failed to get " RZ_SDB_ARCH_CPUS " via sys path\n");
++			return false;
++		}
++		rz_platform_profiles_init(arch_target, cpu, arch, cpus_dir);
++		free(cpus_dir);
++	}
+ 
+ 	if (RZ_STR_ISNOTEMPTY(platform)) {
+ 		rz_asm_set_platforms(core->rasm, platform);
+ 	} else {
+ 		platform = rz_core_get_platform(core);
+ 	}
++	if (RZ_STR_ISEMPTY(platform)) {
++		return true;
++	}
+ 
+ 	char *platforms_dir = rz_path_system(core->sys_path, RZ_SDB_ARCH_PLATFORMS);
+ 	if (!platforms_dir) {
+@@ -438,6 +443,9 @@ RZ_DEPRECATE static void core_update_config_node_without_callback_string(RzCore
+ 		// avoid setting itself.
+ 		return;
+ 	}
++	if (!rz_config_node_is_ro(node) && rz_config_node_is_str(node) && !rz_config_node_is_bool(node) && node->value && value && !strcmp(node->value, value)) {
++		return;
++	}
+ 
+ 	RzConfigCallback setter = node->setter;
+ 
+diff --git a/librz/debug/debug.c b/librz/debug/debug.c
+index e674b5e..29db3d3 100644
+--- a/librz/debug/debug.c
++++ b/librz/debug/debug.c
+@@ -511,8 +511,10 @@ RZ_API bool rz_debug_set_arch(RzDebug *dbg, const char *arch, int bits) {
+ 				dbg->bits = RZ_SYS_BITS_32;
+ 			}
+ 		}
+-		free(dbg->arch);
+-		dbg->arch = rz_str_dup(arch);
++		if (!dbg->arch || strcmp(dbg->arch, arch)) {
++			free(dbg->arch);
++			dbg->arch = rz_str_dup(arch);
++		}
+ 		return true;
+ 	}
+ 	return false;
+diff --git a/librz/syscall/syscall.c b/librz/syscall/syscall.c
+index 1c283ea..7aa3a00 100644
+--- a/librz/syscall/syscall.c
++++ b/librz/syscall/syscall.c
+@@ -228,6 +228,14 @@ RZ_API bool rz_sysreg_set_arch(RzSyscall *s, RZ_NONNULL const char *arch, RZ_NON
+ 	return true;
+ }
+ 
++static void replace_name(char **name, const char *value) {
++	if (*name && !strcmp(*name, value)) {
++		return;
++	}
++	free(*name);
++	*name = rz_str_dup(value);
++}
++
+ // TODO: should be renamed to rz_syscall_use();
+ RZ_API bool rz_syscall_setup(RzSyscall *s, RZ_BORROW RZ_NONNULL RzPath *sys_path, const char *arch, int bits, const char *cpu, const char *os) {
+ 	rz_return_val_if_fail(sys_path, false);
+@@ -245,15 +253,9 @@ RZ_API bool rz_syscall_setup(RzSyscall *s, RZ_BORROW RZ_NONNULL RzPath *sys_path
+ 	syscall_changed = syscall_reload_needed(s, os, arch, bits);
+ 	sysregs_changed = sysregs_reload_needed(s, arch, bits, cpu);
+ 
+-	free(s->os);
+-	s->os = rz_str_dup(os);
+-
+-	free(s->cpu);
+-	s->cpu = rz_str_dup(cpu);
+-
+-	free(s->arch);
+-	s->arch = rz_str_dup(arch);
+-
++	replace_name(&s->os, os);
++	replace_name(&s->cpu, cpu);
++	replace_name(&s->arch, arch);
+ 	s->bits = bits;
+ 
+ 	if (!strcmp(os, "any")) { // ignored
