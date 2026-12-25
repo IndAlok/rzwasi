@@ -1,0 +1,113 @@
+diff --git a/librz/arch/fcn.c b/librz/arch/fcn.c
+index 7e8ef4c..4baabe8 100644
+--- a/librz/arch/fcn.c
++++ b/librz/arch/fcn.c
+@@ -621,6 +621,7 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item, R
+ 	const int continue_after_jump = analysis->opt.afterjmp;
+ 	char *last_reg_mov_lea_name = NULL;
+ 	char *movbasereg = NULL;
++	ut8 *table = NULL;
+ 	RzAnalysisBlock *bb = item->block;
+ 	RzAnalysisBlock *bbg = NULL;
+ 	RzAnalysisBBEndCause ret = RZ_ANALYSIS_RET_END, skip_ret = 0;
+@@ -642,12 +643,13 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item, R
+ 	read_ahead_cache.cache_addr = UT64_MAX; // invalidate the cache
+ 	char tmp_buf[MAX_FLG_NAME_SIZE + 5] = "skip";
+ 	bool arch_destroys_dst = does_arch_destroys_dst(analysis->cur->arch);
+-	bool is_arm = false, is_x86 = false, is_amd64 = false, is_dalvik = false, is_hexagon = false;
++	bool is_arm = false, is_x86 = false, is_amd64 = false, is_dalvik = false, is_hexagon = false, is_wasm = false;
+ 	if (analysis->cur->arch) {
+ 		is_arm = !strncmp(analysis->cur->arch, "arm", 3);
+ 		is_x86 = !strncmp(analysis->cur->arch, "x86", 3);
+ 		is_dalvik = !strncmp(analysis->cur->arch, "dalvik", 6);
+ 		is_hexagon = !strncmp(analysis->cur->arch, "hexagon", 7);
++		is_wasm = !strcmp(analysis->cur->arch, "wasm");
+ 	}
+ 	is_amd64 = is_x86 ? fcn->cc && !strcmp(fcn->cc, "amd64") : false;
+ 	bool can_jmpmid = analysis->opt.jmpmid && (is_dalvik || is_x86);
+@@ -730,7 +732,8 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item, R
+ 	}
+ 	ut64 movdisp = UT64_MAX; // used by jmptbl when coded as "mov reg, [reg * scale + disp]"
+ 	ut64 movscale = 0;
+-	ut8 buf[32]; // 32 bytes is enough to hold any instruction.
++	ut8 buf[32]; // 32 bytes is enough to hold any instruction but a branch table of webassembly.
++	const size_t table_size = 0x10000;
+ 	int maxlen = len;
+ 	if (is_dalvik) {
+ 		bool skipAnalysis = false;
+@@ -781,7 +784,14 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item, R
+ 		}
+ 		rz_analysis_op_fini(&op);
+ 		rz_analysis_op_init(&op);
+-		if ((oplen = rz_analysis_op(analysis, &op, at, buf, bytes_read, RZ_ANALYSIS_OP_MASK_ESIL | RZ_ANALYSIS_OP_MASK_VAL | RZ_ANALYSIS_OP_MASK_HINT)) < 1) {
++		oplen = rz_analysis_op(analysis, &op, at, buf, bytes_read, RZ_ANALYSIS_OP_MASK_ESIL | RZ_ANALYSIS_OP_MASK_VAL | RZ_ANALYSIS_OP_MASK_HINT);
++		if (oplen < 1 && is_wasm && (table || (table = malloc(table_size)))) {
++			analysis->iob.read_at(analysis->iob.io, at, table, table_size);
++			rz_analysis_op_fini(&op);
++			rz_analysis_op_init(&op);
++			oplen = rz_analysis_op(analysis, &op, at, table, table_size, RZ_ANALYSIS_OP_MASK_ESIL | RZ_ANALYSIS_OP_MASK_VAL | RZ_ANALYSIS_OP_MASK_HINT);
++		}
++		if (oplen < 1) {
+ 			RZ_LOG_DEBUG("Invalid instruction at 0x%" PFMT64x " with %d bits\n", at, analysis->bits);
+ 			// gotoBeach (RZ_ANALYSIS_RET_ERROR);
+ 			// RET_END causes infinite loops somehow
+@@ -1538,6 +1548,7 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item, R
+ 	}
+ beach:
+ 	rz_analysis_op_fini(&op);
++	free(table);
+ 	RZ_FREE(last_reg_mov_lea_name);
+ 	if (bb) {
+ 		if (bb->size) {
+diff --git a/librz/arch/p/analysis/analysis_wasm.c b/librz/arch/p/analysis/analysis_wasm.c
+index ccc75be..c6de30d 100644
+--- a/librz/arch/p/analysis/analysis_wasm.c
++++ b/librz/arch/p/analysis/analysis_wasm.c
+@@ -387,8 +387,21 @@ static ut64 wasm_body_end(RzAnalysis *analysis, ut64 addr) {
+ 	return end == UT32_MAX ? UT64_MAX : code->addr + end;
+ }
+ 
++// leading nops and traps are skipped as padding, but a body starts with its first opcode.
++static bool wasm_starts_body(RzAnalysis *analysis, WasmContext *ctx, ut64 addr) {
++	WasmFuncScope *fn = wasm_prepare(analysis, ctx) ? wasm_find_func(ctx, addr) : NULL;
++	return fn && fn->addr == addr;
++}
++
++// raw code has no known start, and a skipped block would take the targets of its branches along.
++static bool wasm_can_start(RzAnalysis *analysis, WasmContext *ctx, ut64 addr) {
++	WasmFuncScope *fn = wasm_prepare(analysis, ctx) ? wasm_find_func(ctx, addr) : NULL;
++	return !fn || fn->addr == addr;
++}
++
+ // analyzes the wasm opcode.
+ static int wasm_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8 *data, int len, RzAnalysisOpMask mask) {
++	WasmContext *ctx = analysis->plugin_data;
+ 	WasmOp wop = { { 0 } };
+ 	int ret = wasm_dis(&wop, data, len);
+ 	op->size = ret;
+@@ -419,7 +432,7 @@ static int wasm_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8
+ 		/* Calls here are using index instead of address */
+ 		case WASM_OP_BLOCK:
+ 		case WASM_OP_LOOP:
+-			op->type = RZ_ANALYSIS_OP_TYPE_NOP;
++			op->type = wasm_can_start(analysis, ctx, addr) ? RZ_ANALYSIS_OP_TYPE_NULL : RZ_ANALYSIS_OP_TYPE_NOP;
+ 			if (wop.op.core == WASM_OP_BLOCK) {
+ 				wasm_branch(analysis, op, addr + op->size, op->type, 0, false);
+ 			}
+@@ -536,10 +549,14 @@ static int wasm_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8
+ 			op->type = RZ_ANALYSIS_OP_TYPE_SUB;
+ 			break;
+ 		case WASM_OP_NOP:
+-			op->type = RZ_ANALYSIS_OP_TYPE_NOP;
++			op->type = wasm_starts_body(analysis, ctx, addr) ? RZ_ANALYSIS_OP_TYPE_NULL : RZ_ANALYSIS_OP_TYPE_NOP;
+ 			break;
+ 		case WASM_OP_TRAP:
+-			op->type = RZ_ANALYSIS_OP_TYPE_TRAP;
++			// the last end belongs to the body even behind a trap.
++			if (!wasm_starts_body(analysis, ctx, addr) &&
++				(len < 2 || data[1] != WASM_OP_END || wasm_body_end(analysis, addr) != addr + op->size)) {
++				op->type = RZ_ANALYSIS_OP_TYPE_TRAP;
++			}
+ 			break;
+ 		case WASM_OP_CALL:
+ 			op->type = RZ_ANALYSIS_OP_TYPE_CALL;
