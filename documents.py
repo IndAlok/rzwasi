@@ -1,5 +1,6 @@
 """files that the commands about certificates, keys, android layouts and symbol databases read. nothing here was ever in use."""
 from struct import pack
+from zlib import compressobj
 
 from debug_files import database
 
@@ -59,6 +60,17 @@ def layout():
 def symbols():
     header = pack('<8s6I2HI', b'.text', 0x1000, 0x1000, 0x200, 0x200, 0, 0, 0, 0, 0x60000020)
     return database(bytes(range(16)), {'main': 0x1000, 'area': 0x1010, 'origin': 0x1020}, header)
+
+
+def cabinet(name, data):
+    """a cabinet with one file, packed as microsoft packs its debug files."""
+    packer = compressobj(wbits=-15)
+    block = b'CK' + packer.compress(data) + packer.flush()
+    file = pack('<IIHHHH', len(data), 0, 0, 0, 0, 0x20) + name.encode() + b'\0'
+    folder = pack('<IHH', 44 + len(file), 1, 1)
+    blocks = pack('<IHH', 0, len(block), len(data)) + block
+    size = 44 + len(file) + len(blocks)
+    return b'MSCF' + pack('<IIIIIBBHHHHH', 0, size, 0, 44, 0, 3, 1, 1, 1, 0, 0, 0) + folder + file + blocks
 
 
 def fat(intel, arm):

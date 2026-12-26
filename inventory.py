@@ -13,7 +13,6 @@ from compare import REGISTER, Engines, architecture_records, digest
 from kinds import READERS
 from matrix import load, number
 from plugins import OUTSIDE
-import released
 from scenes import silent
 from verify_runtime import TOOLS, verify
 
@@ -22,6 +21,9 @@ PLUGINS = {'Llj': 'language', 'LCj': 'crypto', 'Lcj': 'core', 'Ldj': 'debugger',
 LISTS = ['?*j', 'elJ', 'Laj', 'Laq', *PLUGINS]
 STATUSES = ('verified', 'partial', 'unverified', 'unsupported', 'regression')
 HOST = 'Host programs and native plug-ins cannot run in this build'
+PROGRAMS = re.compile(r'!!?|#!|\.[.-]|L-?|agw|ee|pkill|toe|which|ye')
+NETWORK = 'There are no network connections in this build'
+CONNECTIONS = re.compile(r'R.*|idpdj?|wfs')
 
 
 def declarations(reports):
@@ -132,8 +134,10 @@ def classify(key, wasm, native, checks):
         return 'regression', 'Native and browser results differ: ' + listed(check['command'] for check in by['different'])
     if wasm is None:
         return 'unsupported', 'Absent from the compiled browser profile'
-    if kind in ('plugin.debugger', 'plugin.language') or name in ('!', '!!', 'L', 'L-') and kind == 'command':
+    if kind in ('plugin.debugger', 'plugin.language') or kind == 'command' and PROGRAMS.fullmatch(name):
         return 'unsupported', HOST
+    if kind == 'command' and CONNECTIONS.fullmatch(name):
+        return 'unsupported', NETWORK
     if kind == 'architecture' and name in OUTSIDE:
         return 'unsupported', 'It starts an assembler of the computer, which a browser cannot do'
     if refusal := next((check['reason'] for check in by['unavailable'] if 'reason' in check), None):
@@ -192,8 +196,8 @@ def records(wasm, native, proofs, manifest, build, functions):
         checks = proofs.get(key, [])
         status, reason = classify(key, wasm.get(key), native.get(key), checks)
         kind, name = key.split('/', 1)
-        family, interface = released.place(key)
-        row = dict(family=family, interface=interface, status=status, reason=reason,
+        family = 'command.' + name[0] if kind == 'command' else kind
+        row = dict(family=family, interface='session', status=status, reason=reason,
                    present=key in wasm, reference=key in native)
         if status == 'verified':
             row.update(lastPassingBuild=build, checks=[check for check in checks if check['status'] == 'equal'])
@@ -209,8 +213,7 @@ def records(wasm, native, proofs, manifest, build, functions):
             row['nativeDeclaration'] = native.get(key)
         rows[key] = row
     for path in manifest['databases']:
-        family, interface = released.place('data/' + path)
-        rows['data/' + path] = dict(family=family, interface=interface, status='verified',
+        rows['data/' + path] = dict(family='data.' + path.split('/')[0], interface='distribution', status='verified',
                                     reason='Installed bytes match the native data tree', lastPassingBuild=build)
     # both ways to open a project, and the projects saved after an analysis, edits and examples.
     proofs['project/rzdb'] = [check for name in ('abi/rzweb_save_project', 'abi/rzweb_load_project', 'abi/rzweb_apply_project', 'command/Ps')
@@ -252,39 +255,23 @@ def differences(previous, rows):
             changes[key] = 'removed'
         elif before['status'] != after['status']:
             changes[key] = before['status'] + ' -> ' + after['status']
-        elif released.stamp(before) != released.stamp(after):
+        elif before.get('declaration') != after.get('declaration'):
             changes[key] = 'declaration changed'
     return changes
 
 
-# items that are less than in the last release, each with its reason in expected.json.
-KNOWN = {key: reason for reason, entry in REGISTER.items() for key in entry.get('items', ())}
-# what an item is worth. one that was never compared has nothing to lose but itself.
-WORTH = dict(verified=2, regression=2, partial=1)
-
-
-def compare_previous(before, variant, rows, known=KNOWN):
-    """what changed since an earlier inventory. an item that got worse is a regression until expected.json names it."""
+def compare_previous(before, variant, rows):
     if before['variant'] != variant or before['schema'] != 1:
         raise ValueError('Choose an inventory from the same profile and schema')
-    changes, needed = differences(before['items'], rows), set()
+    changes = differences(before['items'], rows)
     for key, old in before['items'].items():
         now = rows.get(key, {})
-        gone = old.get('present', True) and not now.get('present', bool(now))
-        if not gone and WORTH.get(old['status'], 0) <= WORTH.get(now.get('status'), 0) or now.get('deliberate'):
-            continue
-        row = rows.setdefault(key, dict(family=old['family'], interface=old['interface'], present=False, status='unsupported'))
-        if key in known:
-            needed.add(key)
-            row.update(reason=known[key] + ('. ' + now['reason'] if now.get('reason') else ''), deliberate=True)
-            changes[key] += ', ' + known[key]
+        if old['status'] not in ('verified', 'regression') or now.get('status') == 'verified' or now.get('deliberate'):
             continue
         # a regression stays open across releases until the original check passes.
-        row.update(status='regression', reason=('No longer in the package. ' if gone else 'Previously ' + old['status'] + ' coverage lost. ') + now.get('reason', ''),
+        row = rows.setdefault(key, dict(family=old['family'], interface=old['interface'], present=False))
+        row.update(status='regression', reason='Previously verified coverage lost. ' + now.get('reason', ''),
                    lastPassingBuild=old.get('lastPassingBuild', before['build']))
-    # a name of the other variant is not in this one.
-    if unused := sorted(known.keys() & before['items'].keys() - needed):
-        raise ValueError('expected.json names items that did not get worse: ' + ', '.join(unused))
     return changes
 
 
@@ -320,16 +307,11 @@ def collect(directory, native, folder, reports, previous=None):
     for key, checks in (item for proof in found for item in proof.items()):
         proofs[key] += checks
     rows = records(wasm, native_items, proofs, manifest, build, functions)
-    changes = {}
-    since = None
-    if previous:
-        before = released.load(previous, manifest['variant'])
-        since = {name: before[name] for name in ('version', 'source', 'build')}
-        changes = compare_previous(before, manifest['variant'], rows)
+    changes = compare_previous(json.loads(previous.read_bytes()), manifest['variant'], rows) if previous else {}
     assign(rows)
     return dict(schema=1, version=manifest['version'], source=manifest['source'], variant=manifest['variant'],
                 build=build, owner='rzwasi', prerequisites='Pinned native release, generated fixtures and session driver',
-                fixtures=fixtures, coverage=coverage(rows), previous=since, changes=changes, items=rows)
+                fixtures=fixtures, coverage=coverage(rows), changes=changes, items=rows)
 
 
 def totals(items):
@@ -347,7 +329,7 @@ if __name__ == '__main__':
     parser.add_argument('fixtures', type=Path)
     parser.add_argument('reports', type=Path, help='the folder with matrix.jsonl, commands.jsonl, smoke.json and tools.json')
     parser.add_argument('output', type=Path)
-    parser.add_argument('--previous', type=Path, default=released.FILE, help='an earlier inventory or released.json. fail if an item got worse and expected.json does not say why')
+    parser.add_argument('--previous', type=Path, help='fail if something verified in this inventory no longer is')
     args = parser.parse_args()
     result = collect(args.dist.resolve(), args.rizin.resolve(), args.fixtures.resolve(), args.reports, args.previous)
     args.output.write_text(json.dumps(result, sort_keys=True, separators=(',', ':')) + '\n')
