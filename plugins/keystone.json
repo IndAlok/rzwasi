@@ -1,0 +1,126 @@
+{
+  "name": "keystone",
+  "url": "https://github.com/rizinorg/rizin-extras.git",
+  "commit": "b758e6bbe743dc92ba502225d954e4256f8e9f65",
+  "license": "GPL-3.0-or-later",
+  "needs": [
+    {
+      "name": "keystone-engine",
+      "url": "https://github.com/keystone-engine/keystone.git",
+      "commit": "dc7932ef2b2c4a793836caec6ecab485005139d6",
+      "license": "GPL-2.0-only",
+      "folder": "keystone/subprojects/keystone"
+    }
+  ],
+  "patches": [
+    "keystone.patch"
+  ],
+  "generate": [
+    "cd keystone/subprojects/keystone; find . -name CMakeLists.txt -exec sed -i -E 's/cmake_policy\\(SET (CMP[0-9]+) OLD\\)/cmake_policy(SET \\1 NEW)/' {} +"
+  ],
+  "sources": [
+    {
+      "library": "asm_arm_ks",
+      "kind": "asm",
+      "files": [
+        "keystone/asm_arm_ks.cpp"
+      ],
+      "flags": [
+        "-Ikeystone/subprojects/keystone/include"
+      ]
+    },
+    {
+      "library": "asm_hexagon_ks",
+      "kind": "asm",
+      "files": [
+        "keystone/asm_hexagon_ks.cpp"
+      ],
+      "flags": [
+        "-Ikeystone/subprojects/keystone/include"
+      ]
+    },
+    {
+      "library": "asm_mips_ks",
+      "kind": "asm",
+      "files": [
+        "keystone/asm_mips_ks.cpp"
+      ],
+      "flags": [
+        "-Ikeystone/subprojects/keystone/include"
+      ]
+    },
+    {
+      "library": "asm_ppc_ks",
+      "kind": "asm",
+      "files": [
+        "keystone/asm_ppc_ks.cpp"
+      ],
+      "flags": [
+        "-Ikeystone/subprojects/keystone/include"
+      ]
+    },
+    {
+      "library": "asm_sparc_ks",
+      "kind": "asm",
+      "files": [
+        "keystone/asm_sparc_ks.cpp"
+      ],
+      "flags": [
+        "-Ikeystone/subprojects/keystone/include"
+      ]
+    },
+    {
+      "library": "asm_sysz_ks",
+      "kind": "asm",
+      "files": [
+        "keystone/asm_sysz_ks.cpp"
+      ],
+      "flags": [
+        "-Ikeystone/subprojects/keystone/include"
+      ]
+    },
+    {
+      "library": "asm_x86_ks",
+      "kind": "asm",
+      "files": [
+        "keystone/asm_x86_ks.cpp"
+      ],
+      "flags": [
+        "-Ikeystone/subprojects/keystone/include"
+      ]
+    },
+    {
+      "files": [
+        "keystone/keystone.cpp"
+      ],
+      "flags": [
+        "-Ikeystone/subprojects/keystone/include"
+      ]
+    }
+  ],
+  "programs": [
+    {
+      "name": "keystone",
+      "folder": "keystone/subprojects/keystone",
+      "build": [
+        "emcmake cmake -B .wasm -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_LIBS_ONLY=ON -DBUILD_SHARED_LIBS=OFF -DLLVM_TARGETS_TO_BUILD='AArch64;ARM;Hexagon;Mips;PowerPC;Sparc;SystemZ;X86'",
+        "ninja -C .wasm",
+        "em++ -O2 -std=c++17 -Iinclude ../../keystone_program.cpp $(find .wasm -name libkeystone.a) -sSTANDALONE_WASM --no-entry -sALLOW_MEMORY_GROWTH=1 -o keystone.wasm"
+      ],
+      "file": "keystone.wasm"
+    }
+  ],
+  "libraries": [
+    {
+      "folder": "keystone/subprojects/keystone",
+      "build": [
+        "cmake -B .native -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_LIBS_ONLY=ON -DBUILD_SHARED_LIBS=OFF -DLLVM_TARGETS_TO_BUILD='AArch64;ARM;Hexagon;Mips;PowerPC;Sparc;SystemZ;X86' -DCMAKE_EXE_LINKER_FLAGS=-static",
+        "ninja -C .native",
+        "cp $(find .native -name libkeystone.a) ."
+      ],
+      "file": "libkeystone.a"
+    }
+  ],
+  "commands": [],
+  "settings": {}
+}

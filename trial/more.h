@@ -1,0 +1,5 @@
+// names that the compiler and the c++ library use by themselves.
+__cxa_atexit __small_printf __small_fprintf __small_sprintf __small_vfprintf __small_vsprintf iprintf fiprintf siprintf sniprintf viprintf vfiprintf vsiprintf vsniprintf
+__ctype_b_loc __ctype_tolower_loc __ctype_toupper_loc __ctype_get_mb_cur_max
+pthread_mutex_lock pthread_mutex_trylock pthread_mutex_unlock pthread_mutex_init pthread_mutex_destroy pthread_mutexattr_init pthread_mutexattr_settype pthread_mutexattr_destroy
+pthread_cond_broadcast pthread_cond_signal pthread_cond_wait pthread_once
