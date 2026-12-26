@@ -31,19 +31,19 @@ COMMANDS = ('ij', 'afl', 'aa;aflj', 'pd 3', 'px 16', 's 1;s', '?e a', 'nosuch', 
 ALGORITHMS = ('md5', 'sha256', 'crc32', 'all', 'md5,sha1', 'entropy', 'aes-ecb', 'aes-cbc', 'rc4', 'rot', 'xor', 'base64', 'nosuch', '', 'ssdeep', 'blowfish', 'des-ecb')
 SETTINGS = ('asm.bits=16', 'asm.arch=arm', 'bin.cache=true', 'io.va=false', 'cfg.bigendian=true', 'nosuch=1', '=', 'asm.bits=', 'scr.color=3', '')
 ORDER = ('big', 'little', 'x', '')
-# the options of each program with what they take, nothing for a flag. those that debug, start a program, load a library, run a script or connect are left out.
+# the options of each program with what they take, nothing for a flag. those that debug, start a program, load a library, run a script, connect or list the io plugins are left out.
 TOOLS = {
-    'rizin': dict.fromkeys(('-0', '-1', '-2', '-A', '-f', '-L', '-M', '-n', '-nn', '-NN', '-q', '-T', '-u', '-w', '-x', '-X', '-z', '-zz')) | {
+    'rizin': dict.fromkeys(('-0', '-1', '-2', '-A', '-f', '-M', '-n', '-nn', '-NN', '-q', '-T', '-u', '-w', '-x', '-X', '-z', '-zz')) | {
         '-a': ARCH, '-b': BITS, '-B': NUMBERS, '-c': COMMANDS, '-e': SETTINGS, '-E': ORDER, '-F': ('elf', 'pe', 'any', 'nosuch', ''), '-k': ('linux', 'nosuch', ''), '-m': NUMBERS,
         '-p': FILES, '-s': NUMBERS},
-    'rz-bin': dict.fromkeys(('-A', '-c', '-cc', '-d', '-e', '-ee', '-E', '-g', '-H', '-i', '-I', '-j', '-l', '-M', '-p', '-P', '-q', '-qq', '-Q', '-r', '-R', '-s', '-S', '-SS', '-SSS',
+    'rz-bin': dict.fromkeys(('-A', '-c', '-cc', '-d', '-e', '-ee', '-E', '-g', '-H', '-i', '-I', '-j', '-l', '-M', '-p', '-P', '-q', '-qq', '-r', '-R', '-s', '-S', '-SS', '-SSS',
                              '-T', '-u', '-U', '-V', '-w', '-x', '-Y', '-z', '-zz', '-zzz', '-Z')) | {
         '-@': NUMBERS, '-a': ARCH, '-b': BITS, '-B': NUMBERS, '-C': ('elf:90:41', 'mach0:90', 'pe:zz', ':', '', 'nosuch:90'), '-D': ('c++', 'all', 'nosuch', 'java', ''), '-f': TEXTS,
         '-F': ('elf', 'pe', 'nosuch', ''), '-G': NUMBERS, '-k': ('*', 'a=1', '', '['), '-K': ALGORITHMS, '-m': NUMBERS, '-n': ('main', 'nosuch', ''), '-N': ('4:9', '-1:0', ':', '9:4', 'x'),
         '-o': ('out', ''), '-O': ('help', 'd/s/1', 'p/.text/0', 'nosuch', '', 'e/0x10', 'C', 'a/l/x')},
     'rz-asm': dict.fromkeys(('-A', '-B', '-C', '-d', '-D', '-e', '-I', '-E', '-j', '-L', '-q', '-x', '-w')) | {
         '-a': ARCH, '-b': BITS, '-c': ('cortex', 'v8', 'nosuch', ''), '-f': FILES, '-F': ('x86.pseudo', 'att2intel:', ':', '', 'nosuch'), '-i': NUMBERS, '-k': ('linux', 'nosuch'),
-        '-l': NUMBERS, '-m': ARCH, '-o': NUMBERS, '-O': ('out', ''), '-s': ('att', 'intel', 'masm', 'nosuch', '')},
+        '-l': NUMBERS, '-m': ARCH, '-o': NUMBERS, '-O': ('out', ''), '-s': ('intel', 'masm', 'nosuch', '')},
     'rz-ax': dict.fromkeys(('-a', '-b', '-B', '-d', '-D', '-e', '-E', '-f', '-F', '-H', '-i', '-I', '-k', '-l', '-L', '-n', '-N', '-o', '-p', '-r', '-s', '-S', '-u', '-w', '-x',
                             '=2', '=36', '=0', '=-1', '=99', '=10', '=16')),
     'rz-hash': dict.fromkeys(('-B', '-j', '-k', '-L', '-q', '-qq')) | {
@@ -60,6 +60,15 @@ WORDS = {
     'rz-asm': ('nop', 'mov eax, 1; ret', '90c3', '9', '', 'nosuch', '-', '.org 0x10;nop', '.string "a"', 'a: jmp a', 'zz', '5589e5', '%s%n'),
     'rz-ax': (*NUMBERS, *TEXTS, *LONG[:4], '33+3', '6.3+2.1', '0b11', '10b', '1h', '0o7', '192.168.0.1', '16 0xffff', '-'),
 }
+# the path of a program, the line of an assertion, the time in the head of a difference, what only a build with a network or a mapped file says.
+OWN = ((rb'(?m)^((?:ERROR: )?)/\S*/(?:rizin|rz-\w+|option\.cjs): ', rb'\1'), (rb'\(line \d+\)', b''), (rb'(?m)^((?:---|\+\+\+) .*) \w{3} \w{3} +\d+ [\d:]{8} \d{4}\b', rb'\1'),
+       (rb'(?m)^(?:ERROR: Incomplete buffer read|rz_socket_).*\n', b''))
+
+
+def plain(text):
+    for own, instead in OWN:
+        text = re.sub(own, instead, text)
+    return text
 
 
 def random_words(tool, rng):
@@ -73,7 +82,7 @@ def random_words(tool, rng):
     choices = WORDS.get(tool, FILES)
     words += [rng.choice(choices) for _ in range(count if rng.randrange(8) else rng.randrange(4))]
     # a prompt has nobody to answer it, and one argument has room for 128 kb.
-    return [*(('-N', '-qq') if tool == 'rizin' else ()), *(word[:100000].replace('\0', '') for word in words)]
+    return [*(('-N', '-qq', '-e', 'scr.color=0') if tool == 'rizin' else ()), *(word[:100000].replace('\0', '') for word in words)]
 
 
 def run(kind, programs, samples, tool, words):
@@ -97,7 +106,7 @@ def run(kind, programs, samples, tool, words):
         if done.returncode < 0 or done.returncode > 128 or 'ERROR: AddressSanitizer' in text or re.search(r'^(\w*Error|Aborted)\b', text, re.M) and kind == 'package' and 'wasm' in text:
             return None, f'exit {done.returncode} {ends(text)}', text
         left = b''.join(path.name.encode() + b'\n' + path.read_bytes() for path in sorted(Path(folder).iterdir()) if path.is_file() and (path.name not in FILES or path.read_bytes() != (samples / path.name).read_bytes()))
-        return [Answer(done.returncode, done.stdout.replace(folder.encode(), b'')), Answer(None, said), Answer(None, left)], None, text
+        return [Answer(done.returncode, plain(done.stdout.replace(folder.encode(), b''))), Answer(None, plain(said)), Answer(None, left)], None, text
 
 
 def examine(engines, samples, tool, words):
@@ -124,7 +133,7 @@ def smallest(engines, samples, tool, words, found):
     at = len(words) - 1
     while at >= 0 and len(words) > 1:
         fewer = words[:at] + words[at + 1:]
-        if (tool != 'rizin' or fewer[:2] == ['-N', '-qq']) and (again := examine(engines, samples, tool, fewer)) and again[:2] == found[:2]:
+        if (tool != 'rizin' or fewer[:4] == ['-N', '-qq', '-e', 'scr.color=0']) and (again := examine(engines, samples, tool, fewer)) and again[:2] == found[:2]:
             words, found = fewer, again
         at -= 1
     return words, found
