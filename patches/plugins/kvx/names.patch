@@ -1,0 +1,61 @@
+diff --git a/kvx/kvx-reg.c b/kvx/kvx-reg.c
+index 8ab809e..3525d12 100644
+--- a/kvx/kvx-reg.c
++++ b/kvx/kvx-reg.c
+@@ -820,7 +820,7 @@ void kv3_decode_rv(operand_t *o, const ut32 *b) {
+ void kv3_decode_rr(operand_t *o, const ut32 *b) {
+ 	int r;
+ 	r = extract_field(4, 2, b[0]);
+-	o->reg = kv3_reg_srf[r];
++	o->reg = kv3_reg_grf_quad[r];
+ 	o->type = KVX_OPER_TYPE_REG;
+ }
+ 
+@@ -859,7 +859,7 @@ void kv3_decode_rb(operand_t *o, const ut32 *b) {
+ void kv3_decode_rb_odd(operand_t *o, const ut32 *b) {
+ 	int r;
+ 	r = extract_field(5, 13, b[0]);
+-	r = 2 * r;
++	r = (2 * r) + 1;
+ 	o->reg = kv3_reg_arf[r];
+ 	o->type = KVX_OPER_TYPE_REG;
+ }
+@@ -867,7 +867,7 @@ void kv3_decode_rb_odd(operand_t *o, const ut32 *b) {
+ void kv3_decode_rb_even(operand_t *o, const ut32 *b) {
+ 	int r;
+ 	r = extract_field(5, 13, b[0]);
+-	r = (2 * r) + 1;
++	r = 2 * r;
+ 	o->reg = kv3_reg_arf[r];
+ 	o->type = KVX_OPER_TYPE_REG;
+ }
+@@ -896,7 +896,7 @@ void kv3_decode_rc(operand_t *o, const ut32 *b) {
+ void kv3_decode_rc_odd(operand_t *o, const ut32 *b) {
+ 	int r;
+ 	r = extract_field(5, 7, b[0]);
+-	r = 2 * r;
++	r = (2 * r) + 1;
+ 	o->reg = kv3_reg_arf[r];
+ 	o->type = KVX_OPER_TYPE_REG;
+ }
+@@ -904,7 +904,7 @@ void kv3_decode_rc_odd(operand_t *o, const ut32 *b) {
+ void kv3_decode_rc_even(operand_t *o, const ut32 *b) {
+ 	int r;
+ 	r = extract_field(5, 7, b[0]);
+-	r = (2 * r) + 1;
++	r = 2 * r;
+ 	o->reg = kv3_reg_arf[r];
+ 	o->type = KVX_OPER_TYPE_REG;
+ }
+diff --git a/kvx/types.sed b/kvx/types.sed
+new file mode 100644
+index 0000000..caada17
+--- /dev/null
++++ b/kvx/types.sed
+@@ -0,0 +1,6 @@
++# SPDX-License-Identifier: LGPL-3.0-only
++# what analysis.sed takes for a load or a store, but is none
++/"sbf\|"sbmm/s/RZ_ANALYSIS_OP_TYPE_STORE | //
++/"lor/s/RZ_ANALYSIS_OP_TYPE_LOAD | //
++# a load or a store with a condition stays one, rizin finds the condition in cond
++/CMOV\|CJMP/!s/RZ_ANALYSIS_OP_TYPE_COND | //
