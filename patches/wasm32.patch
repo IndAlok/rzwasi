@@ -245,7 +245,7 @@ index 486339e..8ea6002 100644
  #include <stdlib.h>
  #include <stdarg.h>
 +
-+#if __EMSCRIPTEN__ && !__wasm64__
++#if __EMSCRIPTEN__ && !__wasm64__ && !defined(__cplusplus)
 +/* sizes read from a file can exceed 32 bits. fail like a real out of memory instead of wrapping. */
 +static inline void *rz_malloc64(unsigned long long size) {
 +	return size > SIZE_MAX ? NULL : malloc(size);
