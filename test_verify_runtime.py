@@ -142,7 +142,11 @@ class RuntimePackageTest(unittest.TestCase):
         """Give the package everything a build of this checkout records."""
         source = next(iter(PINS.values()))['source']
         self.data = {'types/cc-x86-64.sdb': b'\1', 'types/types-atomic.sdb': b'\2', 'magic/magic.sdb': b'\3',
-                     'cons/theme': b'\4', 'gittip': source.encode()}
+                     'cons/theme': b'\4', 'gittip': source.encode(), 'sigdb/elf/x86/64/own.sig': b's' * 1000}
+        signature = self.data['sigdb/elf/x86/64/own.sig']
+        entry = {'sha256': hashlib.sha256(signature).hexdigest(), 'bytes': len(signature)}
+        self.files['data/' + entry['sha256']] = signature
+        self.manifest['later'] = {'sigdb/elf/x86/64/own.sig': entry}
         for tool in TOOL_DATA:
             self.files[tool + '.js'] = MOUNT.encode() + b'var glue;'
             self.mount(tool)
@@ -243,6 +247,22 @@ class RuntimePackageTest(unittest.TestCase):
         self.files['rz-find.wasm'] = complete
         self.files['rz-find.js'] = b'var glue;'
         with self.assertRaisesRegex(ValueError, 'does not mount its data: rz-find'):
+            self.check()
+
+    def test_files_for_later(self):
+        self.current()
+        [entry] = self.manifest['later'].values()
+        place = 'data/' + entry['sha256']
+        self.assertLess(len(self.files['rizin.wasm']) - len(wasm_module(ABI['functions'])), 1000)
+        for content in (b's' * 999, b't' * 1000):
+            self.files[place] = content
+            with self.assertRaisesRegex(ValueError, 'asset mismatch: sigdb/elf/x86/64/own.sig'):
+                self.check()
+        del self.files[place]
+        with self.assertRaises(KeyError):
+            self.check()
+        del self.manifest['later']
+        with self.assertRaisesRegex(ValueError, 'signatures missing'):
             self.check()
 
     def test_data_section(self):
@@ -351,11 +371,12 @@ class RuntimePackageTest(unittest.TestCase):
         self.assertEqual(len(listed), len(set(listed)))
         reference = (ROOT / 'patches/reference').read_text().split()
         self.assertEqual(listed[:len(reference)], reference)
+        listed += (ROOT / 'patches/jsdec').read_text().split()
         for name in listed:
             self.assertTrue((ROOT / 'patches' / name).is_file(), name)
         notes = (ROOT / 'patches/README.md').read_text()
         for path in (ROOT / 'patches').iterdir():
-            if path.is_file() and path.name not in ('README.md', 'series', 'reference'):
+            if path.is_file() and path.name not in ('README.md', 'series', 'reference', 'jsdec'):
                 self.assertIn(f'`{path.name}`', notes)
                 if path.name.endswith('.patch'):
                     self.assertIn(path.name, listed)
