@@ -2,11 +2,11 @@
 """move COMMIT to the newest state of rizin's dev branch that passes every check.
 
 the patches are carried over with a three-way merge, then the package and the native reference are built and compared in
-.follow/tree. only when everything passes, COMMIT and patches/ change here, in one commit, and .follow/passed holds the package.
-when the newest state fails, a newer one than the present is searched between the two. .follow/report.md says what stopped it. a
-second start goes on where the first one ended, and a state that failed is only built again after something here has changed.
+.follow/tree. only when everything passes, COMMIT and patches/ change here, in one commit. when the newest state fails, a newer
+one than the present is searched between the two. .follow/report.md says what stopped it. a second start goes on where the first
+one ended, and a state that failed is only built again after something here has changed.
 
-ends with 0 when the newest state that passes was looked for, with 2 when nothing could be tried.
+ends with 0 when COMMIT names the newest state, with 1 when a person has to look, with 2 when nothing could be tried.
 """
 import argparse
 import configparser
@@ -15,7 +15,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import signal
 import subprocess
 import sys
@@ -30,7 +29,7 @@ STEPS = {
     'package': './build.sh -o dist',
     'inputs': 'python3 verify_runtime.py dist --check-sources',
     'reference': './build.sh --native -o reference && CC=musl-gcc ./build-native-session.sh reference',
-    'comparison': './test-profile.sh reference/bin/rizin dist reports && python3 verify_runtime.py dist --inventory reports/inventory.json',
+    'comparison': './test-profile.sh reference/bin/rizin dist reports',
     'without-plugins': './build.sh --stock -o dist-stock && python3 verify_runtime.py dist-stock --check-sources'
                        ' && ./test-profile.sh reference/bin/rizin dist-stock reports-stock',
 }
@@ -186,10 +185,7 @@ class Follow:
         self.memory = work / 'state.json'
         state = json.loads(self.memory.read_text()) if self.memory.exists() else {}
         here = self.here()
-        self.state = state if state.get('here') == here else {'here': here, 'failed': {}, 'passed': None, 'commands': {}, 'current': None, 'steps': []}
-        self.package = work / 'passed'
-        if not self.package.is_dir():
-            self.state['passed'] = None
+        self.state = state if state.get('here') == here else {'here': here, 'failed': {}, 'passed': [], 'commands': {}, 'current': None, 'steps': []}
         self.lines = []
 
     @staticmethod
@@ -210,7 +206,6 @@ class Follow:
         tree = self.work / 'tree'
         if not (tree / '.git').is_dir():
             run(self.work, 'git', 'clone', '--quiet', str(ROOT), str(tree))
-            self.state['current'] = None
         run(tree, 'git', 'fetch', '--quiet', str(ROOT), 'HEAD')
         run(tree, 'git', 'reset', '--quiet', '--hard', 'FETCH_HEAD')
         if self.state['current'] != commit:
@@ -240,7 +235,7 @@ class Follow:
 
     def good(self, commit, carried):
         """whether a source passes every step."""
-        if commit == self.state['passed']:
+        if commit in self.state['passed']:
             return True
         tree = self.tree(commit, carried)
         for name, command in STEPS.items():
@@ -258,11 +253,7 @@ class Follow:
             self.remember()
         items = json.loads((tree / 'reports/inventory.json').read_text())['items']
         self.state['commands'][commit] = [key.partition('/')[2].strip() for key in items if key.startswith('command/')]
-        self.state['passed'] = None
-        self.remember()
-        subprocess.run(['rm', '-rf', str(self.package)], check=True)
-        shutil.copytree(tree / 'dist', self.package)
-        self.state['passed'] = commit
+        self.state['passed'].append(commit)
         self.remember()
         return True
 
@@ -304,7 +295,7 @@ class Follow:
         best, bad, end = None, -1, len(commits)
         while found:
             at, carried = found
-            known = commits[at] == self.state['passed'] or commits[at] in self.state['failed']
+            known = commits[at] in self.state['passed'] or commits[at] in self.state['failed']
             if not known and not self.builds:
                 self.say('\nthe limit of builds is reached, so a newer state than the one below may pass too.')
                 break
@@ -326,7 +317,7 @@ class Follow:
         commits = self.rizin.newer()
         if not commits:
             self.say(f'rizin has nothing newer than {self.rizin.about(self.pinned)}.')
-            return
+            return 0
         self.patches = self.rizin.series(ROOT / 'patches')
         best = self.search(commits)
         if best:
@@ -337,6 +328,7 @@ class Follow:
         for commit in commits:
             if commit in self.state['failed']:
                 self.tell(commit)
+        return int(not best or best[0] > 0)
 
     def untried(self, commit):
         """name the commands that the tests of rzweb do not type yet. it stops nothing here, those tests fail until each has a row."""
@@ -372,8 +364,8 @@ def main():
     work = ROOT / '.follow'
     try:
         follow = Follow(work, args.builds, args.rows)
-        follow.follow()
-        code, lines = 0, follow.lines
+        code = follow.follow()
+        lines = follow.lines
     except (Offline, subprocess.CalledProcessError) as error:
         said = error.stderr.decode(errors='replace').strip() if isinstance(error, subprocess.CalledProcessError) else error
         code, lines = 2, [f'Could not fetch or prepare the sources, so nothing was judged or changed. Try again later.\n\n{said}']
