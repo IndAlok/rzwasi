@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from commands import BYTES, GIVEN, LATE, MARKS, SETUP, SKIP, SKIPPED, byte_lines, calls, compare, leftover, plan
-from compare import ended, REGISTER, SETTINGS, STAGES, Answer, Engines, Step, compare_projects, complete, debug, digest, expected, facts, frames, hollow, judge
+from compare import ended, REGISTER, SETTINGS, STAGES, Answer, Engines, Step, compare_projects, complete, debug, digest, expected, facts, frames, hollow, idle, judge, modelled
 from compare import as_released, as_saved, opened, renamed, rows, run, schedule, settings, settle, through_project, untyped, widened, with_members, without_data, written
 from fixtures import FACTS, MADE_BY, NAMES, STARTED
 from package_runtime import data_section
@@ -114,6 +114,27 @@ class JudgeTests(unittest.TestCase):
         # only a report that asks for it records the other status with the answer.
         ends = [ended(Answer(2, b'one'), Answer(0, b'')), ended(Answer(0, b'x'), Answer(None, b'x')), ended(Answer(2, b''), None)]
         self.assertEqual(ends, [(Answer(None, b'2\none'), Answer(None, b'0\n')), (Answer(0, b'x'), Answer(None, b'x')), (Answer(2, b''), None)])
+
+
+    def test_a_repaired_model_is_the_only_difference(self):
+        steps = [Step('aa', 'aoj 8', 'aoj 8'), Step('aa', 'pdj 8', 'pdj 8')]
+        code = lambda model, size=1: Answer(0, json.dumps([dict(opcode='nop', size=size, rzil=model)]).encode())
+        native, own = ([code(model), Answer(0, b'[]')] for model in ({'opcode': 'empty'}, None))
+        found = modelled(steps, native, own, 'x86')
+        self.assertEqual([row['status'] for row in rows('matrix', steps, native, own, found)], ['expected', 'empty'])
+        self.assertIn(found['aa', 'aoj 8'][1], REGISTER)
+        self.assertEqual(modelled(steps, native, native, 'x86'), {})
+        self.assertEqual(modelled(steps, native, own, 'riscv'), {})
+        for damaged in (code(None, 2), Answer(0, b''), Answer(0, own[0].text[:-1]), Answer(0, b'[]')):
+            self.assertEqual(modelled(steps, native, [damaged, own[1]], 'x86'), {})
+        self.assertEqual([row['status'] for row in rows('matrix', steps, native, [own[0]._replace(status=1), own[1]], found)], ['different', 'empty'])
+        # code of every architecture has it in front of the label.
+        steps = [Step('open', f'{arch} 32 little', f'e asm.arch={arch}; {report}') for arch in ('mips', 'z80') for report in ('pdj 48', 'aoj 24')]
+        self.assertEqual([*modelled(steps, [native[1], native[0]] * 2, [own[1], own[0]] * 2)], [('open', 'mips 32 little')])
+
+    def test_an_instruction_without_effect_has_a_model(self):
+        for native, own, same in (('0x40 empty', '0x40 nop', True), ('|  empty   |', '|  nop     |', True), ('0x40 empty', '0x44 nop', False), ('0x40 nop', '0x40 empty', False), ('nop', 'nop', False)):
+            self.assertEqual(idle(Answer(0, native.encode()), Answer(0, own.encode())), same, native)
 
 
 class StopTests(unittest.TestCase):

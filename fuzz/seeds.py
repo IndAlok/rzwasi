@@ -87,9 +87,6 @@ def generate(fixtures, companions, output, rizin):
     # two bytes choose the processor, some code of the small programs follows.
     code = [data[at:at + 32] for data in files.values() if len(data) > 600 for at in (64, 512)]
     write(output / 'decode', {f'{number}': bytes([number % 256, number >> 5 & 7]) + code[number % len(code)] for number in range(1024)})
-    # there are about 200 descriptions.
-    for reader in ('sleigh', 'decompile'):
-        write(output / reader, {f'{number}': number.to_bytes(2, 'big') + code[number % len(code)] for number in range(1024)})
     projects(rizin, fixtures, output / 'project')
     # an entry of the dictionary has at most 64 bytes.
     names = sorted({name for name in ask(str(rizin)) if len(name) < 60})
