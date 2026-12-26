@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 from shutil import copyfile
+from struct import pack
 import subprocess
 import sys
 from tempfile import TemporaryDirectory, TemporaryFile
@@ -22,7 +23,7 @@ from time import monotonic
 
 from fixtures import FACTS
 from formats import NEWER
-from kinds import ELSEWHERE, READERS, WRITTEN
+from kinds import ELSEWHERE, READERS, REFUSED, WRITTEN
 from package_runtime import data_section
 import plugins
 from verify_runtime import split_section
@@ -389,6 +390,8 @@ def reports(engines, sample, recorded):
                         moved(engines.official(sample, STAGES, **said)), engines.program(sample, STAGES, **said))
     steps = schedule(sample.name, functions)
     commands = [step.command for step in steps]
+    if sample.name in ('zero.elf', 'stopped.core'):
+        recorded = recorded | accepted(engines, in_place(engines, sample))
     official = engines.official(sample, commands)
     yield from rows('matrix', steps, moved(official), engines.program(sample, commands), recorded)
     adapter = engines.adapter(sample, commands)
@@ -402,6 +405,22 @@ def reports(engines, sample, recorded):
     if sample.name == 'flow.wasm' and len(browser) == len(steps):
         yield from described(sample, json.loads(browser[commands.index('aflj', commands.index('aaa'))].text),
                              lambda at: json.loads(browser[steps.index(Step('aaa', 'pdfj @ functions', f'pdfj @ {at:#x}'))].text))
+
+
+IN_PLACE = 'Strings of an ELF file are where they are in the file'
+
+
+def in_place(engines, sample):
+    """the strings of a program or a memory dump whose first segment starts behind the beginning of the file. the release adds that start to their
+    offsets. it does not in a copy with an empty segment at the beginning."""
+    data = bytearray(sample.read_bytes())
+    # the header of the stack, or of the notes in a memory dump
+    spare, = (at for at in range(64, 64 + 56 * data[56], 56) if data[at:at + 4] in (b'\x51\xe5\x74\x64', b'\4\0\0\0'))
+    data[spare:spare + 56] = pack('<II6Q', 1, 0, 0, 0, 0, 0, 0, 1)
+    copy = Path(engines.folder.name, 'in-place.elf')
+    copy.write_bytes(data)
+    commands = [cmd for cmd in OPENING if cmd.startswith('izz')]
+    return {('open', cmd): (written([answer.text]), IN_PLACE) for cmd, answer in zip(commands, engines.official(copy, commands), strict=True)}
 
 
 def described(sample, functions, listing):
@@ -1029,16 +1048,20 @@ def kinds(engines, sample, recorded):
     kind = READERS.get(sample.name)
     if not kind:
         return
-    chosen = ['-F', kind] if kind in CHOSEN else []
+    chosen = ['-F', kind] if kind in CHOSEN or sample.name in REFUSED else []
     steps = [Step('open', cmd, cmd) for cmd in SAID]
     official = engines.official(sample, SAID, options=chosen)
     core = json.loads(official[0].text)['core']
     yield known_row('open', 'the reader', kind, core.get('packet') if kind.startswith('xtr.') else core['format'])
     inside = [Answer(None, answer.text.replace(str(sample).encode(), b'/input/0')) for answer in official]
     if kind not in NAMED:
-        yield from rows('program', steps, inside, engines.program(sample, SAID, options=chosen), recorded)
-    if not chosen:
+        yield from rows('program', steps, inside, engines.program(sample, SAID, options=chosen if kind in CHOSEN else []), recorded)
+    if kind not in CHOSEN:
         yield from rows('opened', steps, official, engines.browser(sample, SAID), recorded)
+    if sample.name in REFUSED:
+        commands = ['iej', 'iSSj']
+        yield from rows('opened', [Step('without -F', cmd, cmd) for cmd in commands], engines.official(sample, commands),
+                        engines.browser(sample, commands), recorded)
     if kind == 'any':
         listed = {reader['name'] for reader in json.loads(engines.official(sample, ['iLj'])[0].text)}
         yield known_row('open', 'readers without a sample', [], sorted(listed - WRITTEN.keys() - ELSEWHERE.keys()))

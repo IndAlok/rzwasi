@@ -15,7 +15,7 @@ EMSDK_VERSION="${EMSDK_VERSION:-3.1.50}"
 
 # Optional jsdec decompiler (rizinorg/jsdec -> the `pdd` command). OFF by default.
 # jsdec has no release for this rizin. its dev branch follows the one of rizin.
-ENABLE_JSDEC="${ENABLE_JSDEC:-0}"
+ENABLE_JSDEC="${ENABLE_JSDEC:-1}"
 JSDEC_PIN=f10b8c1b3eafa4ce2eadbc40f9e0e3d0ddffaf7e
 JSDEC_COMMIT="${JSDEC_COMMIT:-$JSDEC_PIN}"
 
@@ -26,6 +26,18 @@ fetch_commit() {
     git init --quiet "$3" # changes nothing in a folder that is one already
     git -C "$3" fetch --quiet --depth 1 "$1" "$2"
     git -C "$3" -c advice.detachedHead=false checkout --quiet FETCH_HEAD
+}
+
+apply_patches() {
+    print_status "Applying patches..."
+    local patch
+    while read -r patch; do
+        if ! git apply "${SCRIPT_DIR}/patches/${patch}"; then
+            print_error "${patch} does not apply to this source."
+            exit 1
+        fi
+    done < <(tr -d '\r' < "${SCRIPT_DIR}/patches/$1")
+    print_success "Patches applied"
 }
 
 # fetch_jsdec: everything of the decompiler that needs the network.
@@ -59,12 +71,17 @@ build_jsdec_wasm() {
             print_error "Expected quickjs-ng v0.8.0 for this jsdec."
             exit 1
         fi
+        # the tree of an earlier build has the patches already.
+        for patch in $(tac "${SCRIPT_DIR}/patches/jsdec" | tr -d '\r'); do
+            git apply -R "${SCRIPT_DIR}/patches/${patch}" 2>/dev/null || true
+        done
         for repo in "$JSDEC_DIR" "$qjs_dir"; do
             if [ -n "$(git -C "$repo" status --porcelain --untracked-files=no)" ]; then
-                print_error "Local changes in ${repo}. The build uses unchanged jsdec sources only."
+                print_error "Local changes in ${repo}. The build uses the pinned jsdec with patches/jsdec only. Remove the folder to get it again."
                 exit 1
             fi
         done
+        apply_patches jsdec
 
         # Native codegen tools only. build_type=standalone avoids any rizin dep.
         print_status "jsdec: building native qjsc + modjs_gen..."
@@ -289,18 +306,6 @@ if [ "$DOWNLOAD" = 1 ]; then
     exit 0
 fi
 print_success "Source tree ready"
-
-apply_patches() {
-    print_status "Applying patches..."
-    local patch
-    while read -r patch; do
-        if ! git apply "${SCRIPT_DIR}/patches/${patch}"; then
-            print_error "${patch} does not apply to this source."
-            exit 1
-        fi
-    done < <(tr -d '\r' < "${SCRIPT_DIR}/patches/$1")
-    print_success "Patches applied"
-}
 
 # static programs with their libraries and headers, so the session driver links with them too. the reference has only
 # the patches that take back a mistake of the pinned commit which ends the program or shows in the answers for most files.
