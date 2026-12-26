@@ -1,0 +1,81 @@
+// one session of the package that decodes and steps single instructions.
+const { resolve } = require('node:path');
+
+const limit = 1 << 26;
+const size = 0x40000;
+
+async function open(folder, { arch, bits, big = false, cpu, windows }) {
+  const mod = require(resolve(folder, 'rizin.js'));
+  if (!mod.calledRun) await new Promise((done) => { mod.onRuntimeInitialized = done; });
+  const call = (name, result, ...args) => mod.ccall('rzweb_' + name, result, args.map((arg) => typeof arg), args);
+  mod.FS.writeFile('/code', new Uint8Array(size));
+  const id = mod._rzweb_create_session();
+  if (!call('open_file', 'number', id, '/code', 1, 0)) throw Error(call('get_last_error', 'string', id));
+  const run = (line) => {
+    const at = call('cmd_checked', 'number', id, line, limit) >>> 0;
+    const length = mod._rzweb_get_output_size(id);
+    if (!at || length < 0 || length > limit) throw Error('incomplete answer to ' + line);
+    return Buffer.from(mod.HEAPU8.subarray(at, at + length)).toString();
+  };
+  const status = () => mod._rzweb_get_command_status(id);
+  const json = (line) => { const text = run(line); return text.trim() ? JSON.parse(text) : undefined; };
+
+  run(`e log.level=5; e scr.color=0; e asm.arch=${arch}; e asm.bits=${bits}; e cfg.bigendian=${big}`);
+  if (cpu) run('e asm.cpu=' + cpu);
+  for (const [at, length] of windows) if (at + BigInt(length) > BigInt(size)) run(`o malloc://${length} 0x${at.toString(16)}`);
+  run('aezi @ 0x1000');
+
+  // where each variable of the machine lies in the bytes of its kind of register.
+  const names = Object.keys(json('aezvj')).filter((name) => name !== 'PC');
+  const { reg_info: rows, alias_info: roles } = json('arpj');
+  const pc = roles.find(({ role_str: role }) => role === 'PC').reg;
+  const layout = new Map(rows.map((row) => [row.name, row]));
+  const kinds = new Map();
+  for (const name of [...names, pc]) {
+    const row = layout.get(name);
+    if (!row || row.offset > 1e6) continue;
+    if (!kinds.has(row.type_str)) kinds.set(row.type_str, []);
+    kinds.get(row.type_str).push({ name, size: row.size, offset: row.offset });
+  }
+  const widths = new Map([...kinds.values()].flat().map(({ name, size: width }) => [name, width]));
+  // flags and segments share the bytes of another kind.
+  const bytesOf = (kind) => run('arab ' + kind);
+  run('ara0');
+  for (const [kind, [{ name }]] of [...kinds]) {
+    run(`ar ${name}=1`);
+    const holder = [...kinds.keys()].find((other) => bytesOf(other).split('\n').some((line) => /0x0*[1-9a-f]/.test(line.split(/\s\s+/)[1])));
+    run('ara0');
+    if (holder && holder !== kind) { kinds.get(holder).push(...kinds.get(kind)); kinds.delete(kind); }
+  }
+
+  // writes all registers at once, those without a value are zero.
+  const used = new Map();
+  function setRegisters(values) {
+    for (const [kind, list] of kinds) {
+      const bytes = Buffer.alloc(Math.max(...list.map(({ offset, size: width }) => offset + width + 7 >> 3)));
+      let any = false;
+      for (const { name, size: width, offset } of list) {
+        let value = values[name] ?? 0n;
+        if (!value) continue;
+        any = true;
+        if (width < 8 || offset & 7) for (let bit = 0; bit < width; bit++) { if (value >> BigInt(bit) & 1n) bytes[offset + bit >> 3] |= 1 << (offset + bit & 7); }
+        else for (let part = 0; part < width / 8; part++, value >>= 8n) bytes[(offset >> 3) + (big ? width / 8 - 1 - part : part)] = Number(value & 255n);
+      }
+      if (any || used.get(kind)) run(`araw ${bytes.toString('hex')} ${kind}`);
+      used.set(kind, any);
+    }
+  }
+  const registers = () => {
+    const { PC, ...rest } = json('aezvj');
+    return Object.fromEntries([[pc, BigInt(PC)], ...Object.entries(rest).map(([name, value]) => [name, BigInt(value)])]);
+  };
+  return {
+    run, json, status, pc, names, widths, setRegisters, registers,
+    decode: (at) => (json('aoj 1 @ 0x' + at.toString(16)) ?? [])[0],
+    write: (at, hex) => run(`wx ${hex} @ 0x${at.toString(16)}`),
+    read: (at, count) => run(`p8 ${count} @ 0x${at.toString(16)}`).trim(),
+    step: () => json('aezsej 1') ?? [],
+  };
+}
+
+module.exports = { open };
