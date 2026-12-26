@@ -4,6 +4,7 @@
 #include <rz_core.h>
 #include <rz_diff.h>
 #include <rz_flirt.h>
+#include <rz_lib.h>
 #include <rz_magic.h>
 #include <rz_pdb.h>
 #include <rz_util.h>
@@ -334,12 +335,8 @@ static bool processor(const uint8_t *data, size_t size) {
 	return true;
 }
 
-static void decode(const uint8_t *data, size_t size, char *text) {
-	if (!processor(data, size)) {
-		return;
-	}
-	data += 2;
-	size = RZ_MIN(size - 2, 64);
+static void read_code(const uint8_t *data, size_t size) {
+	size = RZ_MIN(size, 64);
 	// a copy of its own, so a read behind the end is seen.
 	ut8 *code = rz_mem_dup(data, size);
 	RzAsmOp op;
@@ -351,6 +348,48 @@ static void decode(const uint8_t *data, size_t size, char *text) {
 	rz_analysis_op_init(&analysed);
 	rz_analysis_op(core->analysis, &analysed, 0x1000, code, size, RZ_ANALYSIS_OP_MASK_ALL);
 	rz_analysis_op_fini(&analysed);
+	free(code);
+}
+
+static void decode(const uint8_t *data, size_t size, char *text) {
+	if (processor(data, size)) {
+		read_code(data + 2, size - 2);
+	}
+}
+
+// the first two bytes are the description of a processor.
+static const char *description(const uint8_t *data) {
+	static RzList *names;
+	if (!names) {
+		char *listed = core ? rz_core_cmd_str(core, "pdgs") : strdup((const char *)rzweb_cmd_checked(session, "pdgs", 1 << 20));
+		names = rz_str_split_list(rz_str_trim_tail(listed), "\n", 0);
+	}
+	return rz_list_get_n(names, (data[0] << 8 | data[1]) % rz_list_length(names));
+}
+
+static void sleigh(const uint8_t *data, size_t size, char *text) {
+	static const char *last;
+	if (size < 3) {
+		return;
+	}
+	const char *name = description(data);
+	if (name != last) {
+		last = name;
+		rz_config_set(core->config, "asm.arch", "ghidra");
+		rz_config_set(core->config, "asm.cpu", name);
+	}
+	read_code(data + 2, size - 2);
+}
+
+static void decompile(const uint8_t *data, size_t size, char *text) {
+	if (size < 3) {
+		return;
+	}
+	char *code = rz_hex_bin2strdup(data + 2, (int)RZ_MIN(size - 2, 512));
+	const char *name = description(data);
+	char *line = rz_str_newf("e asm.arch=ghidra; e asm.cpu=%s; e ghidra.lang=%s; wx %s; af; pdg; pdgsd 8; af-", name, name, code);
+	in_session(line);
+	free(line);
 	free(code);
 }
 
@@ -417,6 +456,8 @@ static const struct {
 	{ "type", type, false, false },
 	{ "esil", esil, false, false },
 	{ "decode", decode, false, true },
+	{ "sleigh", sleigh, false, true },
+	{ "decompile", decompile, true, true },
 	{ "assemble", assemble, false, false },
 	{ "format", format, true, false },
 	{ "line", line, true, false },
@@ -441,6 +482,7 @@ int LLVMFuzzerInitialize(int *count, char ***words) {
 		restart();
 	} else {
 		core = rz_core_new();
+		rz_lib_open_linked(core->lib);
 	}
 	return 0;
 }

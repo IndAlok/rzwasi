@@ -1,0 +1,108 @@
+diff --git a/src/SleighInstruction.cpp b/src/SleighInstruction.cpp
+index 8d7c88e..fcb9e1c 100644
+--- a/src/SleighInstruction.cpp
++++ b/src/SleighInstruction.cpp
+@@ -189,13 +189,8 @@ void RizinSleigh::generatePointer(const VarnodeTpl *vntpl, VarnodeData &vn, Pars
+ 		vn.offset = vn.space->wrapOffset(hand.offset_offset);
+ }
+ 
+-VarnodeData RizinSleigh::dumpInvar(OpTpl *op, Address &addr)
++VarnodeData RizinSleigh::dumpInvar(OpTpl *op, ParserWalker &walker)
+ {
+-	ParserContext *pos = obtainContext(addr, ParserContext::pcode);
+-	pos->applyCommits();
+-	ParserWalker walker(pos);
+-	walker.baseState();
+-
+ 	VarnodeData res;
+ 	VarnodeTpl *vn = op->getIn(0);
+ 
+@@ -289,6 +284,7 @@ void SleighInstructionPrototype::addExplicitFlow(ConstructState *state, OpTpl *o
+ 	summary.flowState.push_back(res);
+ 	res->flowFlags = flags;
+ 	res->op = op;
++	res->state = state;
+ 	res->addressnode = nullptr;
+ 	VarnodeTpl *dest = op->getIn(0); // First varnode input contains the destination address
+ 	if((flags & (FLOW_JUMPOUT | FLOW_CALL | FLOW_CROSSBUILD)) == 0)
+@@ -347,7 +343,7 @@ SleighInstructionPrototype::FlowSummary SleighInstructionPrototype::walkTemplate
+ 				break;
+ 			case OpCode::CPUI_BRANCHIND:
+ 				addExplicitFlow(
+-				    nullptr, res.lastop,
++				    walker.getState(), res.lastop,
+ 				    FlowFlags(FlowFlags::FLOW_BRANCH_INDIRECT | FlowFlags::FLOW_NO_FALLTHRU), res);
+ 				break;
+ 			case OpCode::CPUI_BRANCH:
+@@ -376,7 +372,7 @@ SleighInstructionPrototype::FlowSummary SleighInstructionPrototype::walkTemplate
+ 				addExplicitFlow(walker.getState(), res.lastop, FlowFlags::FLOW_CALL, res);
+ 				break;
+ 			case OpCode::CPUI_CALLIND:
+-				addExplicitFlow(nullptr, res.lastop, FlowFlags::FLOW_CALL_INDIRECT, res);
++				addExplicitFlow(walker.getState(), res.lastop, FlowFlags::FLOW_CALL_INDIRECT, res);
+ 				break;
+ 			case OpCode::CPUI_RETURN:
+ 				addExplicitFlow(nullptr, res.lastop,
+@@ -445,9 +441,18 @@ VarnodeData SleighInstructionPrototype::getIndirectInvar(SleighInstruction *inst
+ 	for(FlowRecord *rec: curlist)
+ 	{
+ 		if((rec->flowFlags & (FLOW_BRANCH_INDIRECT | FLOW_CALL_INDIRECT)) != 0)
+-			return sleigh->dumpInvar(rec->op, inst->baseaddr);
++		{
++			std::unique_ptr<SleighParserContext> pos(inst->getParserContext());
++			pos->applyCommits();
++			pos->clearCommits();
++			SleighParserWalker walker(pos.get());
++			// the handles of the operation belong to its own constructor, not to the base.
++			walker.subTreeState(rec->state);
++			return sleigh->dumpInvar(rec->op, walker);
++		}
+ 	}
+-	return VarnodeData();
++	// it comes from another instruction (crossbuild).
++	return VarnodeData{};
+ }
+ 
+ SleighInstructionPrototype::FlowFlags SleighInstructionPrototype::gatherFlags(FlowFlags curflags, SleighInstruction *inst, int secnum)
+diff --git a/src/SleighInstruction.h b/src/SleighInstruction.h
+index a60e79f..a158fc1 100644
+--- a/src/SleighInstruction.h
++++ b/src/SleighInstruction.h
+@@ -5,6 +5,7 @@
+ #ifndef RZ_GHIDRA_SLEIGHINSTRUCTION_H
+ #define RZ_GHIDRA_SLEIGHINSTRUCTION_H
+ 
++#include <memory>
+ #include <vector>
+ #include <unordered_set>
+ #include "architecture.hh"
+@@ -306,7 +307,7 @@ public:
+ 	SleighInstructionPrototype *getPrototype(SleighInstruction *context);
+ 	SleighInstruction *getInstruction(ghidra::Address &addr);
+ 
+-	ghidra::VarnodeData dumpInvar(ghidra::OpTpl *op, ghidra::Address &addr);
++	ghidra::VarnodeData dumpInvar(ghidra::OpTpl *op, ghidra::ParserWalker &walker);
+ 
+ 	void resolve(SleighParserContext &pos) const;
+ 	void clearCache();
+@@ -358,6 +359,7 @@ private:
+ 	{
+ 		ghidra::ConstructState *addressnode =
+ 		    nullptr;         // Constructor state containing destination address of flow
++		ghidra::ConstructState *state = nullptr; // the constructor of op
+ 		ghidra::OpTpl *op = nullptr; // The pcode template producing the flow
+ 		FlowFlags flowFlags = FlowFlags(0); // flags associated with this flow
+ 	};
+diff --git a/src/analysis_ghidra.cpp b/src/analysis_ghidra.cpp
+index dc7c47a..60d0323 100644
+--- a/src/analysis_ghidra.cpp
++++ b/src/analysis_ghidra.cpp
+@@ -798,7 +798,7 @@ static char *getIndirectReg(SleighInstruction &ins, bool &isRefed)
+ 		data.size &= ~0x80000000;
+ 
+ 	AddrSpace *space = data.space;
+-	if(space->getName() == "register")
++	if(space && space->getName() == "register")
+ 		return strdup(
+ 		    sanalysis
+ 		        .reg_mapping[space->getTrans()->getRegisterName(data.space, data.offset, data.size)]
