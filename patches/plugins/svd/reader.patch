@@ -1,0 +1,771 @@
+diff --git a/rz-svd/rz-svd.c b/rz-svd/rz-svd.c
+index 9d094b6..febbc7d 100644
+--- a/rz-svd/rz-svd.c
++++ b/rz-svd/rz-svd.c
+@@ -1,324 +1,513 @@
+ #include <rz_core.h>
+ #include <yxml.h>
+ 
+-#define XMLBUFSIZE 4096
+-#define VALUESIZE  2048
+-
+-typedef struct ta_iter {
+-	uint8_t yxml_buf[XMLBUFSIZE];
+-	yxml_t x;
+-
+-	const char *start;
+-	const char *ptr;
+-	const char *end;
+-
+-	char regname[50];
+-	char baseaddress[50];
+-	char bitoffset[10];
+-	char bitwidth[20];
+-	char description[200];
+-} ta_iter;
+-
+-enum { REGISTER_NAME,
+-	REGISTER_SIZE,
+-	REGISTER_OFFSET,
+-	REGISTER_DESCRIPTION,
+-	PERIPHERAL_BASEADDRESS } elem_type;
+-
+-static const RzCmdDescArg cmd_svd_args[] = {
+-	{
+-		.name = "Path to the SVD file",
+-		.type = RZ_CMD_ARG_TYPE_FILE,
+-	},
+-	{ 0 },
+-};
+-
+-static const RzCmdDescHelp svd_usage = {
+-	.summary = "SVD Plugin for Rizin",
+-	.args = cmd_svd_args,
++#define XML_STACK 4096
++// more than every known device has, so that a damaged file comes to an end.
++#define MAX_REGISTERS 1000000
++#define MAX_DEPTH     32
++
++typedef struct svd_item_t {
++	struct svd_item_t *parent; ///< NULL for the device
++	struct svd_item_t *source; ///< what it is derived from
++	ut32 line;
++	bool is_register;
++	bool has_address;
++	enum { SVD_AS_READ,
++		SVD_AT_WORK,
++		SVD_COMPLETE } state;
++	int lists; ///< open <peripherals> and <registers>
++	char *name;
++	char *display;
++	char *description;
++	char *derived;
++	char *index;
++	ut64 address; ///< counted from what holds it
++	ut64 bits;
++	ut64 count;
++	ut64 step;
++	RzPVector /*<SvdItem *>*/ items; ///< borrowed from all
++} SvdItem;
++
++typedef struct {
++	char *name;
++	const char *description;
++	ut64 address;
++	ut32 size;
++} SvdRegister;
++
++typedef struct {
++	RzPVector /*<SvdItem *>*/ all; ///< the device first
++	RzVector /*<SvdRegister>*/ registers;
++	HtSU /*<char *, ut64>*/ *names;
++	RzInterrupt *intr;
++	ut64 steps;
++} Svd;
++
++typedef struct {
++	const char *name;
++	size_t at;
++	bool number;
++} SvdField;
++
++static const SvdField fields[] = {
++	{ "name", offsetof(SvdItem, name), false },
++	{ "displayName", offsetof(SvdItem, display), false },
++	{ "description", offsetof(SvdItem, description), false },
++	{ "baseAddress", offsetof(SvdItem, address), true },
++	{ "addressOffset", offsetof(SvdItem, address), true },
++	{ "size", offsetof(SvdItem, bits), true },
++	{ "dim", offsetof(SvdItem, count), true },
++	{ "dimIncrement", offsetof(SvdItem, step), true },
++	{ "dimIndex", offsetof(SvdItem, index), false },
+ };
+ 
+-static inline int ta_iter_done(ta_iter *ta) {
+-	return *ta->ptr == 0 || ta->ptr >= ta->end;
++static void svd_item_free(void *item) {
++	SvdItem *it = item;
++	free(it->name);
++	free(it->display);
++	free(it->description);
++	free(it->derived);
++	free(it->index);
++	rz_pvector_fini(&it->items);
++	free(it);
+ }
+ 
+-static ta_iter *ta_iter_return(ta_iter *ta, RzCore *core);
+-static ta_iter *ta_iter_init_vars(ta_iter *ta);
+-static inline int ta_iter_find_register(ta_iter *ta);
+-static inline int ta_iter_parse_register(ta_iter *ta, RzCore *core);
+-static inline int ta_iter_find_baseaddress(ta_iter *ta);
++static void svd_register_fini(void *item, void *user) {
++	free(((SvdRegister *)item)->name);
++}
+ 
+-static ta_iter *ta_iter_next(ta_iter *ta, RzCore *core) {
+-	int ret;
++static SvdItem *svd_item_new(Svd *svd, SvdItem *parent, ut32 line) {
++	SvdItem *item = RZ_NEW0(SvdItem);
++	if (!item) {
++		return NULL;
++	}
++	item->parent = parent;
++	item->line = line;
++	rz_pvector_init(&item->items, NULL);
++	rz_pvector_push(&svd->all, item);
++	if (parent) {
++		rz_pvector_push(&parent->items, item);
++	}
++	return item;
++}
+ 
+-	if (!ta->baseaddress[0]) {
+-		ta_iter_done(ta);
++static bool svd_number(const char *text, ut64 *number) {
++	static const char units[] = "kmgt";
++	int base = 10;
++	text += *text == '+';
++	if (*text == '#') {
++		base = 2;
++		text++;
++	} else if (!rz_str_ncasecmp(text, "0x", 2)) {
++		base = 16;
++		text += 2;
+ 	}
+-	while (!ta_iter_done(ta) &&
+-		(yxml_parse(&ta->x, *ta->ptr) != YXML_ELEMSTART ||
+-			strcasecmp(ta->x.elem, "peripherals"))) {
+-		ta->ptr++;
++	if (!isxdigit((ut8)*text)) {
++		return false;
+ 	}
+-	if (ta_iter_done(ta)) {
+-		return NULL;
++	char *end;
++	errno = 0;
++	*number = strtoull(text, &end, base);
++	const char *unit = *end ? strchr(units, tolower((ut8)*end)) : NULL;
++	if (unit && end > text) {
++		*number <<= 10 * (unit - units + 1);
++		end++;
+ 	}
++	return !*end && !errno;
++}
+ 
+-	ret = ta_iter_find_baseaddress(ta);
+-	if (ret == 1) {
+-		return ta_iter_next(ta, core);
+-	}
+-	if (ta_iter_done(ta)) {
++/**
++ * Descriptions are broken into lines and indented as the file is.
++ */
++static char *svd_words(RzStrBuf *value) {
++	char *text = rz_str_dup(rz_strbuf_get(value)), *to = text;
++	if (!text) {
+ 		return NULL;
+ 	}
++	for (const char *from = text; *from; from++) {
++		if (!isspace((ut8)*from)) {
++			*to++ = *from;
++		} else if (to > text && to[-1] != ' ') {
++			*to++ = ' ';
++		}
++	}
++	*to = 0;
++	rz_str_trim_tail(text);
++	return text;
++}
+ 
+-	if (ta_iter_find_register(ta)) {
+-		return ta_iter_next(ta, core);
++static bool svd_store(SvdItem *item, const SvdField *field, RzStrBuf *value, ut32 line) {
++	char *text = svd_words(value);
++	void *place = (ut8 *)item + field->at;
++	if (!text) {
++		return false;
+ 	}
+-	if (ta_iter_done(ta)) {
+-		return NULL;
++	if (!field->number) {
++		free(*(char **)place);
++		*(char **)place = text;
++		return true;
+ 	}
++	bool good = svd_number(text, place);
++	if (!good) {
++		RZ_LOG_ERROR("svd: line %" PFMT32u ": \"%s\" is not a number for %s.\n", line, text, field->name);
++	}
++	item->has_address |= place == &item->address;
++	free(text);
++	return good;
++}
+ 
+-	ta_iter_init_vars(ta);
+-
+-	ret = ta_iter_parse_register(ta, core);
+-	if (ret == 1) {
+-		return ta_iter_next(ta, core);
+-	} else if (ret == -1) {
+-		return NULL;
++static const SvdField *svd_field(const char *name) {
++	for (size_t i = 0; i < RZ_ARRAY_SIZE(fields); i++) {
++		if (!rz_str_casecmp(name, fields[i].name)) {
++			return &fields[i];
++		}
+ 	}
++	return NULL;
++}
+ 
+-	return ta_iter_return(ta, core);
++static bool svd_is_item(const SvdItem *holder, const char *name) {
++	return holder->parent ? !rz_str_casecmp(name, "register") || !rz_str_casecmp(name, "cluster")
++			      : !rz_str_casecmp(name, "peripheral");
+ }
+ 
+-static inline int ta_iter_find_baseaddress(ta_iter *ta) {
+-	int level = 0;
+-	yxml_ret_t r = YXML_OK;
+-	char *cur, *tmp;
+-	char value[VALUESIZE];
+-	cur = value;
+-	value[0] = 0;
++static bool svd_is_list(const SvdItem *holder, const char *name) {
++	return holder->parent ? !rz_str_casecmp(name, "registers")
++			      : !rz_str_casecmp(name, "device") || !rz_str_casecmp(name, "peripherals");
++}
+ 
+-	while (!ta_iter_done(ta) && !ta->baseaddress[0]) {
+-		switch ((r = yxml_parse(&ta->x, *ta->ptr))) {
++static bool svd_read(Svd *svd, const char *file, const char *text, size_t size) {
++	char stack[XML_STACK];
++	yxml_t xml;
++	yxml_init(&xml, stack, sizeof(stack));
++	SvdItem *item = svd_item_new(svd, NULL, 1);
++	const SvdField *field = NULL;
++	size_t skipped = 0;
++	SvdItem *opened = NULL; // its attributes are being read
++	bool derives = false, good = item;
++	RzStrBuf value;
++	rz_strbuf_init(&value);
++	for (size_t i = 0; good && i < size; i++) {
++		yxml_ret_t found = yxml_parse(&xml, text[i]);
++		switch (found) {
+ 		case YXML_ELEMSTART:
+-			level += 1;
+-			if (level == 2 && strcasecmp(ta->x.elem, "baseAddress") == 0) {
+-				cur = value;
+-				*cur = 0;
++			opened = NULL;
++			if (skipped || field) {
++				skipped++;
++			} else if ((field = svd_field(xml.elem))) {
++				rz_strbuf_set(&value, "");
++			} else if (svd_is_item(item, xml.elem)) {
++				opened = svd_item_new(svd, item, xml.line);
++				good = opened;
++				if (opened) {
++					opened->is_register = !rz_str_casecmp(xml.elem, "register");
++					item = opened;
++				}
++			} else if (svd_is_list(item, xml.elem)) {
++				item->lists++;
++			} else {
++				skipped++;
+ 			}
+ 			break;
+-
+-		case YXML_ELEMEND:
+-			level -= 1;
+-			if (level < 0) {
+-				return 1;
+-			} else if (level == 2 && cur) {
+-				rz_str_ncpy(ta->baseaddress, value, sizeof(ta->baseaddress));
+-				cur = NULL;
++		case YXML_ATTRSTART:
++			derives = opened && !rz_str_casecmp(xml.attr, "derivedFrom");
++			if (derives) {
++				rz_strbuf_set(&value, "");
+ 			}
+ 			break;
+-
+-		case YXML_CONTENT:
+-			if (!cur || level != 2) {
+-				break;
++		case YXML_ATTRVAL:
++			if (derives) {
++				rz_strbuf_append(&value, xml.data);
+ 			}
+-			tmp = ta->x.data;
+-			while (*tmp && cur < value + sizeof(value)) {
+-				*cur++ = *tmp++;
++			break;
++		case YXML_ATTREND:
++			if (derives) {
++				free(opened->derived);
++				opened->derived = svd_words(&value);
+ 			}
+-			if (cur >= value + sizeof(value)) {
+-				cur = NULL;
++			break;
++		case YXML_CONTENT:
++			if (field && !skipped) {
++				rz_strbuf_append(&value, xml.data);
++			}
++			break;
++		case YXML_ELEMEND:
++			opened = NULL;
++			if (skipped) {
++				skipped--;
++			} else if (field) {
++				good = svd_store(item, field, &value, xml.line);
++				field = NULL;
++			} else if (item->lists) {
++				item->lists--;
+ 			} else {
+-				*cur = 0;
++				item = item->parent;
+ 			}
+ 			break;
+ 		default:
++			if (found < 0) {
++				RZ_LOG_ERROR("svd: line %" PFMT32u ": %s is not valid XML.\n", xml.line, file);
++				good = false;
++			}
+ 			break;
+ 		}
+-		ta->ptr++;
+ 	}
+-	return 0;
++	rz_strbuf_fini(&value);
++	if (good && yxml_eof(&xml) < 0) {
++		RZ_LOG_ERROR("svd: %s ends before its last element is closed.\n", file);
++		good = false;
++	}
++	return good;
+ }
+ 
+-static inline int ta_iter_parse_register(ta_iter *ta, RzCore *core) {
+-	int level = 3;
+-	int address;
+-	char *cur = NULL, *tmp;
+-	char value[VALUESIZE];
+-	value[0] = 0;
+-	elem_type = -1;
+-	yxml_ret_t r = YXML_OK;
+-
+-	for (;;) {
+-		switch (r) {
+-		case YXML_ELEMSTART:
+-			level += 1;
+-			if (strcmp(ta->x.elem, "baseAddress") == 0 && level == 2) {
+-				elem_type = PERIPHERAL_BASEADDRESS;
+-				cur = value;
+-				*cur = 0;
+-			}
+-			if (level != 4) {
+-				break;
+-			}
+-			if (strcasecmp(ta->x.elem, "displayName") == 0) {
+-				elem_type = REGISTER_NAME;
+-			} else if (strcasecmp(ta->x.elem, "description") == 0) {
+-				elem_type = REGISTER_DESCRIPTION;
+-			} else if (strcasecmp(ta->x.elem, "addressOffset") == 0) {
+-				elem_type = REGISTER_OFFSET;
+-			} else if (strcasecmp(ta->x.elem, "size") == 0) {
+-				elem_type = REGISTER_SIZE;
+-			} else {
+-				break;
+-			}
+-			cur = value;
+-			*cur = 0;
+-			break;
+-
+-		case YXML_ELEMEND:
+-			level -= 1;
+-			if (elem_type == PERIPHERAL_BASEADDRESS) {
+-				rz_str_ncpy(ta->baseaddress, value, sizeof(ta->baseaddress));
+-				cur = NULL;
+-				break;
+-			}
+-			if (level < 0) {
+-				ta->baseaddress[0] = 0;
+-				return 1;
+-			} else if (level != 3 || !cur) {
+-				break;
+-			}
+-			cur = NULL;
+-			switch (elem_type) {
+-			case REGISTER_OFFSET:
+-				rz_str_ncpy(ta->bitoffset, value, sizeof(ta->bitoffset));
+-				break;
+-			case REGISTER_SIZE:
+-				rz_str_ncpy(ta->bitwidth, value, sizeof(ta->bitwidth));
+-				address = rz_num_math(NULL, ta->bitoffset) + rz_num_math(NULL, ta->baseaddress);
+-				rz_flag_set(core->flags, ta->regname, address, rz_num_math(NULL, ta->bitwidth));
+-				rz_meta_set_string(core->analysis, RZ_META_TYPE_COMMENT, address, ta->description);
+-				break;
+-			case REGISTER_NAME:
+-				rz_str_ncpy(ta->regname, value, sizeof(ta->regname));
+-				break;
+-			case REGISTER_DESCRIPTION:
+-				rz_str_replace_char(value, '\n', ' ');
+-				rz_str_ncpy(ta->description, value, sizeof(ta->description));
+-				break;
+-			default:
+-				break;
+-			}
+-			break;
++static bool svd_goes_on(Svd *svd) {
++	if (++svd->steps > MAX_REGISTERS) {
++		RZ_LOG_ERROR("svd: the file describes more than %d registers.\n", MAX_REGISTERS);
++		return false;
++	}
++	if (!(svd->steps % 1024) && rz_interrupt_is_breaked(svd->intr)) {
++		RZ_LOG_ERROR("svd: stopped, nothing was added.\n");
++		return false;
++	}
++	return true;
++}
+ 
+-		case YXML_CONTENT:
+-			if (!cur) {
+-				break;
+-			}
+-			tmp = ta->x.data;
+-			while (*tmp && cur < value + sizeof(value)) {
+-				*cur++ = *tmp++;
+-			}
+-			if (cur >= value + sizeof(value)) {
+-				cur = NULL;
+-			} else {
+-				*cur = 0;
+-			}
+-			break;
+-		default:
+-			break;
++static SvdItem *svd_find(SvdItem *scope, const char *path, const SvdItem *asking) {
++	void **it;
++	rz_pvector_foreach (&scope->items, it) {
++		SvdItem *item = *it, *found;
++		if (!item->name || !rz_str_startswith(path, item->name)) {
++			continue;
+ 		}
+-		if (level == -1) {
+-			break;
++		const char *rest = path + strlen(item->name);
++		if (!*rest && item != asking) {
++			return item;
+ 		}
+-		ta->ptr++;
+-		if (ta_iter_done(ta)) {
+-			return -1;
++		if (*rest == '.' && (found = svd_find(item, rest + 1, asking))) {
++			return found;
+ 		}
+-		r = yxml_parse(&ta->x, *ta->ptr);
+ 	}
+-	return 0;
++	return NULL;
+ }
+ 
+-static inline int ta_iter_find_register(ta_iter *ta) {
+-	yxml_ret_t r = YXML_OK;
+-	int level = 0;
+-	while (!ta_iter_done(ta)) {
+-		r = yxml_parse(&ta->x, *ta->ptr);
+-
+-		if (r == YXML_ELEMSTART) {
+-			level += 1;
+-			if (level == 1 &&
+-				strcasecmp(ta->x.elem, "register") == 0) {
+-				break;
+-			}
++static void svd_take(char **own, const char *other) {
++	if (!*own && other) {
++		*own = rz_str_dup(other);
++	}
++}
+ 
+-		} else if (r == YXML_ELEMEND) {
+-			level -= 1;
+-			if (level < -1) {
+-				ta->baseaddress[0] = 0;
+-				return 1;
+-			}
++/**
++ * What an item states itself counts, everything else comes from its source.
++ */
++static bool svd_complete(Svd *svd, SvdItem *item) {
++	const SvdItem *source = item->source;
++	item->state = SVD_COMPLETE;
++	if (!source) {
++		return true;
++	}
++	svd_take(&item->description, source->description);
++	item->bits = item->bits ? item->bits : source->bits;
++	if (!item->has_address) {
++		item->address = source->address;
++		item->has_address = source->has_address;
++	}
++	if (!item->count && item->name && strstr(item->name, "%s")) {
++		item->count = source->count;
++		item->step = source->step;
++		svd_take(&item->index, source->index);
++	}
++	HtSU *own = ht_su_new(HT_STR_CONST);
++	void **it;
++	rz_pvector_foreach (&item->items, it) {
++		const SvdItem *child = *it;
++		if (child->name) {
++			ht_su_insert(own, child->name, 1);
++		}
++	}
++	bool good = true;
++	rz_pvector_foreach (&source->items, it) {
++		const SvdItem *child = *it;
++		if (child->name && ht_su_find(own, child->name, NULL)) {
++			continue;
+ 		}
+-		ta->ptr++;
++		good = svd_goes_on(svd);
++		if (!good) {
++			break;
++		}
++		rz_pvector_push(&item->items, *it);
+ 	}
+-	return 0;
++	ht_su_free(own);
++	return good;
+ }
+ 
+-static ta_iter *ta_iter_return(ta_iter *ta, RzCore *core) {
+-	if (!ta) {
+-		return NULL;
++static bool svd_derive(Svd *svd) {
++	RzPVector chain;
++	rz_pvector_init(&chain, NULL);
++	bool good = true;
++	void **it;
++	rz_pvector_foreach (&svd->all, it) {
++		SvdItem *item = *it;
++		for (; item && item->state == SVD_AS_READ; item = item->source) {
++			item->state = SVD_AT_WORK;
++			rz_pvector_push(&chain, item);
++			for (SvdItem *scope = item->parent; item->derived && scope && !item->source; scope = scope->parent) {
++				item->source = svd_find(scope, item->derived, item);
++			}
++			if (item->derived && !item->source) {
++				RZ_LOG_WARN("svd: line %" PFMT32u ": the file does not have %s, from which %s is derived.\n",
++					item->line, item->derived, rz_str_get(item->name));
++			}
++		}
++		if (item && item->state == SVD_AT_WORK) {
++			RZ_LOG_ERROR("svd: line %" PFMT32u ": %s is derived from itself.\n", item->line, rz_str_get(item->name));
++			good = false;
++		}
++		while (good && !rz_pvector_empty(&chain)) {
++			good = svd_complete(svd, rz_pvector_pop(&chain));
++		}
++		good = good && svd_goes_on(svd);
++		if (!good) {
++			break;
++		}
+ 	}
+-	return *ta->bitoffset && *ta->regname && *ta->baseaddress && *ta->bitwidth && *ta->description ? ta : ta_iter_next(ta, core);
++	rz_pvector_fini(&chain);
++	// only what is placed counts from here on.
++	svd->steps = 0;
++	return good;
+ }
+ 
+-static ta_iter *ta_iter_init_vars(ta_iter *ta) {
+-	if (!ta) {
+-		return NULL;
++/**
++ * The name of a copy: "0-3", "A-D" and "A,B,C" name them, numbers do when nothing else is stated.
++ */
++static char *svd_name(const SvdItem *item, ut64 at) {
++	const char *name = item->display && (!item->count || strstr(item->display, "%s")) ? item->display : item->name;
++	const char *index = rz_str_get(item->index), *dash = strchr(index, ',') ? NULL : strchr(index, '-');
++	char *word = NULL;
++	if (dash && isdigit((ut8)*index)) {
++		word = rz_str_newf("%" PFMT64u, (ut64)strtoull(index, NULL, 10) + at);
++	} else if (dash == index + 1 && (ut8)*index + at <= (ut8)dash[1]) {
++		word = rz_str_newf("%c", (char)(*index + at));
++	} else if (*index && !dash) {
++		for (ut64 skip = at; skip && index; skip--) {
++			index = strchr(index, ',');
++			index = index ? index + 1 : NULL;
++		}
++		if (index) {
++			word = rz_str_ndup(index, strcspn(index, ","));
++			rz_str_trim(word);
++		}
+ 	}
+-	*ta->bitoffset = *ta->regname = *ta->bitwidth = *ta->description = 0;
+-	return ta;
++	if (!word) {
++		word = rz_str_newf("%" PFMT64u, at);
++	}
++	char *full = item->count ? rz_str_replace(rz_str_dup(name), "[%s]", word, 1) : rz_str_dup(name);
++	full = item->count ? rz_str_replace(full, "%s", word, 1) : full;
++	free(word);
++	return full;
+ }
+ 
+-static ta_iter *ta_iter_init(ta_iter *ta, const char *file) {
+-	char *doc = rz_file_slurp(file, NULL);
+-	if (!doc) {
+-		eprintf("Failed to open file \"%s\"\n", file);
+-		return NULL;
++static bool svd_place(Svd *svd, const SvdItem *item, const char *holder, ut64 address, ut64 bits, int depth) {
++	if (!item->name || !item->has_address || depth > MAX_DEPTH) {
++		RZ_LOG_ERROR("svd: line %" PFMT32u ": %s %s.\n", item->line, item->name ? item->name : "a register, a cluster or a peripheral",
++			!item->name ? "has no name" : !item->has_address ? "has no address" : "lies too deep in other clusters");
++		return false;
+ 	}
+-	int doc_len = rz_file_size(file);
+-	if (!doc_len) {
+-		eprintf("Failed to read the file size \"%s\"\n", file);
+-		return NULL;
++	bits = item->bits ? item->bits : bits;
++	bool good = true;
++	for (ut64 i = 0; good && i < RZ_MAX(item->count, 1); i++) {
++		good = svd_goes_on(svd);
++		if (!good) {
++			break;
++		}
++		ut64 at = address + item->address + i * item->step;
++		char *own = svd_name(item, i);
++		char *name = holder ? rz_str_newf("%s.%s", holder, own) : rz_str_dup(own);
++		free(own);
++		if (!item->is_register) {
++			void **it;
++			rz_pvector_foreach (&item->items, it) {
++				good = good && svd_place(svd, *it, name, at, bits, depth + 1);
++			}
++			free(name);
++			continue;
++		}
++		if (!ht_su_insert(svd->names, name, at) && ht_su_find(svd->names, name, NULL) != at) {
++			name = rz_str_appendf(name, ".%" PFMT64x, at);
++		}
++		SvdRegister reg = { name, item->description, at, RZ_MIN((bits + 7) / 8, UT32_MAX) };
++		rz_vector_push(&svd->registers, &reg);
+ 	}
+-	ta->ptr = ta->start = doc;
+-	ta->end = ta->start + doc_len;
+-	yxml_init(&ta->x, ta->yxml_buf, sizeof(ta->yxml_buf));
+-	ta->baseaddress[0] = 0;
+-	return ta;
++	return good;
+ }
+ 
+-static int parse_svd(RzCore *core, const char *file) {
+-	ta_iter ta_spc, *ta;
+-	ta = ta_iter_init(&ta_spc, file);
+-	ta = ta_iter_next(ta, core);
+-	while (ta) {
+-		ta = ta_iter_next(ta, core);
++static void svd_comment(RzAnalysis *analysis, ut64 address, const char *text) {
++	const char *before = rz_meta_get_string(analysis, RZ_META_TYPE_COMMENT, address);
++	if (RZ_STR_ISEMPTY(text) || (before && strstr(before, text))) {
++		return;
+ 	}
+-	return 1;
++	// registers can share an address, and a person can have written there.
++	char *both = before ? rz_str_newf("%s; %s", before, text) : NULL;
++	rz_meta_set_string(analysis, RZ_META_TYPE_COMMENT, address, both ? both : text);
++	free(both);
+ }
+ 
+-RZ_IPI RzCmdStatus rz_cmd_svd_handler(RzCore *core, int argc,
+-	const char **argv) {
+-	if (argc < 2) {
+-		return RZ_CMD_STATUS_WRONG_ARGS;
++static bool svd_load(RzCore *core, const char *file) {
++	size_t size;
++	char *text = rz_file_slurp(file, &size);
++	if (!text) {
++		RZ_LOG_ERROR("svd: cannot read %s.\n", file);
++		return false;
++	}
++	Svd svd = { .names = ht_su_new(HT_STR_DUP), .intr = core->intr };
++	rz_pvector_init(&svd.all, svd_item_free);
++	rz_vector_init(&svd.registers, sizeof(SvdRegister), svd_register_fini, NULL);
++	rz_interrupt_break_push(core->intr, NULL, NULL);
++	bool good = svd_read(&svd, file, text, size) && svd_derive(&svd);
++	free(text);
++	if (good) {
++		const SvdItem *device = rz_pvector_at(&svd.all, 0);
++		void **it;
++		rz_pvector_foreach (&device->items, it) {
++			good = good && svd_place(&svd, *it, NULL, 0, device->bits ? device->bits : 32, 0);
++		}
++	}
++	if (good && rz_vector_empty(&svd.registers)) {
++		RZ_LOG_ERROR("svd: %s describes no registers.\n", file);
++		good = false;
+ 	}
+-	parse_svd(core, argv[1]);
+-	return RZ_CMD_STATUS_OK;
++	if (good) {
++		rz_flag_space_push(core->flags, "svd");
++		SvdRegister *reg;
++		rz_vector_foreach (&svd.registers, reg) {
++			rz_flag_set(core->flags, reg->name, reg->address, reg->size);
++			svd_comment(core->analysis, reg->address, reg->description);
++		}
++		rz_flag_space_pop(core->flags);
++	}
++	rz_interrupt_break_pop(core->intr);
++	rz_vector_fini(&svd.registers);
++	rz_pvector_fini(&svd.all);
++	ht_su_free(svd.names);
++	return good;
++}
++
++static const RzCmdDescArg cmd_svd_args[] = {
++	{
++		.name = "file",
++		.type = RZ_CMD_ARG_TYPE_FILE,
++	},
++	{ 0 },
++};
++
++static const RzCmdDescHelp svd_usage = {
++	.summary = "Load the registers of a microcontroller from its CMSIS-SVD file, as flags and comments",
++	.args = cmd_svd_args,
++};
++
++RZ_IPI RzCmdStatus rz_cmd_svd_handler(RzCore *core, int argc, const char **argv) {
++	return svd_load(core, argv[1]) ? RZ_CMD_STATUS_OK : RZ_CMD_STATUS_ERROR;
+ }
+ 
+-static bool rz_cmd_svd_init(RzCore *core) {
++static bool rz_cmd_svd_init(RzCore *core, void **private_data) {
+ 	RzCmd *rcmd = core->rcmd;
+ 	RzCmdDesc *root_cd = rz_cmd_get_root(rcmd);
+ 	if (!root_cd) {
