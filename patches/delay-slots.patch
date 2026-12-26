@@ -1,0 +1,161 @@
+diff --git a/librz/arch/il/analysis_il.c b/librz/arch/il/analysis_il.c
+index 951cec7..4d31232 100644
+--- a/librz/arch/il/analysis_il.c
++++ b/librz/arch/il/analysis_il.c
+@@ -342,6 +342,37 @@ static void il_events(RzILVM *vm, RzStrBuf *sb) {
+ 	}
+ }
+ 
++// A step sets the place of the next instruction, a jump sets it once more.
++static bool has_jumped(const RzILVM *vm) {
++	size_t set = 0;
++	void **it;
++	rz_pvector_foreach (vm->events, it) {
++		const RzILEvent *evt = *it;
++		set += evt->type == RZ_IL_EVENT_PC_WRITE;
++	}
++	return set > 1;
++}
++
++// The instruction behind a branch with a delay slot runs before its target.
++static void follow_delay_slot(RzAnalysisILVM *vm, const RzAnalysisOp *op, ut64 addr) {
++	const ut64 next = addr + (op->size > 0 ? op->size : 1);
++	const ut64 reached = rz_bv_to_ut64(vm->vm->pc);
++	const bool in_slot = vm->delayed && vm->slot == addr;
++	vm->delayed = false;
++	if (reached != next || (op->delay == 1 && has_jumped(vm->vm))) {
++		if (op->delay == 1) {
++			vm->delayed = true;
++			vm->slot = next;
++			vm->target = reached;
++			rz_bv_set_from_ut64(vm->vm->pc, next);
++		}
++	} else if (in_slot) {
++		rz_bv_set_from_ut64(vm->vm->pc, vm->target);
++	} else if (op->annul) {
++		rz_bv_set_from_ut64(vm->vm->pc, next + op->size);
++	}
++}
++
+ static RzAnalysisILStepResult analysis_il_vm_step_while(
+ 	RZ_NONNULL RzAnalysis *analysis, RZ_NONNULL RzAnalysisILVM *vm, RZ_NULLABLE RzReg *reg,
+ 	bool with_events, RZ_NONNULL RzCons *cons, RZ_NONNULL RzAnalysisILVMCondCallback cond, RZ_NULLABLE void *user) {
+@@ -394,6 +425,7 @@ static RzAnalysisILStepResult analysis_il_vm_step_while(
+ 			res = RZ_ANALYSIS_IL_STEP_IL_RUNTIME_ERROR;
+ 			break;
+ 		}
++		follow_delay_slot(vm, &op, addr);
+ 
+ 		if (!with_events) {
+ 			rz_analysis_op_fini(&op);
+diff --git a/librz/arch/p/analysis/analysis_mips_cs.c b/librz/arch/p/analysis/analysis_mips_cs.c
+index 28c9e1f..637ec94 100644
+--- a/librz/arch/p/analysis/analysis_mips_cs.c
++++ b/librz/arch/p/analysis/analysis_mips_cs.c
+@@ -231,6 +231,66 @@ static ut64 mips_pic_call_target(RzAnalysis *analysis, ut64 got_slot) {
+ 	return target ? target : UT64_MAX;
+ }
+ 
++// Branches without a delay slot.
++static bool is_compact(unsigned int id) {
++	switch (id) {
++#if CS_NEXT_VERSION >= 6
++	case MIPS_INS_BC1EQZC:
++	case MIPS_INS_BC1NEZC:
++	case MIPS_INS_BC2EQZC:
++	case MIPS_INS_BC2NEZC:
++	case MIPS_INS_BEQC:
++	case MIPS_INS_BEQIC:
++	case MIPS_INS_BEQZALC:
++	case MIPS_INS_BEQZC:
++	case MIPS_INS_BEQZC16:
++	case MIPS_INS_BGEC:
++	case MIPS_INS_BGEIC:
++	case MIPS_INS_BGEIUC:
++	case MIPS_INS_BGEUC:
++	case MIPS_INS_BLTC:
++	case MIPS_INS_BLTIC:
++	case MIPS_INS_BLTIUC:
++	case MIPS_INS_BLTUC:
++	case MIPS_INS_BNEC:
++	case MIPS_INS_BNEIC:
++	case MIPS_INS_BNEZALC:
++	case MIPS_INS_BNEZC:
++	case MIPS_INS_BNEZC16:
++	case MIPS_INS_BNVC:
++	case MIPS_INS_BOVC:
++	case MIPS_INS_BPOSGE32C:
++	case MIPS_INS_BRSC:
++#endif /* CS_NEXT_VERSION */
++	case MIPS_INS_BLEZC:
++	case MIPS_INS_BGEZC:
++	case MIPS_INS_BLTZC:
++	case MIPS_INS_BGTZC:
++		return true;
++	default:
++		return false;
++	}
++}
++
++// Branches whose delay slot only runs when they are taken.
++static bool is_likely(unsigned int id) {
++	switch (id) {
++#if CS_NEXT_VERSION >= 6
++	case MIPS_INS_BC1FL:
++	case MIPS_INS_BC1TL:
++#endif /* CS_NEXT_VERSION */
++	case MIPS_INS_BNEL:
++	case MIPS_INS_BEQL:
++	case MIPS_INS_BLTZL:
++	case MIPS_INS_BLEZL:
++	case MIPS_INS_BGEZL:
++	case MIPS_INS_BGTZL:
++		return true;
++	default:
++		return false;
++	}
++}
++
+ static void op_fillval(RzAnalysis *analysis, RzAnalysisOp *op, csh *handle, cs_insn *insn) {
+ 	MIPSContext *ctx = (MIPSContext *)analysis->plugin_data;
+ 	switch (op->type & RZ_ANALYSIS_OP_TYPE_MASK) {
+@@ -555,6 +615,7 @@ static int mips_analyze_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, co
+ 	case MIPS_INS_BLTZALL: // "likely" versions
+ 	case MIPS_INS_BGEZALL:
+ 		op->delay = 1;
++		op->annul = insn->id == MIPS_INS_BLTZALL || insn->id == MIPS_INS_BGEZALL;
+ 		if (OPERAND(0).type == MIPS_OP_IMM) {
+ 			// this is a JAL
+ 			op->jump = IMM(0);
+@@ -909,7 +970,8 @@ static int mips_analyze_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, co
+ 		}
+ 		op->fail = addr + insn->size;
+ 		op->type = RZ_ANALYSIS_OP_TYPE_CJMP;
+-		op->delay = 1;
++		op->delay = is_compact(insn->id) ? 0 : 1;
++		op->annul = is_likely(insn->id);
+ 
+ 		switch (insn->id) {
+ #if CS_NEXT_VERSION >= 6
+diff --git a/librz/include/rz_analysis.h b/librz/include/rz_analysis.h
+index abf2de9..1742bf9 100644
+--- a/librz/include/rz_analysis.h
++++ b/librz/include/rz_analysis.h
+@@ -874,6 +874,7 @@ typedef struct rz_analysis_op_t {
+ 	bool sign; /* operates on signed values, false by default */
+ 	/* Run N instructions before executing the current one */
+ 	int delay; /* delay N slots (mips, ..)*/
++	bool annul; /* the slot only runs when the branch is taken */
+ 	ut64 jump; /* true jmp */
+ 	ut64 fail; /* false jmp */
+ 	RzAnalysisOpDirection direction;
+@@ -1160,6 +1161,9 @@ typedef struct rz_analysis_il_context_t {
+ struct rz_analysis_il_vm_t {
+ 	RZ_NONNULL RZ_OWN RzAnalysisILContext *ctx;
+ 	RZ_NONNULL RzILVM *vm; ///< low-level vm to execute IL code
++	bool delayed; ///< a branch was taken, the instruction at `slot` runs before `target`
++	ut64 slot;
++	ut64 target;
+ } /* RzAnalysisILVM */;
+ 
+ typedef enum {
