@@ -233,6 +233,23 @@ def go_elf():
                       [('_start', 0x12, 1, 0x400200, 2)])
 
 
+def texts_elf():
+    """a program that reads texts with signs of several scripts, in the encodings that compilers write."""
+    code = texts = b''
+    for encoding, written in {
+        'utf-8': ('gr\u00f6\u00dfe \u2014 \u540d\u524d', 'na\u00efve caf\u00e9 12 \u20ac', 'emoji \U0001f6b2 bike', '\u041f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440'),
+        'utf-16-le': ('gr\u00f6\u00dfe \u2014 \u540d\u524d', '\u65e5\u672c\u8a9e\u30c6\u30ad\u30b9\u30c8', '\u00c4nderungen'),
+        'utf-32-le': ('gr\u00f6\u00dfe \u2014 \u540d\u524d', 'price: 5 \u20ac'),
+    }.items():
+        for text in written:
+            # lea rdi, [rip + text]
+            code += b'\x48\x8d\x3d' + pack('<i', 0x79 + len(texts) - len(code))
+            texts += (text + '\0').encode(encoding)
+            texts += bytes(-len(texts) % 4)
+    code += b'\xc3'
+    return placed_elf([('.text', 6, 0x400200, code), ('.rodata', 2, 0x400280, texts)], [('main', 0x12, 1, 0x400200, len(code))])
+
+
 def selector_elf():
     """a class of objective-c with one method, and the stub that sends its selector, in the sections of a mac program."""
     send = lambda at, jump: b'\x48\x8b\x35' + pack('<i', 0x400340 - at - 7) + jump + pack('<i', 0x400350 - at - 13)
@@ -562,6 +579,7 @@ WRITTEN = {
     'strings.wasm': strings_module,
     'functions.elf': functions_elf,
     'parts.elf': parts_elf,
+    'texts.elf': texts_elf,
     'stopped.core': core_dump,
     'dos.exe': dos_program,
     'windows16.exe': windows16_program,
