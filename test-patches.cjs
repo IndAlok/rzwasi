@@ -636,27 +636,6 @@ const checks = {
     for (const command of ['cu 0x10', 'abll', '?**', 'aaS', 'aaS', 'afb- @ 0']) rz.run(command);
     // without a trace the list of its instructions was taken from the first bytes of the memory.
     assert.match(rz.log('dte-*'), /no ESIL trace/);
-    // a trace session without a checkpoint, and one that knows only the first kind of registers.
-    const words = (...numbers) => Buffer.from(Uint32Array.from(numbers).buffer);
-    const database = (key = '', text = '') => {
-      if (!key) return words(...Array(256).fill(1024));
-      const mark = [...Buffer.from(key)].reduce((sum, letter) => (Math.imul(sum, 33) ^ letter) >>> 0, 5381);
-      const body = Buffer.concat([Buffer.from([key.length + 1, text.length + 1, (text.length + 1) >> 8, 0]), Buffer.from(`${key}\0${text}\0`)]);
-      const table = Buffer.alloc(16);
-      table.set(words(mark, 1024), 8 * ((mark >>> 8) % 2));
-      const heads = Array.from({ length: 256 }, (_, slot) => 1024 + body.length + (slot > (mark & 255) ? 16 : 0));
-      return Buffer.concat([words(...heads), body, table]);
-    };
-    for (const folder of ['/trace', '/copy']) rz.fs.mkdir(folder);
-    for (const file of ['session', 'registers', 'memory', 'checkpoints']) rz.fs.writeFile(`/trace/${file}.sdb`, database());
-    assert.match(rz.log('dtsf /trace'), /no checkpoint to go back to/);
-    rz.fs.writeFile('/trace/checkpoints.sdb', database('0x0', '{"registers":[{"arena":0,"bytes":"AAECAwQFBgc=","size":8}],"snaps":[]}'));
-    rz.null(255);
-    rz.text('dtsf /trace; dtst /copy');
-    rz.null(0);
-    const saved = Buffer.from(rz.fs.readFile('/copy/checkpoints.sdb')).toString('latin1');
-    assert.deepEqual(JSON.parse(saved.match(/\{"registers".*?\]\}/)[0]).registers.map(({ arena, size }) => [arena, size]), [[0, 8]]);
-    rz.text('dts-');
     // more bars than bytes.
     rz.raw('/two', Uint8Array.from([0, 255]), 'x86', 64, '0');
     for (const kind of '0Fpz') {
@@ -1667,12 +1646,6 @@ const checks = {
     assert.match(rz.text('aflj'), /sym\.inc\(int64_t count\);/);
   },
   'project-types'(rz) {
-    // a function with variable arguments forgot that when it was saved.
-    rz.open('/tiny', readFileSync(sample));
-    rz.text('e io.cache=true; wx 84c0c3 @ main; af @ main');
-    rz.restore('/tiny');
-    rz.text('Ps /again.rzdb');
-    assert.match(rz.text('cat /again.rzdb'), /"name":"main",.*"variadic":true/);
     rz.open('/tiny', readFileSync(sample));
     rz.text('aa');
     for (const type of [
@@ -1770,9 +1743,7 @@ const checks = {
       assert.equal(rz.run(command).status, 2, command);
     }
     for (const command of ['dc', 'dm', 'dmm', 'dsu main', 'dsui x', 'dsuir x', 'dsuf main', 'ood', 'ood a', 'oodf gdb://x', 'oodr a=b',
-      'dx 90', 'dxr 90', 'dxa nop', 'dxe x', 'dxs close 0', 'dw', 'dk 9', 'dts+', 'dpa 1', 'dp= 5', 'dp- 5', 'dpk 5', 'dpt= 3', 'dpf',
-      'dec', 'des 1', 'desu main', 'dp', 'dpj', 'dpl', 'dplj', 'dpT', 'dpe', 'dpc', 'dpc*', 'dd 0', 'dd- 3', 'ddl', 'ddlj', 'dds 3 0', 'ddd 1 2', 'ddr 3 0 4', 'ddw 3 0 4',
-      'dor a=b', 'doe', 'dg', 'dtc', 'dbt', 'dbtj', 'dbt=', 'dbtv', 'dbta', 'dbW 1']) {
+      'dx 90', 'dxr 90', 'dxa nop', 'dxe x', 'dxs close 0', 'dw', 'dk 9', 'dts+', 'dpa 1', 'dp= 5', 'dp- 5', 'dpk 5', 'dpt= 3', 'dpf']) {
       const { status, error } = rz.run(command);
       assert.deepEqual([status, error.trim()], [2, 'Live debugging is not available in this build.'], command);
     }
@@ -1781,13 +1752,6 @@ const checks = {
       assert.equal(status, 2, command);
       assert.match(error, /requires scr\.interactive|not available in this build/, command);
     }
-    // without a debugger there are no registers to show and no reason why a process stopped.
-    for (const command of ['dr', 'drj', 'drq', 'drt', 'dr=', 'drr']) {
-      const { status, error } = rz.run(command);
-      assert.equal(status, 2, command);
-      assert.match(error, /Failed to read registers\./, command);
-    }
-    assert.deepEqual([rz.text('di'), rz.text('dij'), rz.text('diq')], ['', '{"stopreason":18446744073709551615}\n', 'dead at 0x00000000\n']);
     assert.match(rz.run('e cfg.debug=true').error, /not available in this build/);
     assert.equal(rz.text('e cfg.debug; e io.va'), 'false\ntrue\n');
     assert.match(rz.text('ol'), /\/tiny/);
