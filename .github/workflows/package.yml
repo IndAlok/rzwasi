@@ -54,7 +54,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-pip ninja-build libllvm19 musl-tools
+          sudo apt-get install -y python3-pip ninja-build libllvm19 musl-tools autoconf automake libtool zlib1g-dev
           pip3 install meson==1.7.0
 
       - name: Setup Emscripten
@@ -110,6 +110,16 @@ jobs:
           git checkout -q FETCH_HEAD
           cd "$GITHUB_WORKSPACE"
           python3 test-ghidra.py reports/ghidra-tests tests "$tests"
+
+      - name: Compare the plugins that are programs of their own
+        if: inputs.variant == 'full' && env.RIZIN_VERSION == steps.version.outputs.pinned
+        env:
+          RZWEB_WASM_DIR: ${{ github.workspace }}/dist
+          DRIVER: ${{ github.workspace }}/reference/full/bin/rzweb-native-session
+        run: |
+          python3 test-programs.py reports/goresym goresym
+          python3 test-programs.py reports/keystone keystone
+          python3 test-programs.py reports/retdec retdec reports/fixtures/*
 
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() && hashFiles('reports/matrix.jsonl') != '' }}

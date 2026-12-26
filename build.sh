@@ -201,6 +201,7 @@ if [ -n "$NATIVE" ]; then
         for tool in rizin rz-bin rz-asm rz-hash rz-diff rz-find rz-ax; do cp "build/binrz/$tool/$tool" "$OUTPUT_DIR/full/bin/"; done
         cp build/plugins/{librz_plugins.a,rizin.o} "$OUTPUT_DIR/full/"
         python3 "${SCRIPT_DIR}/build_plugins.py" data build "$OUTPUT_DIR/share/rizin"
+        if [ -d build/plugins/programs ]; then mkdir -p "$OUTPUT_DIR/share/rizin/plugins" && cp build/plugins/programs/* "$OUTPUT_DIR/share/rizin/plugins/"; fi
     fi
     print_success "Native programs: ${OUTPUT_DIR}"
     exit 0
@@ -348,7 +349,7 @@ python3 "${SCRIPT_DIR}/patches/edit_sources.py" --generated "$BUILD_DIR"
 # the headers that meson writes are there now, and the programs are not linked yet.
 if [ "$VARIANT" = full ]; then
     print_status "Building the plugins..."
-    CC=emcc CXX=em++ AR=emar python3 "${SCRIPT_DIR}/build_plugins.py" compile "$BUILD_DIR" "$BUILD_JOBS"
+    CC=emcc CXX=em++ AR=emar RANLIB=emranlib python3 "${SCRIPT_DIR}/build_plugins.py" compile "$BUILD_DIR" "$BUILD_JOBS"
     CC=emcc python3 "${SCRIPT_DIR}/build_plugins.py" offer "$BUILD_DIR" "$BUILD_JOBS"
 fi
 

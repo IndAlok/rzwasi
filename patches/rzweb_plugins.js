@@ -106,12 +106,19 @@ mergeInto(LibraryManager.library, {
       return wanted.map((_, at) => exports[at]);
     },
 
+    // the file that this browser can run. one that refuses a module with a tag takes the one whose exceptions are those of javascript.
+    runs(file, ending) {
+      const throws = WebAssembly.validate(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0, 13, 3, 1, 0, 0]));
+      return !throws && FS.analyzePath(`${file}-js${ending}`).exists ? `${file}-js${ending}` : file + ending;
+    },
+
     // exceptions of a module made with `-fexceptions`, for browsers whose webassembly has none. each call that can throw comes
     // through invoke_<types>. the rest does what library_exceptions.js of emscripten does, with the classes of the module.
-    exceptions(wants, imports, own) {
+    // `place` is where it runs: its exports, its memory, its stack, and the functions behind the calls.
+    exceptions(wants, { own, bytes, words, stack, dials: dialed }) {
       const calls = wants.filter(({ module: from, name }) => from == 'env' && name.startsWith('invoke_')).map(({ name }) => name);
       if (!calls.length) return {};
-      const thrown = new Error('an exception of c++ was not caught'), stack = wasmExports['__stack_pointer'], caught = [];
+      const thrown = new Error('an exception of c++ was not caught'), caught = [];
       let last = 0, uncaught = 0;
       // the header in front of each exception, struct __cxa_exception.
       const word = (exception, at) => (exception - 24 + at) >>> 2, byte = (exception, at) => (exception - 24 + at) >>> 0;
@@ -120,14 +127,14 @@ mergeInto(LibraryManager.library, {
         last = exception;
         throw thrown;
       };
-      const pointer = (exception) => own().__cxa_is_pointer_type(HEAPU32[word(exception, TYPE)]) ? HEAPU32[exception >>> 2]
-        : HEAPU32[word(exception, ADJUSTED)] || exception;
+      const pointer = (exception) => own().__cxa_is_pointer_type(words()[word(exception, TYPE)]) ? words()[exception >>> 2]
+        : words()[word(exception, ADJUSTED)] || exception;
       const again = () => {
         const exception = caught.pop();
-        if (!HEAPU8[byte(exception, AGAIN)]) {
+        if (!bytes()[byte(exception, AGAIN)]) {
           caught.push(exception);
-          HEAPU8[byte(exception, AGAIN)] = 1;
-          HEAPU8[byte(exception, CAUGHT)] = 0;
+          bytes()[byte(exception, AGAIN)] = 1;
+          bytes()[byte(exception, CAUGHT)] = 0;
           uncaught++;
         }
         raise(exception);
@@ -135,17 +142,17 @@ mergeInto(LibraryManager.library, {
       const match = (...kinds) => {
         own().setTempRet0(0);
         if (!last) return 0;
-        HEAPU32[word(last, ADJUSTED)] = last;
-        const type = HEAPU32[word(last, TYPE)];
+        words()[word(last, ADJUSTED)] = last;
+        const type = words()[word(last, TYPE)];
         own().setTempRet0(type && kinds.find((kind) => !kind || kind >>> 0 == type || own().__cxa_can_catch(kind, type, last - 24 + ADJUSTED)) || type);
         return last;
       };
       const found = {
         llvm_eh_typeid_for: (type) => type,
         __cxa_throw(exception, type, destructor) {
-          HEAPU32[word(exception, ADJUSTED)] = 0;
-          HEAPU32[word(exception, TYPE)] = type;
-          HEAPU32[word(exception, DESTRUCTOR)] = destructor;
+          words()[word(exception, ADJUSTED)] = 0;
+          words()[word(exception, TYPE)] = type;
+          words()[word(exception, DESTRUCTOR)] = destructor;
           uncaught++;
           raise(exception);
         },
@@ -153,13 +160,13 @@ mergeInto(LibraryManager.library, {
         __cxa_rethrow_primary_exception(exception) {
           if (!exception) return;
           caught.push(exception);
-          HEAPU8[byte(exception, AGAIN)] = 1;
+          bytes()[byte(exception, AGAIN)] = 1;
           again();
         },
         __cxa_begin_catch(exception) {
-          if (!HEAPU8[byte(exception, CAUGHT)]) uncaught--;
-          HEAPU8[byte(exception, CAUGHT)] = 1;
-          HEAPU8[byte(exception, AGAIN)] = 0;
+          if (!bytes()[byte(exception, CAUGHT)]) uncaught--;
+          bytes()[byte(exception, CAUGHT)] = 1;
+          bytes()[byte(exception, AGAIN)] = 0;
           caught.push(exception);
           own().__cxa_increment_exception_refcount(exception);
           return pointer(exception);
@@ -177,11 +184,12 @@ mergeInto(LibraryManager.library, {
           return exception;
         },
         __resumeException: (exception) => raise(last || exception),
+        _emscripten_throw_longjmp: () => { throw thrown; },
       };
       for (const { name } of wants) if (name.startsWith('__cxa_find_matching_catch_')) found[name] = match;
-      const dials = Plugins.bridge(calls.map((name) => ({ type: imports[`env.${name}`] })));
+      const dials = dialed(calls);
       calls.forEach((name, at) => {
-        const nothing = imports[`env.${name}`].gives[0] == 0x7e ? BigInt(0) : 0;
+        const nothing = name[7] == 'j' ? BigInt(0) : 0;
         found[name] = (...values) => {
           const before = stack.value;
           try {
@@ -228,7 +236,10 @@ mergeInto(LibraryManager.library, {
       const weak = about.weak || new Set();
       const given = {
         memory: wasmMemory, __indirect_function_table: wasmTable, __stack_pointer: wasmExports['__stack_pointer'],
-        ...Plugins.exceptions(wants, imports, () => instance.exports),
+        ...(own.has('setThrew') ? Plugins.exceptions(wants, {
+          own: () => instance.exports, bytes: () => HEAPU8, words: () => HEAPU32, stack: wasmExports['__stack_pointer'],
+          dials: (calls) => Plugins.bridge(calls.map((name) => ({ type: imports[`env.${name}`] }))),
+        }) : {}),
       };
       const missing = wants.filter(({ module: from, name, kind }) => {
         if (from == 'GOT.mem' || from == 'GOT.func') return !(name in given) && !own.has(name) && !Plugins.offers.has(name) && !weak.has(name);
@@ -257,6 +268,8 @@ mergeInto(LibraryManager.library, {
         else if (own.has(name)) given[name] = (...values) => instance.exports[name](...values);
         else given[name] = () => { throw new Error(`${name} is missing`); };
       }
+      // from here on its code can change the memory of the engine, for every later session too.
+      if (!partly) Module['linkedPlugins'] = (Module['linkedPlugins'] || []).concat(path);
       const instance = new WebAssembly.Instance(module, { env: given, ...places });
       const plugin = { path, bytes: partly ? [] : bytes, exports: instance.exports, types: exports, base, known: {} };
       for (const from in places) {
@@ -300,9 +313,7 @@ mergeInto(LibraryManager.library, {
     name = UTF8ToString(name);
     try {
       const file = `/usr/local/share/rizin/plugins/${name}`;
-      // a module with a tag. a browser that refuses it takes the file whose exceptions are those of javascript.
-      const throws = WebAssembly.validate(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0, 13, 3, 1, 0, 0]));
-      if (!Plugins.later[name]) Plugins.later[name] = Plugins.open(!throws && FS.analyzePath(`${file}-js.so`).exists ? `${file}-js.so` : `${file}.so`, names, addresses, true);
+      if (!Plugins.later[name]) Plugins.later[name] = Plugins.open(Plugins.runs(file, '.so'), names, addresses, true);
       return Plugins.later[name];
     } catch (e) {
       return Plugins.fail(typeof e == 'string' ? e : e.message);
