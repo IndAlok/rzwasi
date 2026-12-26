@@ -1475,6 +1475,11 @@ const checks = {
     }
     rz.text('wc-*; e io.cache=false; /Rg');
     assert.equal(rz.text('e io.cache').trim(), 'false');
+    // mov byte [rdi], 77; add byte [rdi], 1; ret. the second gadget begins behind the first write.
+    rz.raw('/kept', Uint8Array.from([0xc6, 7, 77, 0x80, 7, 1, 0xc3, ...Array(57).fill(0)]), 'x86', 64, '0x1000');
+    const written = address => rz.text(`/Rg ${address}`).match(/Initial Value: \w+ New Value: \w+/g);
+    assert.deepEqual(written('0x1000'), ['Initial Value: 0xff New Value: 0x4d', 'Initial Value: 0x4d New Value: 0x4e'], 'an instruction reads what the one before it wrote');
+    assert.deepEqual(written('0x1003'), ['Initial Value: 0xff New Value: 0x0'], 'a gadget reads nothing that another one wrote');
     // struct a { virtual int f(int) { return 1; } };
     // struct b : a { int f(int x) override { return x; } };
     // int g(int n) { b m; a *p = &m; return p->f(n); }
@@ -2950,6 +2955,11 @@ const checks = {
     const before = [rz.text('flj'), rz.text('CClj')];
     rz.text('Ps /device.rzdb; f-*; CC-*; Po /device.rzdb');
     assert.deepEqual([rz.text('flj'), rz.text('CClj')], before);
+    refused(file(timer.replace('<dim>2<', '<dim>900000<').replace('COUNT', 'C'.repeat(5000))), /take more than 256 MiB/);
+    const at = '<addressOffset>0</addressOffset>';
+    const twice = (level) => `<cluster><name>L${level}</name>${at}${`<cluster${level ? ` derivedFrom="L${level - 1}"` : ''}><name>X</name>${at}</cluster>`.repeat(2)}</cluster>`;
+    const levels = Array.from({ length: 31 }, (_, level) => twice(level)).join('');
+    refused(file(timer.replace('</registers>', `${levels}<register derivedFrom="L30${'.X'.repeat(31)}.Y"><name>LAST</name>${at}</register></registers>`)), /fits too many places/);
   },
   'jsdec/x86'(rz) { decompile(rz, 'x86', 0, x86); },
   'jsdec/ppc'(rz) { decompile(rz, 'ppc', 1, powerpc); },
@@ -2967,6 +2977,14 @@ const checks = {
     assert.match(rz.text('pdd @ sym.go'), /eax = step \(/);
     rz.text('afn loc.imp.one @ 0x200');
     assert.match(rz.text('pdd @ sym.go'), /eax = one \(/);
+  },
+  // lea rax, [rip + 0x100]; mov ecx, [rip + 0x100]; ret.
+  'jsdec/data-names'(rz) {
+    rz.raw('/data', [0x48, 0x8d, 0x05, 0, 1, 0, 0, 0x8b, 0x0d, 0, 1, 0, 0, 0xc3, ...Array(0x200).fill(0)], 'x86', 64, '0x1000');
+    rz.text('af; f table 4 @ 0x1107; f count 4 @ 0x110d');
+    const named = rz.text('pdd');
+    assert.match(named, /rax = table;/);
+    assert.match(named, /ecx = .*\bcount\b/);
   },
   // the script takes seconds for a large function.
   'jsdec/stop'(rz) {
