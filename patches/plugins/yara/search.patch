@@ -1,0 +1,608 @@
+diff --git a/src/yara_parser.c b/src/yara_parser.c
+index 150ace7..e7e7ac8 100644
+--- a/src/yara_parser.c
++++ b/src/yara_parser.c
+@@ -7,16 +7,17 @@
+  * Rizin wrapper around libyara for parsing and applying rules
+  */
+ 
+-#define YARA_BUFFER_SIZE (1024 * 1024)
+-
+ typedef struct yara_rz_io_t {
+-	RzCore *core;
+-	ut64 offset;
+ 	ut8 *buffer;
+-	ut64 buffer_size;
+ 	YR_MEMORY_BLOCK block;
+ } YaraRzIO;
+ 
++typedef struct yara_rz_search_t {
++	RzCore *core;
++	RzList /*<RzYaraMatch *>*/ *matches;
++	bool no_memory;
++} YaraRzSearch;
++
+ RZ_API void rz_yara_rules_free(RZ_NULLABLE RzYaraRules *rules) {
+ 	if (!rules) {
+ 		return;
+@@ -66,7 +67,7 @@ RZ_API RZ_OWN RzYaraRules *rz_yara_compiler_get_rules_and_free(RZ_NULLABLE RzYar
+ 
+ RZ_API bool rz_yara_compiler_parse_string(RZ_NONNULL RzYaraCompiler *compiler, RZ_NONNULL const char *string) {
+ 	rz_return_val_if_fail(compiler && RZ_STR_ISNOTEMPTY(string), false);
+-	return yr_compiler_add_string(compiler, string, NULL) != ERROR_SUCCESS;
++	return yr_compiler_add_string(compiler, string, NULL) == ERROR_SUCCESS;
+ }
+ 
+ RZ_API bool rz_yara_compiler_parse_file(RZ_NONNULL RzYaraCompiler *compiler, RZ_NONNULL const char *filename) {
+@@ -74,11 +75,11 @@ RZ_API bool rz_yara_compiler_parse_file(RZ_NONNULL RzYaraCompiler *compiler, RZ_
+ 	bool ret = true;
+ 	FILE *fd = rz_sys_fopen(filename, "rb");
+ 	if (!fd) {
+-		YARA_ERROR("'%s' does not exists\n", filename);
++		YARA_ERROR("'%s' cannot be opened\n", filename);
+ 		return false;
+ 	}
+-	const char *basename = rz_file_basename(filename);
+-	if (yr_compiler_add_file(compiler, fd, NULL, basename) != ERROR_SUCCESS) {
++	// an include is searched beside the file that names it.
++	if (yr_compiler_add_file(compiler, fd, NULL, filename) != ERROR_SUCCESS) {
+ 		ret = false;
+ 	}
+ 	fclose(fd);
+@@ -92,7 +93,8 @@ RZ_API RZ_OWN RzYaraScanner *rz_yara_scanner_new(RZ_NONNULL RzYaraRules *rules,
+ 		YARA_ERROR("Cannot allocate yara scanner\n");
+ 		return NULL;
+ 	}
+-	int flags = SCAN_FLAGS_REPORT_RULES_MATCHING;
++	// the file lies in our own memory, no signal of a mapped file can come.
++	int flags = SCAN_FLAGS_REPORT_RULES_MATCHING | SCAN_FLAGS_NO_TRYCATCH;
+ 	if (fast_mode) {
+ 		flags |= SCAN_FLAGS_FAST_MODE;
+ 	}
+@@ -113,69 +115,84 @@ static void yara_match_free(RzYaraMatch *ym) {
+ 		return;
+ 	}
+ 	free(ym->rule);
++	free(ym->string);
+ 	free(ym);
+ }
+ 
+-static RzYaraMatch *yara_match_new(YR_RULE *rule, YR_STRING *string, YR_MATCH *match) {
++// a rule that matches without a string concerns the whole file and is shown at its start.
++static RzYaraMatch *yara_match_new(YR_RULE *rule, RZ_NULLABLE YR_STRING *string, RZ_NULLABLE YR_MATCH *match) {
+ 	RzYaraMatch *ym = RZ_NEW0(RzYaraMatch);
+ 	if (!ym) {
+ 		return NULL;
+ 	}
+-	ym->offset = match->base + match->offset;
+-	ym->size = match->match_length;
+-	ym->string = strdup(string->identifier);
+-	ym->rule = strdup(rule->identifier);
+-	if (!ym->rule || !ym->string) {
++	ym->offset = match ? match->base + match->offset : 0;
++	ym->size = match ? match->match_length : 1;
++	ym->string = string ? rz_str_dup(string->identifier) : NULL;
++	ym->rule = rz_str_dup(rule->identifier);
++	if (!ym->rule || (string && !ym->string)) {
+ 		yara_match_free(ym);
+ 		return NULL;
+ 	}
+ 	return ym;
+ }
+ 
+-static int yara_scanner_add_match_to_list(YR_SCAN_CONTEXT *context, int msg_type, void *data, void *cb_data) {
++static bool yara_add_match(YaraRzSearch *search, YR_RULE *rule, YR_STRING *string, YR_MATCH *match) {
++	RzYaraMatch *ym = yara_match_new(rule, string, match);
++	if (!ym || !rz_list_append(search->matches, ym)) {
++		yara_match_free(ym);
++		search->no_memory = true;
++		return false;
++	}
++	return true;
++}
++
++static int yara_scanner_message(YR_SCAN_CONTEXT *context, int msg_type, void *data, void *cb_data) {
++	YaraRzSearch *search = (YaraRzSearch *)cb_data;
+ 	YR_MATCH *match;
+ 	YR_STRING *string;
+ 	YR_RULE *rule;
+-	RzYaraMatch *ym;
+-	RzList *matches = (RzList *)cb_data;
+-	if (msg_type == CALLBACK_MSG_RULE_MATCHING) {
++	bool placed = false;
++	switch (msg_type) {
++	case CALLBACK_MSG_RULE_MATCHING:
+ 		rule = (YR_RULE *)data;
+ 		yr_rule_strings_foreach(rule, string) {
+ 			yr_string_matches_foreach(context, string, match) {
+-				ym = yara_match_new(rule, string, match);
+-				if (!ym || !rz_list_append(matches, ym)) {
+-					yara_match_free(ym);
++				placed = true;
++				if (!yara_add_match(search, rule, string, match)) {
+ 					return CALLBACK_ABORT;
+ 				}
+ 			}
+ 		}
++		if (!placed && !yara_add_match(search, rule, NULL, NULL)) {
++			return CALLBACK_ABORT;
++		}
++		break;
++	case CALLBACK_MSG_TOO_MANY_MATCHES:
++		string = (YR_STRING *)data;
++		YARA_WARN("%s of rule %s has too many matches, only the first %d count\n", string->identifier,
++			context->rules->rules_table[string->rule_idx].identifier, YR_MAX_STRING_MATCHES);
++		break;
++	case CALLBACK_MSG_CONSOLE_LOG:
++		rz_cons_printf(search->core->cons, "%s\n", (const char *)data);
++		break;
++	default:
++		break;
+ 	}
+ 	return CALLBACK_CONTINUE;
+ }
+ 
+-static YR_MEMORY_BLOCK *yara_rz_io_next_block(YR_MEMORY_BLOCK_ITERATOR *iterator) {
++static YR_MEMORY_BLOCK *yara_rz_io_get_first_block(YR_MEMORY_BLOCK_ITERATOR *iterator) {
+ 	YaraRzIO *yio = (YaraRzIO *)iterator->context;
+-	int read = rz_io_pread_at(yio->core->io, yio->offset, yio->buffer, YARA_BUFFER_SIZE);
+-	if (read < 1) {
+-		return NULL;
+-	} else {
+-		yio->block.base = yio->offset;
+-		yio->block.size = read;
+-		yio->offset += read;
+-	}
+ 	return &yio->block;
+ }
+ 
+-static YR_MEMORY_BLOCK *yara_rz_io_get_first_block(YR_MEMORY_BLOCK_ITERATOR *iterator) {
+-	YaraRzIO *yio = (YaraRzIO *)iterator->context;
+-	yio->offset = 0;
+-	yio->block.base = 0;
+-	return yara_rz_io_next_block(iterator);
++static YR_MEMORY_BLOCK *yara_rz_io_next_block(YR_MEMORY_BLOCK_ITERATOR *iterator) {
++	return NULL;
+ }
+ 
+ static uint64_t yara_rz_io_file_size(YR_MEMORY_BLOCK_ITERATOR *iterator) {
+ 	YaraRzIO *yio = (YaraRzIO *)iterator->context;
+-	return rz_io_size(yio->core->io);
++	return yio->block.size;
+ }
+ 
+ static const uint8_t *yara_rz_io_fetch_block(YR_MEMORY_BLOCK *block) {
+@@ -183,34 +200,84 @@ static const uint8_t *yara_rz_io_fetch_block(YR_MEMORY_BLOCK *block) {
+ 	return yio->buffer;
+ }
+ 
+-RZ_API RzList /*<RzYaraMatch *>*/ *rz_yara_scanner_search(RZ_NONNULL RzYaraScanner *scanner, RZ_NONNULL RzCore *core) {
++static bool yara_rz_io_stopped(void *user) {
++	return rz_interrupt_is_breaked((RzInterrupt *)user);
++}
++
++/**
++ * Reads the whole file, because a match can lie anywhere and the modules read headers, tables and hashes of all of it.
++ */
++static bool yara_rz_io_read(YaraRzIO *yio, RzCore *core) {
++	ut64 size = rz_io_size(core->io);
++	if (!size) {
++		YARA_ERROR("there are no bytes to search, open a file first\n");
++		return false;
++	}
++	yio->buffer = size < SIZE_MAX ? malloc(size) : NULL;
++	if (!yio->buffer) {
++		YARA_ERROR("the %" PFMT64u " bytes of the file do not fit into the memory\n", size);
++		return false;
++	}
++	ut64 done = 0;
++	while (done < size) {
++		if (rz_interrupt_is_breaked(core->intr)) {
++			YARA_ERROR("the search was stopped\n");
++			return false;
++		}
++		int read = rz_io_pread_at(core->io, done, yio->buffer + done, RZ_MIN(size - done, 1 << 24));
++		if (read < 1) {
++			YARA_ERROR("cannot read the file at 0x%" PFMT64x "\n", done);
++			return false;
++		}
++		done += read;
++	}
++	yio->block.size = size;
++	yio->block.context = yio;
++	yio->block.fetch_data = yara_rz_io_fetch_block;
++	return true;
++}
++
++/**
++ * \return the matches, or NULL when the search did not reach its end. the reason is printed then.
++ */
++RZ_API RZ_OWN RzList /*<RzYaraMatch *>*/ *rz_yara_scanner_search(RZ_NONNULL RzYaraScanner *scanner, RZ_NONNULL RzCore *core) {
+ 	rz_return_val_if_fail(scanner && core, NULL);
+-	YR_MEMORY_BLOCK_ITERATOR it = { 0 };
+ 	YaraRzIO yio = { 0 };
+-	RzList *matches = rz_list_newf((RzListFree)yara_match_free);
+-	if (!matches) {
++	YaraRzSearch search = { core, rz_list_newf((RzListFree)yara_match_free), false };
++	if (!search.matches) {
+ 		YARA_ERROR("Cannot allocate yara matches list\n");
+ 		return NULL;
+ 	}
++	YR_MEMORY_BLOCK_ITERATOR it = {
++		.context = &yio,
++		.last_error = ERROR_SUCCESS,
++		.first = yara_rz_io_get_first_block,
++		.next = yara_rz_io_next_block,
++		.file_size = yara_rz_io_file_size,
++	};
+ 
+-	ut8 *buffer = malloc(YARA_BUFFER_SIZE);
+-	if (!buffer) {
+-		YARA_ERROR("Cannot allocate memory buffer\n");
++	bool found = false;
++	rz_interrupt_break_push(core->intr, NULL, NULL);
++	if (yara_rz_io_read(&yio, core)) {
++		yr_scanner_set_callback(scanner, yara_scanner_message, &search);
++		yr_scanner_set_stop(scanner, yara_rz_io_stopped, core->intr);
++		int result = yr_scanner_scan_mem_blocks(scanner, &it);
++		found = result == ERROR_SUCCESS;
++		if (result == ERROR_SCAN_STOPPED) {
++			YARA_ERROR("the search was stopped\n");
++		} else if (result == ERROR_SCAN_TIMEOUT) {
++			YARA_ERROR("the search took longer than " RZ_YARA_CFG_TIMEOUT " allows\n");
++		} else if (result == ERROR_INSUFFICIENT_MEMORY || search.no_memory) {
++			YARA_ERROR("there is not enough memory for the search\n");
++		} else if (!found) {
++			YARA_ERROR("the search failed with the error %d of yara\n", result);
++		}
++	}
++	rz_interrupt_break_pop(core->intr);
++	free(yio.buffer);
++	if (!found) {
++		rz_list_free(search.matches);
+ 		return NULL;
+ 	}
+-	yio.core = core;
+-	yio.buffer = buffer;
+-	yio.block.context = &yio;
+-	yio.block.fetch_data = yara_rz_io_fetch_block;
+-	it.context = &yio;
+-	it.last_error = ERROR_SUCCESS;
+-	it.first = yara_rz_io_get_first_block;
+-	it.next = yara_rz_io_next_block;
+-	it.file_size = yara_rz_io_file_size;
+-
+-	yr_scanner_set_callback(scanner, yara_scanner_add_match_to_list, matches);
+-	yr_scanner_scan_mem_blocks(scanner, &it);
+-	yr_scanner_set_callback(scanner, NULL, NULL);
+-	free(buffer);
+-	return matches;
+-}
+\ No newline at end of file
++	return search.matches;
++}
+diff --git a/src/yara_plugin.c b/src/yara_plugin.c
+index fe4fff7..3998ed3 100644
+--- a/src/yara_plugin.c
++++ b/src/yara_plugin.c
+@@ -397,73 +397,63 @@ static void yara_add_match_flag(RzCore *core, const RzYaraMatch *match) {
+ 		mem_loc = "pa";
+ 		offset = match->offset;
+ 	}
+-	char *flagname = rz_str_newf(RZ_YARA_FLAG_PREFIX_MATCH "%s.%s_%s_%" PFMT64x, mem_loc, match->rule, match->string + 1, offset);
++	char *flagname = match->string
++		? rz_str_newf(RZ_YARA_FLAG_PREFIX_MATCH "%s.%s_%s_%" PFMT64x, mem_loc, match->rule, match->string + 1, offset)
++		: rz_str_newf(RZ_YARA_FLAG_PREFIX_MATCH "%s.%s_%" PFMT64x, mem_loc, match->rule, offset);
+ 	rz_flag_space_push(core->flags, RZ_YARA_FLAG_SPACE_MATCH);
+ 	rz_flag_set(core->flags, flagname, offset, match->size);
+ 	rz_flag_space_pop(core->flags);
+ 	free(flagname);
+ }
+ 
+-RZ_IPI RzCmdStatus yara_command_load_handler(RzCore *core, int argc, const char **argv) {
+-	RzYaraMatch *ym = NULL;
+-	int timeout_secs = 0;
+-	RzList *matches = NULL;
+-	RzListIter *it = NULL;
+-	RzYaraRules *rules = NULL;
+-	RzYaraScanner *scanner = NULL;
+-	RzYaraCompiler *comp = NULL;
+-	bool fast_mode = false;
+-
+-	comp = rz_yara_compiler_new(yara_command_load_error, NULL);
+-	if (!comp || !rz_yara_compiler_parse_file(comp, argv[1])) {
+-		rz_warn_if_reached();
+-		rz_yara_compiler_free(comp);
+-		return RZ_CMD_STATUS_ERROR;
+-	}
+-
+-	fast_mode = rz_config_get_b(core->config, RZ_YARA_CFG_FASTMODE);
+-	timeout_secs = rz_config_get_i(core->config, RZ_YARA_CFG_TIMEOUT);
++static RzCmdStatus yara_apply_rules(RzCore *core, RZ_OWN RzYaraCompiler *comp) {
++	bool fast_mode = rz_config_get_b(core->config, RZ_YARA_CFG_FASTMODE);
++	int timeout_secs = rz_config_get_i(core->config, RZ_YARA_CFG_TIMEOUT);
+ 	if (timeout_secs < 1) {
+ 		YARA_WARN(RZ_YARA_CFG_TIMEOUT " is set to an invalid number. using 5min timeout.\n");
+-		// timeout 5 Mins
+-		timeout_secs = 5 * 60;
++		timeout_secs = YARA_CFG_TIMEOUT_DFLT;
+ 	}
+-	rules = rz_yara_compiler_get_rules_and_free(comp);
+-	scanner = rz_yara_scanner_new(rules, timeout_secs, fast_mode);
+-	if (!scanner) {
+-		rz_warn_if_reached();
+-		rz_yara_rules_free(rules);
+-		return RZ_CMD_STATUS_ERROR;
+-	}
+-
+-	matches = rz_yara_scanner_search(scanner, core);
++	RzYaraRules *rules = rz_yara_compiler_get_rules_and_free(comp);
++	RzYaraScanner *scanner = rules ? rz_yara_scanner_new(rules, timeout_secs, fast_mode) : NULL;
++	RzList *matches = scanner ? rz_yara_scanner_search(scanner, core) : NULL;
+ 	rz_yara_scanner_free(scanner);
+ 	rz_yara_rules_free(rules);
+-
++	if (!matches) {
++		return RZ_CMD_STATUS_ERROR;
++	}
++	RzYaraMatch *ym;
++	RzListIter *it;
+ 	rz_list_foreach (matches, it, ym) {
+ 		yara_add_match_flag(core, ym);
+ 	}
+ 	rz_cons_printf(core->cons, "%u matches (check yaraM)\n", rz_list_length(matches));
+ 	rz_list_free(matches);
++	return RZ_CMD_STATUS_OK;
++}
++
++RZ_IPI RzCmdStatus yara_command_load_handler(RzCore *core, int argc, const char **argv) {
++	RzYaraCompiler *comp = rz_yara_compiler_new(yara_command_load_error, NULL);
++	if (!comp || !rz_yara_compiler_parse_file(comp, argv[1])) {
++		rz_yara_compiler_free(comp);
++		return RZ_CMD_STATUS_ERROR;
++	}
++	return yara_apply_rules(core, comp);
++}
+ 
+-	return matches ? RZ_CMD_STATUS_OK : RZ_CMD_STATUS_ERROR;
++static int yara_compare_names(const char *a, const char *b, void *user) {
++	return strcmp(a, b);
+ }
+ 
+ RZ_IPI RzCmdStatus yara_command_folder_handler(RzCore *core, int argc, const char **argv) {
+-	RzYaraMatch *ym = NULL;
+ 	const char *element = NULL;
+ 	const char *ext = NULL;
+ 	int dir_depth = 0;
+ 	ut32 loaded = 0;
+-	int timeout_secs = 0;
+ 	RzList *list = NULL;
+ 	RzList *extensions = NULL;
+ 	RzListIter *it = NULL;
+ 	RzListIter *it2 = NULL;
+-	RzYaraRules *rules = NULL;
+-	RzYaraScanner *scanner = NULL;
+ 	RzYaraCompiler *comp = NULL;
+-	bool fast_mode = false;
+ 	char path[1024];
+ 
+ 	if (!rz_file_is_directory(argv[1])) {
+@@ -476,13 +466,6 @@ RZ_IPI RzCmdStatus yara_command_folder_handler(RzCore *core, int argc, const cha
+ 	if (RZ_STR_ISEMPTY(ext)) {
+ 		ext = YARA_CFG_EXTENSIONS_DFLT;
+ 	}
+-	fast_mode = rz_config_get_b(core->config, RZ_YARA_CFG_FASTMODE);
+-	timeout_secs = rz_config_get_i(core->config, RZ_YARA_CFG_TIMEOUT);
+-	if (timeout_secs < 1) {
+-		YARA_WARN(RZ_YARA_CFG_TIMEOUT " is set to an invalid number. using 5min timeout.\n");
+-		// timeout 5 Mins
+-		timeout_secs = 5 * 60;
+-	}
+ 
+ 	extensions = rz_str_split_duplist(ext, ",", true);
+ 	if (!extensions) {
+@@ -506,6 +489,8 @@ RZ_IPI RzCmdStatus yara_command_folder_handler(RzCore *core, int argc, const cha
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+ 
++	// the same order on every computer.
++	rz_list_sort(list, (RzListComparator)yara_compare_names, NULL);
+ 	rz_list_foreach (list, it, element) {
+ 		rz_list_foreach (extensions, it2, ext) {
+ 			if (!rz_str_endswith(element, ext)) {
+@@ -531,25 +516,7 @@ RZ_IPI RzCmdStatus yara_command_folder_handler(RzCore *core, int argc, const cha
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+ 
+-	rules = rz_yara_compiler_get_rules_and_free(comp);
+-	scanner = rz_yara_scanner_new(rules, timeout_secs, fast_mode);
+-	if (!scanner) {
+-		rz_warn_if_reached();
+-		rz_yara_rules_free(rules);
+-		return RZ_CMD_STATUS_ERROR;
+-	}
+-
+-	list = rz_yara_scanner_search(scanner, core);
+-	rz_yara_scanner_free(scanner);
+-	rz_yara_rules_free(rules);
+-
+-	rz_list_foreach (list, it, ym) {
+-		yara_add_match_flag(core, ym);
+-	}
+-	rz_cons_printf(core->cons, "%u matches (check yaraM)\n", rz_list_length(list));
+-	rz_list_free(list);
+-
+-	return list ? RZ_CMD_STATUS_OK : RZ_CMD_STATUS_ERROR;
++	return yara_apply_rules(core, comp);
+ }
+ 
+ static inline RzYaraMeta *get_yara_metadata(RzCore *core) {
+@@ -629,10 +596,10 @@ RZ_IPI RzCmdStatus yara_command_matches_handler(RzCore *core, int argc, const ch
+ 	RzCmdStatus res = RZ_CMD_STATUS_OK;
+ 	switch (state->mode) {
+ 	case RZ_OUTPUT_MODE_STANDARD:
+-		rz_flag_foreach_glob(core->flags, RZ_YARA_FLAG_SPACE_MATCH, (RzFlagItemCb)yara_flag_list_standard, NULL);
++		rz_flag_foreach_glob(core->flags, RZ_YARA_FLAG_SPACE_MATCH, (RzFlagItemCb)yara_flag_list_standard, core->cons);
+ 		break;
+ 	case RZ_OUTPUT_MODE_QUIET:
+-		rz_flag_foreach_glob(core->flags, RZ_YARA_FLAG_SPACE_MATCH, (RzFlagItemCb)yara_flag_list_quiet, NULL);
++		rz_flag_foreach_glob(core->flags, RZ_YARA_FLAG_SPACE_MATCH, (RzFlagItemCb)yara_flag_list_quiet, core->cons);
+ 		break;
+ 	case RZ_OUTPUT_MODE_JSON:
+ 		pj_a(state->d.pj);
+diff --git a/subprojects/yara/libyara/exception.h b/subprojects/yara/libyara/exception.h
+index 4de8cad..7f3f439 100644
+--- a/subprojects/yara/libyara/exception.h
++++ b/subprojects/yara/libyara/exception.h
+@@ -40,7 +40,16 @@ typedef struct {
+ } jumpinfo;
+ 
+ 
+-#if _WIN32 || __CYGWIN__
++#if defined(__EMSCRIPTEN__)
++
++// WebAssembly has no signals, a bad access ends the program.
++#define YR_TRYCATCH(_do_, _try_clause_, _catch_clause_) \
++  do                                                    \
++  {                                                     \
++    _try_clause_                                        \
++  } while (0)
++
++#elif _WIN32 || __CYGWIN__
+ 
+ #include <windows.h>
+ 
+diff --git a/subprojects/yara/libyara/exec.c b/subprojects/yara/libyara/exec.c
+index f324eb8..66997d4 100644
+--- a/subprojects/yara/libyara/exec.c
++++ b/subprojects/yara/libyara/exec.c
+@@ -2352,14 +2352,20 @@ int yr_execute_code(YR_SCAN_CONTEXT* context)
+       assert(false);
+     }
+ 
+-    // Check for timeout every 100 instruction cycles. If timeout == 0 it means
+-    // no timeout at all.
++    // Check for a stop and for timeout every 100 instruction cycles. If
++    // timeout == 0 it means no timeout at all.
+ 
+-    if (context->timeout > 0ULL && ++cycle == 100)
++    if ((context->stop != NULL || context->timeout > 0ULL) && ++cycle == 100)
+     {
++      if (context->stop != NULL && context->stop(context->stop_user_data))
++      {
++        result = ERROR_SCAN_STOPPED;
++        stop = true;
++      }
++
+       elapsed_time = yr_stopwatch_elapsed_ns(&context->stopwatch);
+ 
+-      if (elapsed_time > context->timeout)
++      if (!stop && context->timeout > 0ULL && elapsed_time > context->timeout)
+       {
+ #ifdef YR_PROFILING_ENABLED
+         context->profiling_info[current_rule_idx].exec_time +=
+diff --git a/subprojects/yara/libyara/include/yara/error.h b/subprojects/yara/libyara/include/yara/error.h
+index 42f3a3f..98e8bca 100644
+--- a/subprojects/yara/libyara/include/yara/error.h
++++ b/subprojects/yara/libyara/include/yara/error.h
+@@ -111,6 +111,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ #define ERROR_INVALID_VALUE                  64
+ #define ERROR_TOO_SLOW_SCANNING              65
+ #define ERROR_UNKNOWN_ESCAPE_SEQUENCE        66
++#define ERROR_SCAN_STOPPED                   67
+ 
+ #define GOTO_EXIT_ON_ERROR(x)    \
+   {                              \
+diff --git a/subprojects/yara/libyara/include/yara/scanner.h b/subprojects/yara/libyara/include/yara/scanner.h
+index 070a86b..47368da 100644
+--- a/subprojects/yara/libyara/include/yara/scanner.h
++++ b/subprojects/yara/libyara/include/yara/scanner.h
+@@ -47,6 +47,11 @@ YR_API void yr_scanner_set_callback(
+ 
+ YR_API void yr_scanner_set_timeout(YR_SCANNER* scanner, int timeout);
+ 
++YR_API void yr_scanner_set_stop(
++    YR_SCANNER* scanner,
++    bool (*stop)(void* user_data),
++    void* user_data);
++
+ YR_API void yr_scanner_set_flags(YR_SCANNER* scanner, int flags);
+ 
+ YR_API int yr_scanner_define_integer_variable(
+diff --git a/subprojects/yara/libyara/include/yara/types.h b/subprojects/yara/libyara/include/yara/types.h
+index 36aac97..995f202 100644
+--- a/subprojects/yara/libyara/include/yara/types.h
++++ b/subprojects/yara/libyara/include/yara/types.h
+@@ -771,6 +771,11 @@ struct YR_SCAN_CONTEXT
+   // Scan timeout in nanoseconds.
+   uint64_t timeout;
+ 
++  // Asked during the scan, which ends with ERROR_SCAN_STOPPED when it returns
++  // true. NULL when nobody can stop the scan.
++  bool (*stop)(void* user_data);
++  void* stop_user_data;
++
+   // Pointer to user-provided data passed to the callback function.
+   void* user_data;
+ 
+diff --git a/subprojects/yara/libyara/libyara.c b/subprojects/yara/libyara/libyara.c
+index f8331f2..c3f989f 100644
+--- a/subprojects/yara/libyara/libyara.c
++++ b/subprojects/yara/libyara/libyara.c
+@@ -165,6 +165,7 @@ char *yr_debug_error_as_string(int error)
+   case ERROR_WRONG_TYPE                    : s = "ERROR_WRONG_TYPE"                    ; break;
+   case ERROR_EXEC_STACK_OVERFLOW           : s = "ERROR_EXEC_STACK_OVERFLOW"           ; break;
+   case ERROR_SCAN_TIMEOUT                  : s = "ERROR_SCAN_TIMEOUT"                  ; break;
++  case ERROR_SCAN_STOPPED                  : s = "ERROR_SCAN_STOPPED"                  ; break;
+   case ERROR_CALLBACK_ERROR                : s = "ERROR_CALLBACK_ERROR"                ; break;
+   case ERROR_INVALID_ARGUMENT              : s = "ERROR_INVALID_ARGUMENT"              ; break;
+   case ERROR_TOO_MANY_MATCHES              : s = "ERROR_TOO_MANY_MATCHES"              ; break;
+diff --git a/subprojects/yara/libyara/scanner.c b/subprojects/yara/libyara/scanner.c
+index 3667561..e0a07f8 100644
+--- a/subprojects/yara/libyara/scanner.c
++++ b/subprojects/yara/libyara/scanner.c
+@@ -66,6 +66,7 @@ static int _yr_scanner_scan_mem_block(
+   YR_AC_TRANSITION transition;
+ 
+   size_t i = 0;
++  size_t verified = 0;
+   uint32_t state = YR_AC_ROOT_STATE;
+   uint16_t index;
+   YR_STRING* report_string = NULL;
+@@ -73,9 +74,18 @@ static int _yr_scanner_scan_mem_block(
+ 
+   while (i < block->size)
+   {
+-    if (i % 4096 == 0 && scanner->timeout > 0)
++    // A match that has to be verified can take as long as thousands of bytes
++    // without one.
++    if (i % 4096 == 0 || (match_table[state] != 0 && ++verified % 64 == 0))
+     {
+-      if (yr_stopwatch_elapsed_ns(&scanner->stopwatch) > scanner->timeout)
++      if (scanner->stop != NULL && scanner->stop(scanner->stop_user_data))
++      {
++        result = ERROR_SCAN_STOPPED;
++        goto _exit;
++      }
++
++      if (scanner->timeout > 0 &&
++          yr_stopwatch_elapsed_ns(&scanner->stopwatch) > scanner->timeout)
+       {
+         result = ERROR_SCAN_TIMEOUT;
+         goto _exit;
+@@ -388,6 +398,15 @@ YR_API void yr_scanner_set_timeout(YR_SCANNER* scanner, int timeout)
+   scanner->timeout = timeout * 1000000000ULL;
+ }
+ 
++YR_API void yr_scanner_set_stop(
++    YR_SCANNER* scanner,
++    bool (*stop)(void* user_data),
++    void* user_data)
++{
++  scanner->stop = stop;
++  scanner->stop_user_data = user_data;
++}
++
+ YR_API void yr_scanner_set_flags(YR_SCANNER* scanner, int flags)
+ {
+   // For backward compatibility, if neither SCAN_FLAGS_REPORT_RULES_MATCHING
