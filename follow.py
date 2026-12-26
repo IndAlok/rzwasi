@@ -24,15 +24,14 @@ ROOT = Path(__file__).resolve().parent
 RIZIN = 'https://github.com/rizinorg/rizin.git'
 # each runs in a copy of this repository with the new source. the first one alone needs the network.
 STEPS = {
-    'sources': './build.sh --jsdec --sources',
+    'sources': './build.sh --sources',
     'scripts': 'python3 -m unittest',
     'package': './build.sh -o dist',
     'inputs': 'python3 verify_runtime.py dist --check-sources',
     'reference': './build.sh --native -o reference && CC=musl-gcc ./build-native-session.sh reference',
     'comparison': './test-profile.sh reference/bin/rizin dist reports',
-    'decompiler': './build.sh --jsdec -o dist-jsdec && python3 verify_runtime.py dist-jsdec --check-sources'
-                  ' && JSDEC_DIR=.jsdec-src CC=musl-gcc ./build-native-session.sh reference',
-    'decompiler-comparison': './test-profile.sh reference/bin/rizin dist-jsdec reports-jsdec',
+    'without-plugins': './build.sh --stock -o dist-stock && python3 verify_runtime.py dist-stock --check-sources'
+                       ' && ./test-profile.sh reference/bin/rizin dist-stock reports-stock',
 }
 HOURS = 2
 TELLING = re.compile(r'error:|Error|^FAIL|^failed |does not apply|\bfailed after\b|"status": "different"|regression|^lost ')
@@ -210,7 +209,7 @@ class Follow:
         run(tree, 'git', 'fetch', '--quiet', str(ROOT), 'HEAD')
         run(tree, 'git', 'reset', '--quiet', '--hard', 'FETCH_HEAD')
         if self.state['current'] != commit:
-            for folder in ('dist', 'dist-jsdec', 'reference', 'reports', 'reports-jsdec', *(path.name for path in tree.glob('.rizin-build-*'))):
+            for folder in ('dist', 'dist-stock', 'reference', 'reports', 'reports-stock', *(path.name for path in tree.glob('.rizin-build-*'))):
                 subprocess.run(['rm', '-rf', str(tree / folder)], check=True)
             self.state.update(current=commit, steps=[])
         write_source(tree, self.rizin, commit, carried)
