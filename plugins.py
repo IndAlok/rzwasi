@@ -261,6 +261,91 @@ REFUSED = {
 }
 
 
+# code of the processors that only a linked plug-in has: numbers of every size, jumps, ends.
+CODE = {
+    'mc7': '1001700b00036500fff800040500650010026501',
+    'zpu': '1521505270717385',
+    'jaguar-gpu': '9802567812347fe3fc24d7e0',
+}
+# an organization block of a step 7 controller, the example of rz-libmc7.
+BLOCK = bytes.fromhex('''
+    70700101010800010000008e00000000034a1228373002e16c8c2c71001c000600140024c10049300000d080c10049b10000f080c2005400c3006c00
+    4c0053823003000d4b806500010000140000000205020502050205020502050505050505050e05200100220000000000000000000000000000000000
+    0000000000000000000010004de50000000000000000
+''')
+
+DEVICE = """<?xml version="1.0" encoding="utf-8"?>
+<device schemaVersion="1.3">
+  <name>EXAMPLE</name>
+  <size>32</size>
+  <peripherals>
+    <peripheral>
+      <name>GPIOA</name>
+      <baseAddress>0x80000000</baseAddress>
+      <addressBlock><offset>0</offset><size>0x400</size></addressBlock>
+      <registers>
+        <register><name>MODER</name><description>Port
+            mode &amp; direction</description><addressOffset>0x0</addressOffset>
+          <fields><field><name>MODE0</name><bitOffset>0</bitOffset></field></fields></register>
+        <register><name>IN_%s</name><dim>2</dim><dimIncrement>2</dimIncrement><dimIndex>L,H</dimIndex><addressOffset>0x10</addressOffset><size>0x10</size></register>
+        <register><name>ALT</name><displayName>ALT_1</displayName><description>Second view</description><addressOffset>#0</addressOffset></register>
+      </registers>
+    </peripheral>
+    <peripheral derivedFrom="GPIOA"><name>GPIOB</name><baseAddress>0x80000400</baseAddress></peripheral>
+    <peripheral>
+      <name>DMA</name>
+      <baseAddress>0xFFFF000000000000</baseAddress>
+      <registers>
+        <cluster><name>CH[%s]</name><dim>3</dim><dimIncrement>0x20</dimIncrement><addressOffset>1k</addressOffset>
+          <register><name>CTRL</name><addressOffset>0</addressOffset><size>8</size></register>
+          <register derivedFrom="GPIOA.MODER"><name>COPY</name><addressOffset>8</addressOffset></register>
+        </cluster>
+      </registers>
+    </peripheral>
+  </peripherals>
+</device>
+"""
+
+
+def devices():
+    """register descriptions by name, most of them wrong in one way."""
+    head, tail = '<device><peripherals><peripheral><name>P</name><baseAddress>0</baseAddress><registers>', '</registers></peripheral></peripherals></device>'
+    register = lambda name, more='': f'<register{more}><name>{name}</name><addressOffset>4</addressOffset></register>'
+    return {name: text.encode() for name, text in {
+        'device.svd': DEVICE,
+        'short.svd': DEVICE[:900],
+        'words.svd': 'no description',
+        'page.svd': '<html><body>registers</body></html>',
+        'number.svd': head + '<register><name>A</name><addressOffset>4 bytes</addressOffset></register>' + tail,
+        'nowhere.svd': head + '<register><name>A</name></register>' + tail,
+        'unnamed.svd': head + '<register><addressOffset>4</addressOffset></register>' + tail,
+        'circle.svd': head + register('A', ' derivedFrom="B"') + register('B', ' derivedFrom="A"') + tail,
+        'missing.svd': head + register('A', ' derivedFrom="Q.B"') + tail,
+        'nested.svd': head + '<cluster derivedFrom="P"><name>C</name><addressOffset>0</addressOffset></cluster>' + tail,
+        'many.svd': head + '<register><name>A%s</name><dim>2000000</dim><dimIncrement>4</dimIncrement><addressOffset>4</addressOffset></register>' + tail,
+        'twice.svd': head + register('A') + '<register><name>A</name><addressOffset>8</addressOffset></register>' + tail,
+    }.items()}
+
+
+def linked(catalog):
+    """what the plug-ins do that the official program does not have. catalog: their processors, as Laj names them."""
+    for name, about in catalog.items():
+        for bits, order in ((bits, order) for bits in about['bits'] for order in ('little', 'big')):
+            chosen = f"e asm.arch={name}; e asm.bits={bits}; e cfg.bigendian={'true' if order == 'big' else 'false'}"
+            asked = ['pi 300 @! 1024 @ 0', 'pd 60 @! 1024 @ 0', 'pdj 300 @! 1024 @ 0', 'aoj 100 @! 1024 @ 0', 'af @ 0', 'afbj @ 0', 'pdfj @ 0', 'af- @ 0']
+            if name in CODE:
+                asked += [f'e io.cache=true; wx {CODE[name]} @ 0', 'pd 12 @ 0', 'aoj 12 @ 0', 'af @ 0', 'afbj @ 0', 'agf @ 0', 'wcr']
+            yield [Case('processor', name, f'{bits} {order}', command) for command in (chosen, *asked)]
+    yield [Case('core', 'svd', 'registers', command) for name in devices()
+           for command in (f'svd {name}', 'flj', 'CClj', 'fs svd', 'f-*', 'fs *', 'CC-*')]
+    yield [Case('core', 'svd', 'a file that is not there', 'svd nothing.svd'), Case('core', 'svd', 'twice', 'svd device.svd'),
+           Case('core', 'svd', 'twice', 'svd device.svd'), Case('core', 'svd', 'twice', 'flj'), Case('core', 'svd', 'twice', 'CClj')]
+
+
+# the block as an open file.
+OPENED = ['iIj', 'iHj', 'iH', 'iSj', 'iej', 'aa', 'aflj', 'pdfj @ entry0', 'pd 40 @ entry0', 'afbj @ entry0']
+
+
 def sources():
     """each file is opened, read, changed, closed and read again. the last answer shows what the change left in the file."""
     for name, url in SOURCES:
