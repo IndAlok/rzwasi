@@ -1584,5 +1584,25 @@
     }
    }
   }
+ },
+ "A text with signs of several scripts is found whole": {
+  "owner": "whole-texts",
+  "review": "0.11.0",
+  "answers": {}
+ },
+ "The json of a text holds its signs, not its bytes": {
+  "owner": "whole-texts",
+  "review": "0.11.0",
+  "answers": {}
+ },
+ "ps takes the encoding from the text, not from what stands behind it": {
+  "owner": "whole-texts",
+  "review": "0.11.0",
+  "answers": {}
+ },
+ "A note keeps the whole text": {
+  "owner": "whole-texts",
+  "review": "0.11.0",
+  "answers": {}
  }
 }
