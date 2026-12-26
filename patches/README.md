@@ -51,6 +51,9 @@ done
 | `unavailable.patch` | `VV`, the other full-screen views, `rz-diff -H` and `R=` wait forever for a keyboard, `B` for a terminal that tells its cursor line. `q!!` ends the sessions of all files. commands that start a debugger or choose, attach to or signal a process, `cfg.debug`, `#!` interpreters and the pagers `~..` and `~...` report success and do nothing. `Rg` closes the open file before it fails, and after `R!=` every command goes to a host that can't be reached | open |
 | `signatures.patch` | `afs char *f(int a)` names the function `*f`, `(void)` becomes a parameter, dotted names lose theirs, and a signature with a typo renames the function and drops the old one | open |
 | `signature-memory.patch` | every name in a signature file takes 1 kb, so the largest one for x86-64 needs 165 mb instead of 95 | open |
+| `plugin-file.patch` | `L` with a file that cannot be opened reports success, because -1 is returned as a bool. a file without a plugin, or for another version, fails without a reason | open |
+| `chosen-assembler.patch` | `asm.assembler` is ignored where the decoder assembles too (arm, mips, sh and others). without a choice an installed keystone replaces the assembler that x86 has, here it takes what rizin itself cannot assemble | open |
+| `hexagon-assembler.patch` | `r0 = add(r1, r2)` defines a symbol, `memw(r0) = r1` asks for a literal, `;` cuts a packet in two | open |
 | `source-paths.patch` | `ixj` looks for a setting that does not exist, so it never prints full source paths | open |
 | `debug-base.patch` | debug information keeps its old addresses when a file is opened at another base. source lines, function names, argument names and the places of variables are lost | open |
 | `project-types.patch` | opening a project again changes types and signatures with callbacks, nameless structs, `...` or a `const` struct. names like `pair<int, char>` from c++ and rust debug information become `unknown_t`, struct members whose names differ only in letters like `ö` get each other's type, and a variable that a later one covers in part is dropped. a pointer to an array is written `int *[3]` and comes back as an array of pointers, and a function that returns a callback is written as text that is no c. `int a, b[4], *c` in a struct gives all three the same type, a member cannot have the name of a library function, and `typedef struct foo { int a; } foo` is refused. a project of a compiled lua file or of a dos object with debug information is refused, because the functions of the file itself are in the way. a c166 module with a pointer to a struct ends the session when it is closed or its project is opened, every member of a struct is a field of 8 bits, and the types behind a function without parameters are missing | open |
@@ -116,11 +119,17 @@ done
 | `jsdec/ppc.patch` | conditional branches written `bt eq` or `bf 4*cr7+lt` stay assembly and their conditions are lost | open |
 | `jsdec/reads.patch` | decompiling writes a guessed type for each imported function into the project | open |
 | `jsdec/names.patch` | the decompiler goes on calling a renamed function by the name out of the file | open |
+| `jsdec/stop.patch` | a decompilation cannot be stopped: the script never asks, so a large function runs to its end and everything else waits | open |
+| `kvx/bundles.patch` | the instructions of the last bundle stay after its bytes change or another file is opened, damaged code prints a warning about the program for each bundle and is analyzed as code, a bundle at the end of the block that `pd` reads is cut | open |
+| `kvx/names.patch` | the source of `copyo` is a system register, `alignv`, `aligno`, `copyv` and `movefo` name the neighbour of their register, `sbf` is a store, `lor` a load, and loads and stores with a condition have no type | open |
 | `mc7/header.patch` | the time of a block is made from its days, so it is wrong. the sections start with the interface and local data, but the code comes first and local data is not in the file | open |
 | `mc7/jumps.patch` | jumps count bytes and not words, so they lead into the middle of instructions. `JU` goes on behind itself, `BLD` ends a function, `BE`, `BEU` and `BEC` are no returns | open |
 | `svd/reader.patch` | registers without `displayName` or a size of their own are left out, which are most, registers of one name replace each other, addresses from 0x80000000 on are wrong, copies, clusters and derived peripherals are not read, a missing or damaged file is a success | open |
 | `zpu/names.patch` | instructions with a number lose their name, `DUP`, `DUPSTACKB` and `LOADSP` are shown as `IM` | open |
 | `jaguar-gpu/words.patch` | `movei` shows its low half twice and is 2 bytes long instead of 6, a negative number of `cmpq` is shown as a positive one, words behind the end are read | open |
+| `keystone/keystone.patch` | the seven assemblers do not compile with a rizin that has `RzAsmAssembleStatus`, `mr. r1, rtoc` reads a register number that is not there, text that is no instruction can end without bytes and without a reason, and the engine would contain keystone, whose license does not allow it | open |
+| `keystone/hexagon.patch` | targets of jumps, calls and loops are taken as distances although rizin shows addresses, so labels lead somewhere else, one that is too far is cut, the lower bits of a scaled number in two words are wrong | open |
+| `goresym/goresym.patch` | the plugin is a python script that downloads a program and starts it. it writes structs without their gaps and leaves addresses as comments. here `goresym`, `goresymj` and `goresym*` are commands, and the reader lies beside the engine | open |
 
 ## other inputs
 
@@ -129,6 +138,11 @@ done
 | `rzweb_session_api.c` | the exported session functions declared in `session-abi.json`. a failed allocation below 1 GiB ends the call with "out of memory", checked by `out-of-memory` in `test-patches.cjs` |
 | `rzweb_emscripten_stubs.c` | host calls that emscripten lacks |
 | `rzweb_mmap.js` | file mappings that do not leak memory |
+| `rzweb_plugins.js` | links files of plugins into the running program: those of `L`, and the large ones of the package at their first use |
+| `rzweb_plugins.c` | `dlopen` and its family for them, and the reason when one cannot be used |
+| `rzweb_programs.js` | starts programs that lie beside the engine, with memory of their own and the files of the engine read only |
+| `rzweb_programs.h` | how a plugin calls one |
+| `rzweb_programs.c` | the same for the native reference: the program runs as a process, with the same words and the same answers |
 | `edit_sources.py` | the edits below |
 | `rz_emscripten_thread_stubs.h`, `patch_threads.py` | single-threaded replacements for threads, locks and queues |
 
