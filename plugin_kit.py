@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from build_plugins import ROOT
-from plugin_modules import EXCEPTIONS, RUNTIME
+from plugin_modules import CXX_RUNTIME, RUNTIME
 
 KIT = 'plugin-kit.zip'
 SOURCES = sorted(path.relative_to(ROOT).as_posix() for path in (ROOT / 'plugin-kit').iterdir())
@@ -36,7 +36,7 @@ def write_kit(installed, terms, target):
                 header.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(source, header)
         subprocess.run(['emcc', '@options', 'hello.c', '-o', 'hello.so'], cwd=top, check=True)
-        subprocess.run(['embuilder', 'build', '--pic', *RUNTIME, *EXCEPTIONS['wasm'][1]], check=True)
+        subprocess.run(['embuilder', 'build', '--pic', *RUNTIME, *CXX_RUNTIME], check=True)
         subprocess.run(['em++', '@options', '@options-cxx', 'letters.cpp', '-o', 'letters.so'], cwd=top, check=True)
         with ZipFile(target, 'w') as output:
             for path in sorted(path for path in top.rglob('*') if path.is_file()):

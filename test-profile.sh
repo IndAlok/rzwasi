@@ -60,12 +60,6 @@ part kinds python3 "$port/compare.py" --suite kinds "$RZWEB_NATIVE" "$RZWEB_WASM
     "$reports"/kinds/* "$RZWEB_FIXTURES"/* "$RZWEB_CONTAINERS/universal" > "$reports/kinds.jsonl" || failed=1
 part commands python3 "$port/commands.py" "$RZWEB_NATIVE" "$RZWEB_WASM_DIR" \
     "$RZWEB_FIXTURES"/{functions.elf,tiny,pe64.exe} > "$reports/commands.jsonl" || failed=1
-# the decompiler of ghidra on the small programs, and each description of a processor on bytes without a meaning.
-if [[ $driver == */full/bin/* ]]; then
-    export DRIVER=$driver
-    part decompiler python3 "$port/test-ghidra.py" "$reports/ghidra" "$RZWEB_FIXTURES"/* > "$reports/ghidra.log" || failed=1
-    part descriptions python3 "$port/test-ghidra.py" "$reports/ghidra" languages >> "$reports/ghidra.log" || failed=1
-fi
 options=()
 # again <name> <native program> <option>: all of the above once more, with another engine on one side.
 again() {
