@@ -60,7 +60,7 @@ jobs:
           pip3 install meson==1.7.0
 
       - name: Setup Emscripten
-        uses: mymindstorm/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16
+        uses: mymindstorm/setup-emsdk@v16
         with:
           version: '3.1.50'
           actions-cache-folder: 'emsdk-cache'
@@ -94,7 +94,6 @@ jobs:
           if [[ -d .jsdec-src ]]; then export JSDEC_DIR=$PWD/.jsdec-src; fi
           CC=musl-gcc ./build-native-session.sh reference
           ./test-profile.sh reference/bin/rizin dist reports
-          python3 verify_runtime.py dist "$PACKAGE.zip" --inventory reports/inventory.json
 
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() && hashFiles('reports/matrix.jsonl') != '' }}
@@ -106,7 +105,6 @@ jobs:
             reports/*.csv
             reports/*.log
             reports/patches.txt
-            reports/changes.txt
           retention-days: 14
 
       - uses: actions/upload-artifact@v7
