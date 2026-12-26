@@ -1,18 +1,217 @@
+diff --git a/librz/arch/function.c b/librz/arch/function.c
+index 4bea01a..c689b84 100644
+--- a/librz/arch/function.c
++++ b/librz/arch/function.c
+@@ -120,7 +120,7 @@ RZ_API void rz_analysis_function_free(void *_fcn) {
+ 	if (ht_up_find(analysis->ht_addr_fun, fcn->addr, NULL) == _fcn) {
+ 		ht_up_delete(analysis->ht_addr_fun, fcn->addr);
+ 	}
+-	if (ht_sp_find(analysis->ht_name_fun, fcn->name, NULL) == _fcn) {
++	if (fcn->name && ht_sp_find(analysis->ht_name_fun, fcn->name, NULL) == _fcn) {
+ 		ht_sp_delete(analysis->ht_name_fun, fcn->name);
+ 	}
+ 
+diff --git a/librz/arch/pdb_process.c b/librz/arch/pdb_process.c
+index b40d883..901f277 100644
+--- a/librz/arch/pdb_process.c
++++ b/librz/arch/pdb_process.c
+@@ -489,12 +489,17 @@ static RzType *create_rztype(RzPdbTpiType *type, RzTypeIdentifierKind kind, cons
+ 	return t;
+ }
+ 
++// goes on with the next list of members, passed ends a chain that leads back to itself
+ #define PDB_PROCESS_LF_INDEX \
+ 	if (member_info->kind == TpiKind_INDEX) { \
+ 		ut32 index = rz_bin_pdb_get_type_val(member_info); \
+-		if (index == type->index) { \
++		if (index == type->index || index == passed) { \
+ 			break; \
+ 		} \
++		if (++lists == next_passed) { \
++			passed = index; \
++			next_passed *= 2; \
++		} \
+ 		RzPdbTpiType *t = rz_bin_pdb_get_type_by_index(stream, index); \
+ 		if (!t) { \
+ 			continue; \
+@@ -560,7 +565,11 @@ static RzType *class_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdb
+ 	type->parsed = true;
+ 	rz_vector_clear(&base_type->struct_data.members);
+ 	RzPVector *members = rz_bin_pdb_get_type_members(stream, type);
++	ut32 passed = UT32_MAX, lists = 0, next_passed = 1;
+ 	void **it;
++	if (!members) {
++		goto no_members;
++	}
+ foreach_members:
+ 	rz_pvector_foreach (members, it) {
+ 		RzPdbTpiType *member_info = *it;
+@@ -577,6 +586,7 @@ foreach_members:
+ 		}
+ 		free(struct_member);
+ 	}
++no_members:
+ 	base_type->size = rz_bin_pdb_get_type_val(type);
+ 	if (base_type->attrs == RZ_TYPE_TYPECLASS_INVALID) {
+ 		base_type->attrs = RZ_TYPE_TYPECLASS_NONE;
+@@ -692,7 +702,11 @@ static RzType *union_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdb
+ 	type->parsed = true;
+ 	rz_vector_clear(&base_type->union_data.members);
+ 	RzPVector *members = rz_bin_pdb_get_type_members(stream, type);
++	ut32 passed = UT32_MAX, lists = 0, next_passed = 1;
+ 	void **it;
++	if (!members) {
++		goto no_members;
++	}
+ foreach_members:
+ 	rz_pvector_foreach (members, it) {
+ 		RzPdbTpiType *member_info = *it;
+@@ -708,6 +722,7 @@ foreach_members:
+ 		}
+ 		free(union_member);
+ 	}
++no_members:
+ 	base_type->size = rz_bin_pdb_get_type_val(type);
+ 	if (base_type->attrs == RZ_TYPE_TYPECLASS_INVALID) {
+ 		base_type->attrs = RZ_TYPE_TYPECLASS_NONE;
+@@ -797,7 +812,11 @@ static RzType *enum_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbT
+ 	}
+ 	rz_vector_clear(&base_type->enum_data.cases);
+ 	RzPVector *members = rz_bin_pdb_get_type_members(stream, type);
++	ut32 passed = UT32_MAX, lists = 0, next_passed = 1;
+ 	void **it;
++	if (!members) {
++		goto no_members;
++	}
+ foreach_members:
+ 	rz_pvector_foreach (members, it) {
+ 		RzPdbTpiType *member_info = *it;
+@@ -813,6 +832,7 @@ foreach_members:
+ 		}
+ 		free(enum_case);
+ 	}
++no_members:
+ 	if (base_type->attrs == RZ_TYPE_TYPECLASS_INVALID) {
+ 		base_type->attrs = RZ_TYPE_TYPECLASS_NONE;
+ 		rz_list_append(stream->print_type, base_type);
+diff --git a/librz/bin/format/ne/ne.c b/librz/bin/format/ne/ne.c
+index f0bccd4..547d012 100644
+--- a/librz/bin/format/ne/ne.c
++++ b/librz/bin/format/ne/ne.c
+@@ -531,8 +531,7 @@ RZ_IPI RZ_OWN RzPVector /*<RzBinAddr *>*/ *ne_get_entrypoints(RZ_NONNULL ne_t *b
+ 	size_t segment_number = bin->ne_header->csEntryPoint;
+ 	if (segment_number > 0) {
+ 		const NE_image_segment_entry *segment = ne_safe_vector_at(bin->image_segment_entries, segment_number - 1);
+-		ut64 addr = ne_image_segment_entry_to_paddr(bin, segment) + bin->ne_header->ipEntryPoint;
+-		RzBinAddr *baddr = ne_new_bin_addr(addr, RZ_BIN_ENTRY_TYPE_PROGRAM);
++		RzBinAddr *baddr = segment ? ne_new_bin_addr(ne_image_segment_entry_to_paddr(bin, segment) + bin->ne_header->ipEntryPoint, RZ_BIN_ENTRY_TYPE_PROGRAM) : NULL;
+ 		if (baddr) {
+ 			rz_pvector_push(entries, baddr);
+ 		}
 diff --git a/librz/bin/format/omf/omf_common.c b/librz/bin/format/omf/omf_common.c
-index 4674b77..ce1d890 100644
+index 4674b77..f50a36e 100644
 --- a/librz/bin/format/omf/omf_common.c
 +++ b/librz/bin/format/omf/omf_common.c
-@@ -131,7 +131,7 @@ static OMF_record *rz_bin_format_omf_load_record_omf(RZ_NONNULL rz_bin_omf_base_
- 	}
- 	// at least a record have a type a size and a checksum
- 	if (tainted_value > max_record_size ||
--		tainted_value > buf_size - 3 || buf_size < 4) {
-+		buf_size < 4 || tainted_value > buf_size - 4) {
- 		RZ_LOG_ERROR("Invalid record (too long)\n");
+@@ -146,7 +146,8 @@ static OMF_record *rz_bin_format_omf_load_record_omf(RZ_NONNULL rz_bin_omf_base_
  		RZ_FREE(new);
  		return NULL;
+ 	}
+-	new->checksum = buf[offset + new->size];
++	// the length counts the byte of the checksum.
++	new->checksum = buf[offset + new->size - 1];
+ 	return new;
+ }
+ 
+diff --git a/librz/bin/p/bin_hunk.c b/librz/bin/p/bin_hunk.c
+index b5576f4..b1b0eed 100644
+--- a/librz/bin/p/bin_hunk.c
++++ b/librz/bin/p/bin_hunk.c
+@@ -342,6 +342,10 @@ static bool hunk_load_buffer(RzBinFile *bf, RzBinObject *obj, RzBuffer *buf, Sdb
+ 	if (!rz_buf_read_be32_offset(bf->buf, &paddr, &hunks_count)) {
+ 		return false;
+ 	}
++	if (hunks_count > (bf->size - RZ_MIN(paddr, bf->size)) / sizeof(ut32)) {
++		RZ_LOG_ERROR("hunk: the file is too short for its %" PFMT32u " hunks\n", hunks_count);
++		return false;
++	}
+ 
+ 	program_data->hunks = rz_vector_new(sizeof(HunkData), (RzVectorFree)hunk_data_fini, NULL);
+ 	if (!program_data->hunks) {
+diff --git a/librz/bin/p/bin_xtr_sep64.c b/librz/bin/p/bin_xtr_sep64.c
+index ecea0ad..be78315 100644
+--- a/librz/bin/p/bin_xtr_sep64.c
++++ b/librz/bin/p/bin_xtr_sep64.c
+@@ -192,6 +192,9 @@ static RzBinXtrData *oneshot_buffer(RzBin *bin, RzBuffer *b, int idx) {
+ 	RSepXtr64Ctx *ctx = bin->cur->xtr_obj;
+ 
+ 	RSepSlice64 *slice = sep64_xtr_ctx_get_slice(ctx, b, idx);
++	if (!slice) {
++		return NULL;
++	}
+ 	RzBinXtrData *res = rz_bin_xtrdata_new(slice->buf, slice->nominal_offset, slice->total_size, 3 + ctx->hdr->n_apps, slice->meta);
+ 
+ 	rz_buf_free(slice->buf);
+@@ -212,9 +215,11 @@ static RzList /*<RzBinXtrData *>*/ *oneshotall_buffer(RzBin *bin, RzBuffer *b) {
+ 	}
+ 	rz_list_append(res, data);
+ 	int i;
+-	for (i = 1; data && i < narch; i++) {
++	for (i = 1; i < narch; i++) {
+ 		data = oneshot_buffer(bin, b, i);
+-		rz_list_append(res, data);
++		if (data) {
++			rz_list_append(res, data);
++		}
+ 	}
+ 	return res;
+ }
+@@ -382,7 +387,10 @@ beach:
+ }
+ 
+ static RSepMachoInfo *mach0_info_new(RzBuffer *buf, ut64 at, ut64 max_size) {
+-	rz_return_val_if_fail(max_size >= 1024, NULL);
++	const ut64 whole_size = rz_buf_size(buf);
++	if (at >= whole_size || max_size < 1024) {
++		return NULL;
++	}
+ 
+ 	RSepMachoInfo *result = NULL;
+ 	struct MACH0_(mach_header) *hdr = NULL;
+@@ -411,10 +419,17 @@ static RSepMachoInfo *mach0_info_new(RzBuffer *buf, ut64 at, ut64 max_size) {
+ 
+ 	ut32 i;
+ 	ut8 *cursor = commands;
+-	for (i = 0; i < hdr->ncmds; i++) {
++	const ut8 *commands_end = commands + hdr->sizeofcmds;
++	for (i = 0; i < hdr->ncmds && commands_end - cursor >= sizeof(struct load_command); i++) {
+ 		const struct load_command *cmd = (struct load_command *)cursor;
+-		if (cmd->cmd == LC_SEGMENT_64) {
++		if (cmd->cmdsize < sizeof(struct load_command) || cmd->cmdsize > commands_end - cursor) {
++			break;
++		}
++		if (cmd->cmd == LC_SEGMENT_64 && cmd->cmdsize >= sizeof(struct MACH0_(segment_command))) {
+ 			const struct MACH0_(segment_command) *seg = (struct MACH0_(segment_command) *)cursor;
++			if (seg->filesize > whole_size || seg->fileoff > whole_size - seg->filesize) {
++				goto beach;
++			}
+ 			ut64 end = seg->fileoff + seg->filesize;
+ 			if (total_size < end) {
+ 				total_size = end;
+diff --git a/librz/bin/pdb/tpi.c b/librz/bin/pdb/tpi.c
+index ca0be73..b1a161d 100644
+--- a/librz/bin/pdb/tpi.c
++++ b/librz/bin/pdb/tpi.c
+@@ -585,7 +585,7 @@ RZ_API RZ_BORROW RzPVector /*<RzPdbTpiType *>*/ *rz_bin_pdb_get_type_members(
+ 	err:
+ 		return NULL;
+ 	}
+-	map_err(fieldlist && fieldlist->data);
++	map_err(fieldlist && fieldlist->kind == TpiKind_FILEDLIST && fieldlist->data);
+ 	return ((Tpi_LF_FieldList *)fieldlist->data)->substructs;
+ }
+ 
 diff --git a/librz/magic/magic-load.c b/librz/magic/magic-load.c
-index 2ea6a12..c501845 100644
+index 2ea6a12..6b304b6 100644
 --- a/librz/magic/magic-load.c
 +++ b/librz/magic/magic-load.c
 @@ -351,7 +351,7 @@ static ut32 magic_get_strength(RzMagicLine *ml) {
@@ -24,7 +223,18 @@ index 2ea6a12..c501845 100644
  		if (size < 1)
  			size = 1;
  		n += ml->test_string_size * size;
-@@ -1116,6 +1116,7 @@ bool magic_load(RZ_NONNULL RZ_BORROW RzMagic *m, RZ_NONNULL FILE *f) {
+@@ -980,6 +980,10 @@ static void magic_adjust_strength(RzMagic *m, ut32 at, RzMagicLine *ml,
+ 		*cp = '\0';
+ 	cp = s;
+ 
++	if (ml == NULL) {
++		RZ_LOG_DEBUG("stray strength: %s\n", s);
++		return;
++	}
+ 	if (*s == '\0' || strchr("+-*/", *s) == NULL) {
+ 		RZ_LOG_DEBUG("invalid strength operator: %s\n", s);
+ 		return;
+@@ -1116,6 +1120,7 @@ bool magic_load(RZ_NONNULL RZ_BORROW RzMagic *m, RZ_NONNULL FILE *f) {
  		if (magic_parse_offset(ml, &line) != 0 ||
  			magic_parse_type(ml, &line) != 0 ||
  			magic_parse_value(ml, &line) != 0 ||
@@ -176,6 +386,20 @@ index 31dbd8f..6fb71f7 100644
  	}
  	return res;
  }
+diff --git a/librz/util/punycode.c b/librz/util/punycode.c
+index c747109..f5a0a83 100644
+--- a/librz/util/punycode.c
++++ b/librz/util/punycode.c
+@@ -195,7 +195,8 @@ RZ_API char *rz_punycode_encode(const ut8 *src, int srclen, int *dstlen) {
+ 
+ 	len = utf32len(actualsrc);
+ 
+-	dst = calloc(2 * len + 10, 1);
++	// a letter needs up to ten digits
++	dst = calloc(10 * (size_t)len + 10, 1);
+ 	if (!dst) {
+ 		free(actualsrc);
+ 		return NULL;
 diff --git a/librz/util/regex.c b/librz/util/regex.c
 index f592c87..2a68ec6 100644
 --- a/librz/util/regex.c
@@ -286,6 +510,115 @@ index be9d7dd..680458f 100644
  			return NULL;
  		}
  		SEEK_TO(end);
+diff --git a/subprojects/libdemangle/src/microsoft_demangle.c b/subprojects/libdemangle/src/microsoft_demangle.c
+index 6898a74..d571ce1 100644
+--- a/subprojects/libdemangle/src/microsoft_demangle.c
++++ b/subprojects/libdemangle/src/microsoft_demangle.c
+@@ -13,7 +13,8 @@ typedef struct SAbbrState {
+ 	DemList *types;
+ 	DemList *names;
+ 	int depth;
+-	bool too_deep; ///< the limit was reached, so the name is incomplete
++	size_t work; ///< characters written and pieces read so far
++	bool too_deep; ///< a limit was reached, so the name is incomplete
+ } SAbbrState;
+ 
+ typedef enum EObjectType {
+@@ -198,14 +199,22 @@ static EDemanglerErr parse_microsoft_rtti_mangled_name(SAbbrState *abbr, const c
+ 
+ // these three call each other for every level of a type, a template needs all three.
+ #define MICROSOFT_MAX_DEPTH 512
++// a name that refers to its own parts can double with each of them.
++#define MICROSOFT_MAX_WORK   (1 << 24)
++#define MICROSOFT_PIECE_WORK 64
++
++static bool can_go_on(SAbbrState *abbr, size_t work) {
++	abbr->work += work;
++	abbr->too_deep |= abbr->depth >= MICROSOFT_MAX_DEPTH || abbr->work >= MICROSOFT_MAX_WORK;
++	return !abbr->too_deep;
++}
+ 
+ static EDemanglerErr read_type_code_string(SAbbrState *abbr, const char *sym, size_t *amount_of_read_chars, char **str_type_code, size_t *declarator_pos);
+ static size_t read_template(SAbbrState *abbr, const char *buf, SStrInfo *str_info, bool memorize);
+ static size_t read_namespace_and_name(SAbbrState *abbr, const char *buf, STypeCodeStr *type_code_str, const char *tag, bool memorize);
+ 
+ static EDemanglerErr get_type_code_string(SAbbrState *abbr, const char *sym, size_t *amount_of_read_chars, char **str_type_code, size_t *declarator_pos) {
+-	if (abbr->depth >= MICROSOFT_MAX_DEPTH) {
+-		abbr->too_deep = true;
++	if (!can_go_on(abbr, MICROSOFT_PIECE_WORK)) {
+ 		*str_type_code = NULL;
+ 		*amount_of_read_chars = 0;
+ 		return eDemanglerErrUncorrectMangledSymbol;
+@@ -213,28 +222,30 @@ static EDemanglerErr get_type_code_string(SAbbrState *abbr, const char *sym, siz
+ 	abbr->depth++;
+ 	EDemanglerErr err = read_type_code_string(abbr, sym, amount_of_read_chars, str_type_code, declarator_pos);
+ 	abbr->depth--;
++	abbr->work += *str_type_code ? strlen(*str_type_code) : 0;
+ 	return err;
+ }
+ 
+ static size_t get_template(SAbbrState *abbr, const char *buf, SStrInfo *str_info, bool memorize) {
+-	if (abbr->depth >= MICROSOFT_MAX_DEPTH) {
+-		abbr->too_deep = true;
++	if (!can_go_on(abbr, MICROSOFT_PIECE_WORK)) {
+ 		return 0;
+ 	}
+ 	abbr->depth++;
+ 	size_t len = read_template(abbr, buf, str_info, memorize);
+ 	abbr->depth--;
++	abbr->work += str_info->len;
+ 	return len;
+ }
+ 
+ static size_t get_namespace_and_name(SAbbrState *abbr, const char *buf, STypeCodeStr *type_code_str, const char *tag, bool memorize) {
+-	if (abbr->depth >= MICROSOFT_MAX_DEPTH) {
+-		abbr->too_deep = true;
++	if (!can_go_on(abbr, MICROSOFT_PIECE_WORK)) {
+ 		return 0;
+ 	}
++	const size_t start = type_code_str->curr_pos;
+ 	abbr->depth++;
+ 	size_t len = read_namespace_and_name(abbr, buf, type_code_str, tag, memorize);
+ 	abbr->depth--;
++	abbr->work += type_code_str->curr_pos - start;
+ 	return len;
+ }
+ 
+@@ -908,7 +919,7 @@ static size_t read_template(SAbbrState *abbr, const char *buf, SStrInfo *str_inf
+ 	char *str_type_code = NULL;
+ 	STypeCodeStr type_code_str;
+ 	// A template argument list has its own name and parameter type back-references.
+-	SAbbrState args = { .types = dem_list_newf(free), .names = dem_list_newf(free), .depth = abbr->depth };
++	SAbbrState args = { .types = dem_list_newf(free), .names = dem_list_newf(free), .depth = abbr->depth, .work = abbr->work };
+ 	memset(str_info, 0, sizeof(*str_info));
+ 	if (!init_type_code_str_struct(&type_code_str) || !args.types || !args.names) {
+ 		goto get_template_err;
+@@ -976,6 +987,7 @@ get_template_err:
+ 		str_info->len = type_code_str.curr_pos;
+ 	}
+ 
++	abbr->work = args.work;
+ 	abbr->too_deep |= args.too_deep;
+ 	dem_list_free(args.names);
+ 	dem_list_free(args.types);
+@@ -1182,7 +1194,7 @@ static size_t read_namespace_and_name(SAbbrState *abbr, const char *buf, STypeCo
+ 		if (isdigit((ut8)*tmp)) {
+ 			abbreviation = true;
+ 			tmp = dem_list_get_n(abbr->names, *tmp - '0');
+-			if (!tmp) {
++			if (!tmp || !can_go_on(abbr, strlen(tmp))) {
+ 				break;
+ 			}
+ 			len = 1;
+@@ -1727,7 +1739,7 @@ static EDemanglerErr parse_function_args(SAbbrState *abbr, const char *sym, char
+ 				if ((*curr_pos >= '0') && (*curr_pos <= '9')) {
+ 					free(tmp);
+ 					tmp = dem_list_get_n(abbr->types, (ut32)(*curr_pos - '0'));
+-					if (!tmp) {
++					if (!tmp || !can_go_on(abbr, strlen(tmp))) {
+ 						err = eDemanglerErrUncorrectMangledSymbol;
+ 						break;
+ 					}
 diff --git a/subprojects/libdemangle/src/pascal/pascal.c b/subprojects/libdemangle/src/pascal/pascal.c
 index c2d9c18..2e15310 100644
 --- a/subprojects/libdemangle/src/pascal/pascal.c
