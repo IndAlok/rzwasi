@@ -111,6 +111,15 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           python3 test-ghidra.py reports/ghidra-tests tests "$tests"
 
+      - name: Compare the plugins that are programs of their own
+        if: inputs.variant == 'full' && env.RIZIN_VERSION == steps.version.outputs.pinned
+        env:
+          RZWEB_WASM_DIR: ${{ github.workspace }}/dist
+          DRIVER: ${{ github.workspace }}/reference/full/bin/rzweb-native-session
+        run: |
+          python3 test-programs.py reports/goresym goresym
+          python3 test-programs.py reports/keystone keystone
+
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() && hashFiles('reports/matrix.jsonl') != '' }}
         with:

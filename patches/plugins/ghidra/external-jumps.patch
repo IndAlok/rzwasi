@@ -1,0 +1,213 @@
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/architecture.hh b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/architecture.hh
+index ebd0e84..98e04cf 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/architecture.hh
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/architecture.hh
+@@ -251,6 +251,7 @@ public:
+   virtual void encode(Encoder &encoder) const;		///< Encode \b this architecture to a stream
+   virtual void restoreXml(DocumentStorage &store);	///< Restore the Architecture state from XML documents
+   virtual void nameFunction(const Address &addr,string &name) const;	///< Pick a default name for a function
++  virtual bool isExternal(const Address &addr) { return false; }	///< Does the code at the address lie outside of the program
+ #ifdef OPACTION_DEBUG
+   void setDebugStream(ostream *s) { debugstream = s; }	///< Establish the debug console stream
+   void printDebug(const string &message) const { *debugstream << message << endl; }	///< Print message to the debug stream
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/flow.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/flow.cc
+index 692e8ba..519ca51 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/flow.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/flow.cc
+@@ -371,6 +371,45 @@ PcodeOp *FlowInfo::xrefControlFlow(list<PcodeOp *>::const_iterator oiter,bool &s
+   return op;
+ }
+ 
++/// There is no code behind the name of an import. The function calls it and ends after it.
++/// \param oiter points to the first PcodeOp of the instruction
++/// \param step is the size of the instruction in bytes
++void FlowInfo::leaveProgram(list<PcodeOp *>::const_iterator oiter,int4 step)
++
++{
++  while(oiter!=obank.endDead() && (((*oiter)->code() != CPUI_BRANCH && (*oiter)->code() != CPUI_CBRANCH) ||
++				   (*oiter)->getIn(0)->isConstant() || !glb->isExternal((*oiter)->getIn(0)->getAddr())))
++    ++oiter;
++  if (oiter == obank.endDead()) return;
++
++  PcodeOp *op = *oiter;
++  const Address addr = op->getAddr();
++  // a relative branch to the end of the instruction needs a number that nothing has.
++  PcodeOp *skipped = data.newOp(0,addr);
++  data.opSetOpcode(skipped,CPUI_COPY);
++  data.opDestroyRaw(skipped);
++  PcodeOp *call = op;
++  if (op->code() == CPUI_CBRANCH) {	// the opposite condition leads to the next instruction
++    const Address dest = op->getIn(0)->getAddr();
++    data.opRemoveInput(op,0);
++    data.opSetOpcode(op,CPUI_BOOL_NEGATE);
++    Varnode *negated = data.newUniqueOut(1,op);
++    PcodeOp *branch = data.newOp(2,addr);
++    data.opSetOpcode(branch,CPUI_CBRANCH);
++    data.opSetInput(branch,data.newCodeRef(addr+step),0);
++    data.opSetInput(branch,data.newVarnode(1,negated->getAddr()),1);
++    data.opDeadInsertAfter(branch,op);
++    call = data.newOp(1,addr);
++    data.opSetInput(call,data.newCodeRef(dest),0);
++    data.opDeadInsertAfter(call,branch);
++  }
++  data.opSetOpcode(call,CPUI_CALL);
++  PcodeOp *ret = data.newOp(1,addr);
++  data.opSetOpcode(ret,CPUI_RETURN);
++  data.opSetInput(ret,data.newConstant(1,0),0);
++  data.opDeadInsertAfter(ret,call);
++}
++
+ /// \brief Generate p-code for a single machine instruction and process discovered flow information
+ ///
+ /// P-code is generated (to the raw \e dead list in PcodeOpBank). Errors for unimplemented
+@@ -473,6 +512,8 @@ bool FlowInfo::processInstruction(const Address &curaddr,bool &startbasic)
+     data.opMarkStartInstruction(*oiter); // Mark the first op in the instruction
+     if (flowoverride != Override::NONE)
+       data.overrideFlow(curaddr,flowoverride);
++    else
++      leaveProgram(oiter,step);
+     xrefControlFlow(oiter,startbasic,isfallthru,(FuncCallSpecs *)0);
+   }
+ 
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/flow.hh b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/flow.hh
+index 360a864..0e67ba5 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/flow.hh
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/flow.hh
+@@ -111,6 +111,7 @@ private:
+   void newAddress(PcodeOp *from,const Address &to);	///< Register a new (non fall-thru) flow target
+   void deleteRemainingOps(list<PcodeOp *>::const_iterator oiter);
+   PcodeOp *xrefControlFlow(list<PcodeOp *>::const_iterator oiter,bool &startbasic,bool &isfallthru,FuncCallSpecs *fc);
++  void leaveProgram(list<PcodeOp *>::const_iterator oiter,int4 step);	///< Turn a jump out of the program into a call
+   bool processInstruction(const Address &curaddr,bool &startbasic);
+   void fallthru(void);					///< Process (the next) sequence of instructions in fall-thru order
+   PcodeOp *findRelTarget(PcodeOp *op,Address &res) const;
+diff --git a/src/PcodeFixupPreprocessor.cpp b/src/PcodeFixupPreprocessor.cpp
+deleted file mode 100644
+index e28ff67..0000000
+--- a/src/PcodeFixupPreprocessor.cpp
++++ /dev/null
+@@ -1,27 +0,0 @@
+-// SPDX-FileCopyrightText: 2024 Crabtux <crabtux@mail.ustc.edu.cn>
+-// SPDX-License-Identifier: LGPL-3.0-or-later
+-
+-#include "RizinLoadImage.h"
+-#include "RizinUtils.h"
+-#include "PcodeFixupPreprocessor.h"
+-
+-#include <funcdata.hh>
+-#include <flow.hh>
+-#include <override.hh>
+-
+-using namespace ghidra;
+-
+-void PcodeFixupPreprocessor::fixupSharedReturnJumpToRelocs(RzAnalysisFunction *function, Funcdata *func, RzCore *core, RizinArchitecture &arch)
+-{
+-	RzList *xrefs = rz_analysis_function_get_xrefs_from(function);
+-	rz_list_foreach_cpp<RzAnalysisXRef>(xrefs, [&](RzAnalysisXRef *xref){
+-		// To ensure the instruction is a `jmp` instruction
+-		if (xref->type == RZ_ANALYSIS_XREF_TYPE_CODE)
+-		{
+-			// If the target location is a imported function, then do the patch.
+-			RzBinReloc *reloc = rz_core_get_reloc_to(core, xref->to);
+-			if (reloc != nullptr && reloc->import != nullptr)
+-				func->getOverride().insertFlowOverride(Address(arch.getDefaultCodeSpace(), xref->from), Override::CALL_RETURN);
+-		}
+-	});
+-}
+diff --git a/src/PcodeFixupPreprocessor.h b/src/PcodeFixupPreprocessor.h
+deleted file mode 100644
+index be4f1b3..0000000
+--- a/src/PcodeFixupPreprocessor.h
++++ /dev/null
+@@ -1,17 +0,0 @@
+-// SPDX-FileCopyrightText: 2024 Crabtux <crabtux@mail.ustc.edu.cn>
+-// SPDX-License-Identifier: LGPL-3.0-or-later
+-
+-#ifndef PCODE_PREPROCESSOR_H
+-#define PCODE_PREPROCESSOR_H
+-
+-#include "RizinArchitecture.h"
+-
+-#include <rz_core.h>
+-
+-class PcodeFixupPreprocessor
+-{
+-	public:
+-		static void fixupSharedReturnJumpToRelocs(RzAnalysisFunction *function, ghidra::Funcdata *func, RzCore *core, RizinArchitecture &arch);
+-};
+-
+-#endif
+\ No newline at end of file
+diff --git a/src/RizinArchitecture.cpp b/src/RizinArchitecture.cpp
+index c6f5bf2..d9a5185 100644
+--- a/src/RizinArchitecture.cpp
++++ b/src/RizinArchitecture.cpp
+@@ -112,6 +112,15 @@ Address RizinArchitecture::registerAddressFromRizinReg(const char *regname)
+ 	return it->second.getAddr();
+ }
+ 
++bool RizinArchitecture::isExternal(const Address &addr)
++{
++	if(addr.getSpace() != getDefaultCodeSpace())
++		return false;
++	RzCoreLock core(getCore());
++	const RzBinReloc *reloc = rz_core_get_reloc_to(core, addr.getOffset());
++	return reloc && reloc->import;
++}
++
+ Translate *RizinArchitecture::buildTranslator(DocumentStorage &store)
+ {
+ 	Translate *ret = SleighArchitecture::buildTranslator(store);
+diff --git a/src/RizinArchitecture.h b/src/RizinArchitecture.h
+index 6bd0b73..7faf2c4 100644
+--- a/src/RizinArchitecture.h
++++ b/src/RizinArchitecture.h
+@@ -39,6 +39,8 @@ class RizinArchitecture : public ghidra::SleighArchitecture
+ 		const std::vector<std::string> getWarnings() const { return warnings; }
+ 		ghidra::ContextDatabase *getContextDatabase();
+ 
++		bool isExternal(const ghidra::Address &addr) override;
++
+ 		void setRawPtr(bool rawptr) { this->rawptr = rawptr; }
+ 
+ 	protected:
+diff --git a/src/RizinScope.cpp b/src/RizinScope.cpp
+index 0ab2937..e773101 100644
+--- a/src/RizinScope.cpp
++++ b/src/RizinScope.cpp
+@@ -706,7 +706,10 @@ FunctionSymbol *RizinScope::registerRelocTarget(RzBinReloc *reloc) const
+ 	RzCoreLock core(arch->getCore());
+ 	if(!reloc->import || !reloc->import->name)
+ 		return nullptr;
+-	return cache->addFunction(Address(arch->getDefaultCodeSpace(), reloc->target_vaddr), reloc->import->name);
++	FunctionSymbol *sym = cache->addFunction(Address(arch->getDefaultCodeSpace(), reloc->target_vaddr), reloc->import->name);
++	if(rz_analysis_noreturn_at(core->analysis, reloc->target_vaddr))
++		sym->getFunction()->getFuncProto().setNoReturn(true);
++	return sym;
+ }
+ 
+ Symbol *RizinScope::registerFlag(RzFlagItem *flag) const
+diff --git a/src/core_ghidra.cpp b/src/core_ghidra.cpp
+index cb92feb..1d39ba3 100644
+--- a/src/core_ghidra.cpp
++++ b/src/core_ghidra.cpp
+@@ -8,7 +8,6 @@
+ #include "RizinPrintC.h"
+ #include "CodeXMLParse.h"
+ #include "ArchMap.h"
+-#include "PcodeFixupPreprocessor.h"
+ #include "rz_ghidra.h"
+ #include "rz_ghidra_internal.h"
+ #include "rz_ghidra_parts.h"
+@@ -223,11 +222,6 @@ static void Decompile(RzCore *core, ut64 addr, DecompileMode mode, std::stringst
+ 	if(!func)
+ 		throw LowlevelError("No function in Scope");
+ 
+-	// Other archs are not tested
+-	if (strcmp(rz_analysis_get_arch_target(core->analysis)->arch, "x86") == 0)
+-		// Must be called after arch.init(), but before decompiling the function
+-		PcodeFixupPreprocessor::fixupSharedReturnJumpToRelocs(function, func, core, arch);
+-
+ 	arch.getCore()->sleepBegin();
+ 	auto action = arch.allacts.getCurrent();
+ 	int res;

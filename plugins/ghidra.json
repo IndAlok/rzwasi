@@ -43,7 +43,9 @@
     "indirect-target.patch",
     "conditional.patch",
     "long-operands.patch",
-    "flow-targets.patch"
+    "flow-targets.patch",
+    "external-jumps.patch",
+    "ptrsub-loop.patch"
   ],
   "generate": [
     "ln -s ../../../subprojects/zlib-*/ zlib",
@@ -99,7 +101,6 @@
         "asm_ghidra.cpp",
         "CodeXMLParse.cpp",
         "core_ghidra.cpp",
-        "PcodeFixupPreprocessor.cpp",
         "RizinArchitecture.cpp",
         "RizinCommentDatabase.cpp",
         "RizinLoadImage.cpp",

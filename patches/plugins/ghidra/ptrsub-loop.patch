@@ -1,0 +1,42 @@
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/ruleaction.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/ruleaction.cc
+index 9596248..484ffb4 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/ruleaction.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/ruleaction.cc
+@@ -6947,6 +6947,7 @@ int4 RulePtraddUndo::applyOp(PcodeOp *op,Funcdata &data)
+ }
+ 
+ const int4 RulePtrsubUndo::DEPTH_LIMIT = 8;
++const int4 RulePtrsubUndo::UNDO_LIMIT = 16;
+ 
+ /// \class RulePtrsubUndo
+ /// \brief Remove PTRSUB operations with mismatched data-type information
+@@ -7155,7 +7156,12 @@ int4 RulePtrsubUndo::applyOp(PcodeOp *op,Funcdata &data)
+   int8 val = cvn->getOffset();
+   int8 multiplier;
+   int8 extra = getExtraOffset(op,multiplier);
+-  if (basevn->getTypeReadFacing(op)->isPtrsubMatching(val,extra,multiplier))
++  Datatype *ct = basevn->getTypeReadFacing(op);
++  if (ct->isPtrsubMatching(val,extra,multiplier))
++    return 0;
++  // with settled data-types RulePtrArith can make the same PTRSUB again, for ever
++  if (data.isTypeRecoveryExceeded() && ct->isPtrsubMatching(val,0,0) &&
++      undone[pair<Address,uintb>(op->getAddr(),cvn->getOffset())]++ >= UNDO_LIMIT)
+     return 0;
+ 
+   data.opSetOpcode(op,CPUI_INT_ADD);
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/ruleaction.hh b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/ruleaction.hh
+index 5b8c80d..1642a04 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/ruleaction.hh
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/ruleaction.hh
+@@ -1118,8 +1118,11 @@ class RulePtrsubUndo : public Rule {
+   static int8 getExtraOffset(PcodeOp *op,int8 &multiplier);
+   static int8 removeLocalAdds(Varnode *vn,Funcdata &data);
+   static int8 removeLocalAddRecurse(PcodeOp *op,int4 slot,int4 maxLevel,Funcdata &data);
++  static const int4 UNDO_LIMIT;		///< How often one PTRSUB is undone once the data-types no longer change
++  map<pair<Address,uintb>,int4> undone;	///< What was undone since then, and how often
+ public:
+   RulePtrsubUndo(const string &g) : Rule(g, 0, "ptrsubundo") {}	///< Constructor
++  virtual void reset(Funcdata &data) { undone.clear(); }
+   virtual Rule *clone(const ActionGroupList &grouplist) const {
+     if (!grouplist.contains(getGroup())) return (Rule *)0;
+     return new RulePtrsubUndo(getGroup());
