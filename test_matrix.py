@@ -717,8 +717,10 @@ class CommittedTests(unittest.TestCase):
             self.assertRegex(entry['review'], r'^\d+\.\d+\.\d+$')
             for samples in entry['answers'].values():
                 for name, stages in samples.items():
-                    # the facts of a compiled sample follow from its source.
-                    self.assertTrue(MADE_BY[name] == () or stages.keys() <= {'native', 'package'})
+                    # the facts of a compiled sample follow from its source. what has an answer for all samples depends on no compiler.
+                    shared = {stage: answers.keys() for stage, answers in samples.get('*', {}).items()}
+                    self.assertTrue(name == '*' or MADE_BY.get(name) == () or stages.keys() <= {'native', 'package'}
+                                    or all(answers.keys() <= shared.get(stage, set()) for stage, answers in stages.items()), name)
                     self.assertTrue(all(answers and all(isinstance(text, str) for text in answers.values()) for answers in stages.values()))
 
 
