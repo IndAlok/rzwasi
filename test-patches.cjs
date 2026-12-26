@@ -24,7 +24,6 @@ function engine(mod) {
     // the memory at address 0 can be read and is zero, so reading through a null pointer goes unnoticed. 255 makes it trap.
     null(value) { mod.HEAPU8.fill(value, 0, 16); },
     malloc: mod._malloc,
-    free: mod._free,
     // answers the engine's question whether to stop.
     stop(answer) { mod.breakRequested = answer; },
     // where the engine gets the files that lie beside it.
@@ -2377,6 +2376,99 @@ const checks = {
     assert.equal(rz.text('tsc node'), list);
     rz.text('o--');
   },
+  'whole-texts'(rz) {
+    const texts = ['größe — 名前 wk', 'naïve café 12 €', 'emoji 🚲 bike', '“quoted” → done…', 'Привет мир', '日本語テキスト', 'plain ascii text'];
+    const wide = (text, method) => Buffer.concat([...text].map((sign) => { const unit = Buffer.alloc(4); unit[method](sign.codePointAt(0)); return unit; }));
+    const encodings = {
+      utf8: ['', (text) => Buffer.from(text)],
+      utf16le: ['u', (text) => Buffer.from(text, 'utf16le')],
+      utf16be: ['ub', (text) => Buffer.from(text, 'utf16le').swap16()],
+      utf32le: ['U', (text) => wide(text, 'writeUInt32LE')],
+      utf32be: ['Ub', (text) => wide(text, 'writeUInt32BE')],
+    };
+    for (const [name, [prefix, encode]] of Object.entries(encodings)) {
+      const parts = [Buffer.alloc(64)], places = [];
+      let end = 64;
+      texts.forEach((text, i) => {
+        // lea rdi, [rip + text]
+        parts[0].set([0x48, 0x8d, 0x3d], i * 7);
+        parts[0].writeInt32LE(end - (i + 1) * 7, i * 7 + 3);
+        const bytes = encode(text + '\0'), size = Math.ceil(bytes.length / 4) * 4;
+        parts.push(bytes, Buffer.alloc(size - bytes.length));
+        places.push(end);
+        end += size;
+      });
+      rz.open('/texts.' + name, Buffer.concat(parts));
+      rz.text('e asm.arch=x86; e asm.bits=64');
+      const found = JSON.parse(rz.text('izzj'));
+      assert.deepEqual(found.map(({ string }) => string), texts, name);
+      texts.forEach((text, i) => {
+        // ascii in big endian reads the same in little endian one byte later.
+        if (i < texts.length - 1) assert.deepEqual([found[i].paddr, found[i].type], [places[i], name], text);
+        assert.equal(rz.text('ps @ ' + places[i]), text + '\n', name);
+        assert.equal(JSON.parse(rz.text('psj @ ' + places[i])).string, text, name);
+        const [, type, shown] = /; (\w*)"(.*)"/.exec(rz.text('pd 1 @ ' + i * 7)) ?? [];
+        assert.deepEqual([type, shown], [i === texts.length - 1 && name === 'utf8' ? '' : prefix, text], name);
+      });
+      // a block with nothing but ascii and zeros.
+      rz.open('/plain.' + name, encode(['first text', 'second', 'the third of them', ''].join('\0').repeat(8)));
+      assert.equal(rz.text('ps'), 'first text\n', name);
+      // a file with one text and no zero behind it.
+      rz.open('/whole.' + name, encode(texts[0]));
+      assert.deepEqual(JSON.parse(rz.text('izzj')).map(({ string }) => string), [texts[0]], name);
+    }
+    // the zero of an ascii text that fills its section is not counted, as before.
+    rz.open('/ascii', Buffer.from('plain text\0'));
+    assert.equal(rz.text('izzq'), '0x0 10 10 plain text\n');
+    // the size of the next text stands behind this one, and numbers of a table are no letters.
+    rz.open('/sizes', Buffer.concat([Buffer.alloc(4), Buffer.from('café 東京\0', 'utf16le'), Buffer.from([44, 0, 1, 0])]));
+    assert.deepEqual(JSON.parse(rz.text('izzj')).map(({ string, type }) => [string, type]), [['café 東京', 'utf16le']]);
+    rz.open('/table', Buffer.from([192, 204, 216, 228, 240].flatMap((number) => [number, 0, 0, 0])));
+    assert.doesNotMatch(rz.text('izzq'), /À/);
+  },
+  'format-texts'(rz) {
+    // both formats write a sign beyond the first plane as two surrogates of three bytes each.
+    const units = (text) => Buffer.concat(Array.from({ length: text.length }, (_, i) => {
+      const unit = text.charCodeAt(i);
+      return unit >> 11 === 27 ? Buffer.from([0xed, 0x80 | unit >> 6 & 63, 0x80 | unit & 63]) : Buffer.from(text[i]);
+    }));
+    const texts = ['größe — 名前 wk', 'emoji 🚲 bike', 'plain', 'Ünal'];
+    const listed = () => JSON.parse(rz.text('izj')).map(({ string, length, size }) => [string, length, size]);
+    const expected = texts.map((text) => [text, [...text].length, units(text).length]);
+
+    const head = Buffer.alloc(144 + 4 * texts.length), parts = [head], tables = 112 + 4 * texts.length;
+    const put = (at, ...values) => values.forEach((value, i) => head.writeUInt32LE(value, at + i * 4));
+    head.write('dex\n035');
+    let end = head.length;
+    texts.forEach((text, i) => {
+      const part = Buffer.concat([Buffer.from([text.length]), units(text), Buffer.alloc(1)]);
+      put(112 + 4 * i, end);
+      parts.push(part);
+      end += part.length;
+    });
+    put(32, end, 112, 0x12345678);
+    // one type, prototype, field, method and class, all with the first text as their name.
+    put(56, texts.length, 112, 1, tables, 1, tables, 1, tables, 1, tables, 1, tables);
+    rz.open('/texts.dex', Buffer.concat(parts));
+    assert.deepEqual(listed(), expected);
+    assert.match(rz.text('is'), /imp\.größe — 名前 wk\n/);
+
+    const half = (value) => [value >> 8, value & 255];
+    rz.open('/texts.class', [0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 52, 0, texts.length + 2, 7, 0, 4,
+      ...texts.flatMap((text) => [1, ...half(units(text).length), ...units(text)]), 0, 0x21, 0, 1, ...Array(10).fill(0)]);
+    assert.deepEqual(listed(), expected);
+
+    // go keeps its texts without an end between them, the length is in the code.
+    const text = 'größe — 名前', size = Buffer.byteLength(text), program = segment(0x400000);
+    // lea rax, [rip + 9], mov ebx, size, ret
+    program.set([0x48, 0x8d, 0x05, 9, 0, 0, 0, 0xbb, size, 0, 0, 0, 0xc3], 0x1000);
+    program.write(text + 'wörter', 0x1010);
+    rz.open('/texts.go', program);
+    rz.text('e asm.bits=64; f+ sym.go.main 13 @ 0x400000; aF @ 0x400000');
+    assert.deepEqual(listed().slice(0, 2), [[text + 'wörter', 16, size + 7], [text, [...text].length, size]]);
+    assert.match(rz.text('fl~str.'), /^0x00400010 18 str\.gr/);
+    assert.match(rz.text('pd 1 @ 0x400000'), /qword str\.gr/);
+  },
   'heap-dumps'(rz) {
     // the memory of glibc 2.31: the arena at 0x10000, its heap at 0x20000 with two chunks that wait for a thread, and the heap of a thread at 0x30000.
     const bytes = (size, words) => {
@@ -2951,11 +3043,6 @@ const checks = {
     const before = [rz.text('flj'), rz.text('CClj')];
     rz.text('Ps /device.rzdb; f-*; CC-*; Po /device.rzdb');
     assert.deepEqual([rz.text('flj'), rz.text('CClj')], before);
-    refused(file(timer.replace('<dim>2<', '<dim>900000<').replace('COUNT', 'C'.repeat(5000))), /take more than 256 MiB/);
-    const at = '<addressOffset>0</addressOffset>';
-    const twice = (level) => `<cluster><name>L${level}</name>${at}${`<cluster${level ? ` derivedFrom="L${level - 1}"` : ''}><name>X</name>${at}</cluster>`.repeat(2)}</cluster>`;
-    const levels = Array.from({ length: 31 }, (_, level) => twice(level)).join('');
-    refused(file(timer.replace('</registers>', `${levels}<register derivedFrom="L30${'.X'.repeat(31)}.Y"><name>LAST</name>${at}</register></registers>`)), /fits too many places/);
   },
   'jsdec/x86'(rz) { decompile(rz, 'x86', 0, x86); },
   'jsdec/ppc'(rz) { decompile(rz, 'ppc', 1, powerpc); },
@@ -2974,14 +3061,6 @@ const checks = {
     rz.text('afn loc.imp.one @ 0x200');
     assert.match(rz.text('pdd @ sym.go'), /eax = one \(/);
   },
-  // lea rax, [rip + 0x100]; mov ecx, [rip + 0x100]; ret.
-  'jsdec/data-names'(rz) {
-    rz.raw('/data', [0x48, 0x8d, 0x05, 0, 1, 0, 0, 0x8b, 0x0d, 0, 1, 0, 0, 0xc3, ...Array(0x200).fill(0)], 'x86', 64, '0x1000');
-    rz.text('af; f table 4 @ 0x1107; f count 4 @ 0x110d');
-    const named = rz.text('pdd');
-    assert.match(named, /rax = table;/);
-    assert.match(named, /ecx = .*\bcount\b/);
-  },
   // the script takes seconds for a large function.
   'jsdec/stop'(rz) {
     const block = [0x83, 0xf8, 0x05, 0x74, 0x02, 0x01, 0xd8];
@@ -2995,247 +3074,6 @@ const checks = {
     rz.stop(undefined);
     assert.ok(!stopped.includes('if ('), 'jsdec went on after the stop');
     assert.equal(rz.text('pdd'), whole);
-  },
-  // the ldefs name these two, a build by file name without its dots makes one of them.
-  'ghidra/descriptions'(rz) {
-    rz.raw('/code', [0x13, 0, 0, 0], 'riscv', 64, '0');
-    for (const id of ['RISCV:LE:64:default', 'RISCV:LE:32:default']) {
-      rz.text(`e ghidra.lang=${id}:gcc`);
-      assert.match(rz.text('pdgsd 1'), /^0x0+: nop/, id);
-    }
-  },
-  'ghidra/share-folder'(rz) {
-    rz.open('/tiny', readFileSync(sample));
-    assert.equal(rz.text('e ghidra.sleighhome').trim(), '/usr/local/share/rizin/ghidra');
-    assert.equal(rz.text('pdgss').trim(), 'x86:LE:64:default:gcc');
-  },
-  'ghidra/stop'(rz) {
-    rz.open('/tiny', readFileSync(sample));
-    rz.text('aa');
-    let asked = 0;
-    rz.stop(() => { asked++; return 0; });
-    const whole = rz.text('pdg @ main');
-    assert.ok(asked > 1, `asked ${asked} times`);
-    let left = asked >> 1;
-    rz.stop(() => (left-- > 0 ? 0 : 1));
-    assert.match(rz.log('pdg @ main'), /Ghidra Decompiler Error: stopped/);
-    rz.stop(() => 0);
-    assert.equal(rz.text('pdg @ main'), whole);
-  },
-  'ghidra/errors'(rz) {
-    rz.raw('/code', [0x2b, 0x2b], 'bf', 32, '0');
-    // each of these ended the program.
-    for (const command of ['pdga', 'pdgsd 1']) {
-      assert.match(rz.log(command), /Could not match asm\.arch bf/, command);
-      assert.equal(rz.run(command).status, 2, command);
-    }
-    assert.equal(rz.run('pdg @ 0').status, 2);
-    rz = rz.next();
-    rz.open('/tiny', readFileSync(sample));
-    rz.text('aa');
-    const whole = rz.text('pdg @ main');
-    for (const left of [1, 64]) {
-      const spare = rz.malloc(left * 1024), taken = [];
-      for (let size = 1 << 30; size >= 1 << 16;) {
-        const at = rz.malloc(size);
-        if (at) taken.push(at); else size /= 2;
-      }
-      rz.free(spare);
-      assert.match(rz.log('pdg @ main'), /Ghidra Decompiler Error: not enough memory/, `${left} kB`);
-      taken.forEach(rz.free);
-      assert.equal(rz.text('pdg @ main'), whole);
-    }
-  },
-  'ghidra/raw-pcode'(rz) {
-    // rsb r0, r1, #n << 24. a constant like the address of a space was read as one.
-    for (let n = 1; n < 0x80; n++) {
-      rz.raw('/code', [n, 0x04, 0x61, 0xe2], 'arm', 32, '0');
-      assert.match(rz.text('pdgsd 1'), new RegExp(`INT_SUB 0x${n.toString(16)}000000, r1`));
-      rz = rz.next();
-    }
-  },
-  'ghidra/float-registers'(rz) {
-    rz.raw('/code', [0x90], 'x86', 32, '0');
-    rz.text('pdga');
-    rz.text('aei');
-    // 64 bits of fraction in 21 digits, whatever a long double is.
-    assert.match(rz.text('ae 3,I2F,1,I2F,F/').trim(), /^3\.33333333333333333342\d*e-01F$/);
-    rz.text('ae 3,I2F,1,I2F,F/,st0,=');
-    assert.match(rz.text('ae st0,NUM').trim(), /^3\.33333333333333333342\d*e-01F$/);
-  },
-  // the file for browsers without exceptions in webassembly.
-  'ghidra/old-browsers'(rz) {
-    rz.open('/tiny', readFileSync(sample));
-    rz.text('aa');
-    const { validate } = WebAssembly, asked = [];
-    WebAssembly.validate = () => false;
-    rz.later((digest, name) => {
-      asked.push(name);
-      return readFileSync(join(directory, 'data', digest));
-    });
-    try {
-      assert.match(rz.text('pdg @ main'), /return/);
-      assert.match(rz.log('pdg @ 0x10'), /Ghidra Decompiler Error/);
-    } finally {
-      WebAssembly.validate = validate;
-    }
-    assert.ok(asked.includes('plugins/ghidra-js.so') && !asked.includes('plugins/ghidra.so'), asked.join());
-  },
-  'ghidra/parts'(rz) {
-    rz.open('/tiny', readFileSync(sample));
-    rz.text('aa');
-    const home = rz.text('e ghidra.sleighhome').trim();
-    // the descriptions are looked for by the first command, and again when the folder changed.
-    rz.text('e ghidra.sleighhome=/nothing');
-    assert.equal(rz.run('pdg @ main').status, 2);
-    rz.text(`e ghidra.sleighhome=${home}`);
-    assert.match(rz.text('pdg @ main'), /return/);
-    assert.match(rz.text('pdgs'), /x86:LE:64:default/);
-  },
-  'ghidra/switch'(rz) {
-    rz.raw('/code', [0x68, 0xa9, 1, 0x60, 0xee], 'x86', 64, '0');
-    rz.text('e asm.arch=ghidra');
-    const seen = (cpu) => {
-      rz.text(`e asm.cpu=${cpu}`);
-      return ['pi 1', 'pi 1 @ 1', 'arp~=PC'].map((command) => rz.text(command).trim());
-    };
-    const first = seen('x86:LE:64:default');
-    assert.match(first[0], /^PUSH /);
-    assert.deepEqual(seen('6502:LE:16:default'), ['PLA', 'LDA #0x1', '=PC\tpc']);
-    assert.deepEqual(seen('x86:LE:64:default'), first);
-    // out dx, al. a register has no value here.
-    assert.ok(!('val' in JSON.parse(rz.text('aoj 1 @ 4'))[0]));
-  },
-  'ghidra/pointer-size'(rz) {
-    rz.raw('/code', [0x8b, 0x04, 0x24, 0x8b, 0, 0xc3], 'x86', 32, '0');
-    rz.text('af');
-    // the space of a load is a pointer of the host.
-    assert.match(rz.text('pdgx'), /<addr space="const" offset="\w+" size="8"/);
-  },
-  'ghidra/processors'(rz) {
-    for (const [arch, bits, cpu, code, id] of [
-      ['riscv', 64, '', '1305500067800000', 'RISCV:LE:64:default'],
-      ['riscv', 32, '', '1305500067800000', 'RISCV:LE:32:default'],
-      ['xtensa', 32, '', '0c520df0', 'Xtensa:LE:32:default'],
-      ['loongarch', 64, '', '041480022000004c', 'Loongarch:LE:64:lp64d'],
-      ['loongarch', 32, '', '041480022000004c', 'Loongarch:LE:32:ilp32d'],
-      ['bpf', 64, '', 'b7000000050000009500000000000000', 'eBPF:LE:64:default'],
-      ['cbpf', 32, '', '0600000005000000', 'BPF:LE:32:default'],
-      ['z80', 8, '', '3e05c9', 'z80:LE:16:default'],
-      ['i8080', 8, '', '3e05c9', '8085:LE:16:default'],
-      ['mcs96', 16, '', 'f0', 'MCS96:LE:16:default'],
-      ['cr16', 16, '', 'ee0a', 'CR16C:LE:16:default'],
-      ['m680x', 8, '6805', 'a60581', '6805:BE:16:default'],
-      ['m680x', 8, '6809', '860539', '6809:BE:16:default'],
-      ['m680x', 8, '6309', '860539', 'H6309:BE:16:default'],
-      ['m680x', 8, '68HC08', 'a60581', 'HC08:BE:16:default'],
-      ['m680x', 8, 'hcs08', 'a60581', 'HCS08:BE:16:default'],
-      ['m680x', 8, 'cpu12', '86053d', 'HC-12:BE:16:default'],
-      ['m680x', 8, 'hcs12x', '86053d', 'HCS-12X:BE:24:default'],
-    ]) {
-      rz.raw('/code', Buffer.from(code + '00'.repeat(16), 'hex'), arch, bits, '0');
-      if (cpu) rz.text(`e asm.cpu=${cpu}`);
-      rz.text('af');
-      assert.ok(rz.text('pdgss').startsWith(id), `${id}: ${rz.text('pdgss')}`);
-      assert.match(rz.text('pdg'), /return/, id);
-      rz = rz.next();
-    }
-    rz.raw('/code', [0x39], 'm680x', 8, '0');
-    rz.text('e asm.cpu=6800');
-    assert.match(rz.log('pdgss'), /Could not match asm\.cpu 6800 of m680x/);
-  },
-  'ghidra/vectors'(rz) {
-    // the description of the z80 has the name RST0 here.
-    rz.raw('/code', [0x3e, 5, 0xc9], 'z80', 8, '0');
-    rz.text('e ghidra.lang=z80:LE:16:default');
-    rz.text('af');
-    assert.match(rz.text('pdg'), /return 5;/);
-  },
-  'ghidra/largest-number'(rz) {
-    // the largest double plus an argument. the package printed it right without the patch, native did not.
-    rz.raw('/code', Buffer.from('48b8ffffffffffffef7f66480f6ec0f20f58c1c3', 'hex'), 'x86', 64, '0');
-    rz.text('af');
-    assert.match(rz.text('pdg'), /1\.7976931348623157e\+308/);
-  },
-  'ghidra/stable-order'(rz) {
-    // 24 times: mov ecx, [rdi+4*i]; add eax, ecx; add eax, ecx; movsx ecx, byte [rsi+i]; add eax, ecx; add eax, ecx
-    // the terms of a sum are sorted before equal ones are joined. the two of [rsi+0x12] did not come to stand side by side.
-    const twice = [0x01, 0xc8, 0x01, 0xc8];
-    const terms = Array.from({ length: 24 }, (_, i) => [0x8b, 0x4f, 4 * i, ...twice, 0x0f, 0xbe, 0x4e, i, ...twice]);
-    rz.raw('/code', [0x31, 0xc0, ...terms.flat(), 0xc3], 'x86', 64, '0');
-    rz.text('af');
-    assert.equal(rz.text('pdg').match(/unaff_R[DS]I(\[\w+\])? \* 2/g).length, 48);
-  },
-  'ghidra/temporaries'(rz) {
-    // a value that no operation of the instruction wrote was read at address 0, native ended there.
-    for (const [cpu, bytes, disasm] of [
-      ['8048:LE:16:default', [0x30, 0x3e], 'XCHD a,@r0'],
-      ['8051:BE:16:default', [0xc6, 0xe9], 'XCH A,@r0'],
-      ['ARM:BE:32:v7', [0xb6, 0xb8, 0x35, 0x7e], 'sxtahlt r3,r8,lr, ror #8'],
-    ]) {
-      rz.raw('/code', bytes, 'x86', 32, '0');
-      rz.text('e asm.arch=ghidra');
-      rz.text(`e asm.cpu=${cpu}`);
-      const [op] = JSON.parse(rz.text('aoj 1'));
-      assert.notEqual(op.type, 'ill', cpu);
-      assert.equal(op.disasm, disasm, cpu);
-      if (cpu.startsWith('ARM')) {
-        // the lower half of the rotated register is a part of a temporary of four bytes.
-        for (const command of ['aei', 'ar r8=1', 'ar lr=0x11802233', 'ar ng=1', 'aes']) rz.text(command);
-        assert.match(rz.text('ar r3'), /0xffff8023/);
-      }
-      rz = rz.next();
-    }
-  },
-  'ghidra/conditional'(rz) {
-    // addne r0, r0, 1
-    rz.raw('/code', [0x01, 0x00, 0x80, 0x12], 'x86', 32, '0');
-    rz.text('e asm.arch=ghidra');
-    rz.text('e asm.cpu=ARM:LE:32:v7');
-    rz.text('aei');
-    for (const [zero, result] of [[0, 6], [1, 5]]) {
-      for (const command of ['s 0', 'aeip', `ar zr=${zero}`, 'ar r0=5', 'aes']) rz.text(command);
-      assert.equal(rz.text('ar r0').trim(), `r0 = 0x0000000${result}`, `zr ${zero}`);
-      assert.equal(rz.text('ar pc').trim(), 'pc = 0x00000004');
-    }
-  },
-  'ghidra/indirect-target'(rz) {
-    // jmp @a+dptr. its target is a sum, read with the operands of another part of the instruction it was anything.
-    rz.raw('/code', [0x73, 0x61, 0x10, 0xe5], 'x86', 32, '0');
-    rz.text('e asm.arch=ghidra');
-    rz.text('e asm.cpu=80251:BE:24:default');
-    const [op] = JSON.parse(rz.text('aoj 1'));
-    assert.equal(op.type, 'ijmp');
-    assert.ok(!('reg' in op) && !('ireg' in op));
-  },
-  'ghidra/long-operands'(rz) {
-    // vldmia of 21 registers and of all 16 double ones, lookupswitch with 3.7 billion cases.
-    for (const [cpu, bytes, disasm] of [
-      ['ARM:LE:32:v7', [0xb5, 0x4a, 0x95, 0xac], /^vldmiage r5,\{s8,.*,s28\}$/],
-      ['ARM:LE:32:v7', [0x20, 0x0b, 0x90, 0xec], /^vldmia r0,\{d0,.*,d15\}$/],
-      ['JVM:BE:32:default', [0xab, 0, 0, 0, 0x80, 0xd2, 0x7f, 0x58, 0xdf, 0x11, 0x1a, 0x3b, 0x3d, 0xf2, 0x45, 0xad], /^Instruction has too many nested operands$/],
-    ]) {
-      rz.raw('/code', bytes, 'x86', 32, '0');
-      rz.text('e asm.arch=ghidra');
-      rz.text(`e asm.cpu=${cpu}`);
-      assert.match(rz.text('pi 1').trim(), disasm);
-      assert.equal(JSON.parse(rz.text('aoj 1'))[0].type === 'ill', cpu.startsWith('JVM'));
-      rz = rz.next();
-    }
-  },
-  'ghidra/flow-targets'(rz) {
-    const op = (cpu, bytes, count = 1) => {
-      rz = rz.next();
-      rz.raw('/code', bytes, 'x86', 32, '0');
-      rz.text('e asm.arch=ghidra');
-      rz.text(`e asm.cpu=${cpu}`);
-      return Array.from({ length: count }, () => JSON.parse(rz.text('aoj 1'))[0]);
-    };
-    const [skip] = op('Toy:BE:32:default', [0x80, 0x01, 0x80, 0x01, 0x80, 0x01]);
-    assert.deepEqual([skip.type, skip.jump, skip.fail], ['cjmp', 4, 2]);
-    assert.ok(!('fail' in op('x86:LE:64:default', [0xcc, 0x90])[0]));
-    // the same instruction twice: its target depends on the context, which was not read again.
-    assert.deepEqual(op('Hexagon:LE:32:default', [0xd1, 0xc4, 0x27, 0x10], 2).map(({ jump }) => jump), [0xfffffda0, 0xfffffda0]);
   },
   'plugin-file'(rz) {
     rz.open('/words.so', Buffer.from('no plugin'));

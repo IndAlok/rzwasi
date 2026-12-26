@@ -89,7 +89,6 @@ the package has the plugins of Rizin's catalog that can run in a browser, linked
 
 | plugin | what it adds | license | compared with the same plugin in the native reference |
 |---|---|---|---|
-| ghidra, rz-ghidra 2f54271 with ghidra 3e5d774 | the decompiler `pdg`, and the processor `ghidra` that disassembles and analyzes with its 195 descriptions | LGPL-3.0-or-later, ghidra Apache-2.0, pugixml MIT | equal in `pdg pdgo pdgj pdg* pdgx pdgd pdgs pdgsd pdga` and in the lists of the processor, on 87 samples, on random bytes with each description, and in the 63 tests of the plugin itself |
 | jsdec, commit f10b8c1 | the decompiler `pdd` | BSD-3-Clause, quickjs-ng MIT | 86 of 88 samples with functions are equal. two WebAssembly samples differ, because their functions have other bounds or operands here |
 | jaguar-gpu, rizin-extras b758e6b | the processor `jaguar-gpu` of the Atari Jaguar | LGPL-3.0-only | equal in `pi pd pdj aoj af afbj pdfj agf`, on random bytes and on code, with both byte orders |
 | kvx, rizin-extras b758e6b | the processor `kvx` of Kalray, long instruction words | LGPL-3.0-only, its instruction table GPL-2.0-or-later | equal in `pi pd pdj aoj af afbj pdfj agf`, on random bytes and on code, with 32 and 64 bits. big endian is refused alike |
@@ -119,8 +118,6 @@ An analysis of a small program takes longer with signatures, natively and here. 
 |---|---|---|---|---|---|
 | `tiny` (ELF x86-64) | 0.05 s, 1.07 s | 13 MB, 239 MB | 0.47 s, 1.07 s | 251 MB, 340 MB | 0.40 s, 0.97 s |
 | `pe64.exe` | 0.16 s, 2.61 s | 18 MB, 172 MB | 0.55 s, 1.99 s | 249 MB, 320 MB | 0.71 s, 2.13 s |
-
-In the page, the peak memory of the whole browser for these two and `pe32.exe` rises by 7 to 53 MiB in Chromium (from 736 to 789 MiB for `tiny`) and by 92 to 153 MiB in Firefox (from 890 to 1,043 MiB for `tiny`), median of five.
 
 `package_data.py` makes a pack of your own files. RzWeb and its MCP server apply the pack to a project on request. The license of the files is yours to check and to name.
 
@@ -371,7 +368,7 @@ RZWEB_PATCHED="$PWD/patched" ./test-profile.sh "$native_bin/rizin" dist reports
 
 ### Damaged files and senseless input
 
-`fuzz/all.sh` builds the patched sources with the address sanitizer of clang and libfuzzer, then changes small files and texts for each reader of the engine: file formats, pdb, projects, signatures, magic files, certificates, packed data, names, regular expressions, databases, c types, esil, instructions of every processor and every description of ghidra, functions for its decompiler, `pf` formats and command lines. it needs a linux without anything of value, because the readers get random commands.
+`fuzz/all.sh` builds the patched sources with the address sanitizer of clang and libfuzzer, then changes small files and texts for each reader of the engine: file formats, pdb, projects, signatures, magic files, certificates, packed data, names, regular expressions, databases, c types, esil, instructions of every processor, `pf` formats and command lines. it needs a linux without anything of value, because the readers get random commands.
 
 ```sh
 OUT=$PWD/out RZWEB_FIXTURES=$PWD/fixtures RZWEB_CONTAINERS=$PWD/containers fuzz/all.sh 3600 bin pdb
