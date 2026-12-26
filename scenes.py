@@ -9,7 +9,7 @@ from pathlib import Path
 from struct import pack
 
 import documents
-from compare import Answer, Step, rows
+from compare import Step, ended, rows
 
 SCENES = [
     ('functions.elf', '''
@@ -291,8 +291,8 @@ Fl
     '''),
     ('functions.elf', '''
 + o malloc://64
-r+ 4 => r
-r- 4 => r
+r+ 4 @ 0 => r
+r- 4 @ 0 => r
 wen 4 @ 0 => r
     '''),
     ('classes-stripped', '''
@@ -335,7 +335,7 @@ wxf bytes.hex @ 0x400300 => p8 16 @ 0x400300
 waf code.asm @ 0x400300 => p8 16 @ 0x400300
 wu change.patch => p8 16 @ 0x400200
 yfa words => y
-yf 3 words => y
+yf 3 words @ 0 => y
 to types.h => ts~made
 arpo regs.txt; ar~?
 arpg regs.gdb; ar~?
@@ -361,7 +361,7 @@ on+ malloc://32 0x20000 => ol
 op 4 => ol
 opn => ol
 opp => ol
-opr => ol
+opr => ol~malloc
 ou 4 => ol
 ox 3 4 => ol
 o- 4 => ol
@@ -920,11 +920,7 @@ SILENT = {
     'Says why a process stopped, and a file has none': 'di',
     'Shows the registers and the stack of a running process': 'pCD',
     'Searches for keys, which is out of scope': '/cm /cmq',
-    'Passes to aoml, which rizin no longer has': '/al /alj',
     'Rizin stores the number of the tab and never reads it': '%0 %1',
-    'Rizin builds the json list and never prints it': '/afj /amj /atj',
-    'Rizin only knows this search without a letter behind it and refuses the others': '/+j /+q /+t',
-    'Writes what it finds to the error output': '/p /pj /pq /pt',
     'Asks for statistics of the emulator, which rizin never keeps': 'aek aek-',
     'Only frees the emulator, and the next command that needs one makes it again': 'aei-',
     'Only a shared object adds interrupts, which a browser cannot load': 'aeli aelir',
@@ -1046,7 +1042,7 @@ def compare(at, records, engines, sample, recorded):
         if not prepares and not (before[0].text != after[0].text if question else answer[0].text.strip()):
             raise ValueError(f'{call!r} in scene {at} shows nothing')
         label = f'{call} => {question}' if question else call
-        pairs = [answer, after] if question else [answer]
+        pairs = [ended(*answer), after] if question else [ended(*answer)]
         steps = [Step('scene', label, call)] * len(pairs)
         for row in rows('commands', steps, *zip(*pairs), recorded):
             if row['status'] == 'different' or not prepares:

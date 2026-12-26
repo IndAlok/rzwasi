@@ -1172,5 +1172,206 @@
     }
    }
   }
+ },
+ "The json of flag spaces and local flags is a valid list": {
+  "owner": "search-answers",
+  "review": "0.11.0",
+  "answers": {
+   "reports": {
+    "*": {
+     "open": {
+      "fsslj": "[{\"ordinal\":0,\"name\":\"*\",\"selected\":true}]\n"
+     }
+    },
+    "answer.luac": {
+     "open": {
+      "fsslj": "[{\"ordinal\":0,\"name\":\"*\",\"selected\":false},{\"ordinal\":1,\"name\":\"*\",\"selected\":true}]\n"
+     }
+    },
+    "classes": {
+     "open": {
+      "fsslj": "[{\"ordinal\":0,\"name\":\"*\",\"selected\":false},{\"ordinal\":1,\"name\":\"*\",\"selected\":true}]\n"
+     }
+    },
+    "libexample.so": {
+     "open": {
+      "fsslj": "[{\"ordinal\":0,\"name\":\"*\",\"selected\":false},{\"ordinal\":1,\"name\":\"symbols\",\"selected\":false},{\"ordinal\":2,\"name\":\"*\",\"selected\":true}]\n"
+     }
+    },
+    "libmaths.so": {
+     "open": {
+      "fsslj": "[{\"ordinal\":0,\"name\":\"*\",\"selected\":false},{\"ordinal\":1,\"name\":\"symbols\",\"selected\":false},{\"ordinal\":2,\"name\":\"*\",\"selected\":true}]\n"
+     }
+    }
+   },
+   "commands": {
+    "functions.elf": {
+     "aaa": {
+      "f.l*j": "[{\"entry0\":[{\"foo\":4194816}]}]\n",
+      "fsslj": "[{\"ordinal\":0,\"name\":\"foo\",\"selected\":true}]\n"
+     }
+    }
+   }
+  }
+ },
+ "A flag zone starts at the address that was given": {
+  "owner": "search-answers",
+  "review": "0.11.0",
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "scene": {
+      "fz one @ main => fzl": "\u00000x00400200  0x00400200  one\n"
+     },
+     "aaa": {
+      "fzl": "0x00400200  0x00400200  foo\n"
+     }
+    }
+   }
+  }
+ },
+ "Every hit of a text searched in parts keeps its own flag": {
+  "owner": "search-answers",
+  "review": "0.11.0",
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "aaa": {
+      "/+ foo": "0x00400337 1 hit.bytes.0\n0x00400334 1 hit.bytes.1\n0x0040033d 1 hit.bytes.2\n0x00400334 1 hit.bytes.3\n0x0040033d 1 hit.bytes.4\n"
+     }
+    }
+   }
+  }
+ },
+ "Searches that print nothing in the pinned release answer": {
+  "owner": "search-answers",
+  "review": "0.11.0",
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "aaa": {
+      "/+j foo": "116aad58e82c17bae21fea7c8b8fe2cbb26adc31734e859bd6407a6e700f0587",
+      "/+q foo": "0x00400337\n0x00400334\n0x0040033d\n0x00400334\n0x0040033d\n",
+      "/+t foo": "d07c553bd315d0dcc7e7c75fe47f0e4d424b561daad4586026bcef5c9c4cede4",
+      "/afj cpu": "05513fb770e9fdfd866a933121ca460bdb588604b625956d8cf6f31d3abfee0a",
+      "/al": "14947d0ae53a8c1fe30ec2202cddf4c39f9078320857a392ec26d4b1d748f65f",
+      "/alj": "fdb126b63de278226ad7a3f8b17e55ad3040643cd7ff1b0e70b73c936266ad72",
+      "/amj mov": "35dc77a749f3c192694c845d2ea10d08b7a5a6d8f9772d93cbd1b6433159d610",
+      "/atj mov": "35dc77a749f3c192694c845d2ea10d08b7a5a6d8f9772d93cbd1b6433159d610",
+      "/p 0x10": "45efcc81531164118bbb7f4dd0239b4b0d7a538f84761f32720ed90d4b496459",
+      "/pj 0x10": "3558515073eefd15e9b7b65e432fdc135091dffd6042a6fad3d0b2e9a8be748a",
+      "/pq 0x10": "6b22c0670ab5eee5458426224c1ba9596e02d616062e6e49222630a84ce4dfa7",
+      "/pt 0x10": "67535fb857109ddede65dede8a9901653a414741304d00f43132a2cb435f81b6"
+     }
+    }
+   }
+  }
+ },
+ "A search for paths takes names as addresses": {
+  "owner": "search-answers",
+  "review": "0.11.0",
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "aaa": {
+      "/g entry0 entry0": "pdb @@= 0x00400200 \n",
+      "/gg entry0 entry0": "pdb @@= 0x00400200 \n",
+      "/ggj entry0 entry0": "[[4194816]]\n",
+      "/gj entry0 entry0": "[[4194816]]\n"
+     }
+    }
+   }
+  }
+ },
+ "A pdb file that was loaded reports success": {
+  "owner": "pdb-load-status",
+  "review": "0.11.0",
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "scene": {
+      "idp point.pdb => ts": "0\n\u0000__sigset_t\n__div_t\n__siginfo_t\n_fd_set\ntimeval\nlconv\nsigaction\nstd__type_info\n__ldiv_t\npoint\n__lldiv_t\ntm\n__imaxdiv_t\nsockaddr\ntimespec\n",
+      "idpj point.pdb => fl~pdb": "0\n\n\u00000x00401000 0 pdb.point.main\n0x00401010 0 pdb.point.area\n0x00401020 0 pdb.point.origin\n"
+     }
+    }
+   }
+  }
+ },
+ "Encrypting and decrypting end without an error": {
+  "owner": "open-and-write",
+  "review": "0.11.0",
+  "answers": {
+   "reports": {
+    "random.bin": {
+     "open": {
+      "crypto aes-ecb with a key of 16 bytes": "7c3d21cff580be82c022839b3bfe01349ed8a2b357c6f4917cff110f5d648d60",
+      "crypto aes-ecb with a key of 24 bytes": "c824f91b2f51d099dc4dfb46ecce31c42fa102462812122df6aae12f3cd6c3f8",
+      "crypto aes-ecb with a key of 32 bytes": "a65a19f130970544903644e4805d2de0f81471732e0d80fffd0cf93c59556f5e",
+      "crypto aes-cbc with a key of 16 bytes": "f7e5050e58663ab853fb7095701b7462737ecb56b77e672de44e5ab5cda88733",
+      "crypto des-ecb with a key of 8 bytes": "f471c4b09b0544faba3f4c7b0a56389ee49bd18c2994a74555fea3f1cba4fc6b",
+      "crypto blowfish with a key of 8 bytes": "bb6b5c80694d777e237a380a8aad8db971765c7e4ac969920719b581e903041d",
+      "crypto rc2 with a key of 16 bytes": "148035ad123e0381b41633669adeb44627d7d65444166654279fe2aec6fe48d3",
+      "crypto rc4 with a key of 3 bytes": "6be2a179c81983f53dee4ce344eec2924a3dc5f6d2925c51f71ac9a07858fe5b",
+      "crypto rc6 with a key of 16 bytes": "9b90bbe6d6be451f485dc432202534fd2c2801a80634d5d1af58ef6efb9c0f6c",
+      "crypto serpent-ecb with a key of 16 bytes": "6548a99e96aade8fba8a7798c54e7c27d96e3c56a66d801ea72a054dbff1ecf6",
+      "crypto sm4-ecb with a key of 16 bytes": "67913089fbd920cafbebad2b3a260590e5bfb1fcc84a827004f3d20e00a8b10b",
+      "crypto cps2 with a key of 8 bytes": "412466a9aae22f09de1ed2c1daa4fda9bd1ae35ae7d94b11f61953fc1d9a2a14",
+      "crypto xor with a key of 2 bytes": "d7cc8b825f02324952ab9e0355196635c0573a639faea8acfe668249c4deaf93",
+      "crypto rol with a key of 1 bytes": "796cad067275688e8898761f137e05c977f7918e6be5bd3bc64ef0c3af8516b5",
+      "crypto ror with a key of 1 bytes": "991a2960472d860a7c44d4efd8c821b33cbdb1bd1e7ef93744da137e5b4a96e2",
+      "crypto rot with a key of 2 bytes": "b8e17293a77b31f3aaaeb01de66bf7463fd7127d476b62e2bef5b08f01eeb915",
+      "crypto base16 with a key of 1 bytes": "7d39072a0fe8c521d8810070f25ba45f1936453b3552ff0b65cf93657d061877",
+      "crypto base32 with a key of 1 bytes": "48a86d08c20810b7074fd17938bed4ff971119283b8d3106be48d57c3cd35b79",
+      "crypto base64 with a key of 1 bytes": "586d876089ee8a5166c5b123f6d1ab91c1ed13e14c3ff719bdb7b2baf8126fef",
+      "crypto base36 with a key of 1 bytes": "b9d03e2bb75eaf40087d3a1df9e7760a73155a8f5f057d132f67325e338c182d",
+      "crypto base85 with a key of 1 bytes": "88b8a9f8e74d533e1f7a83c5377ce3ab72a3fd4213a4eea94cc3a7674bd7eb61",
+      "crypto base91 with a key of 1 bytes": "f36d5810c4106c6e988c06391e6e50afbaadbeea02440ee70d5697ea43b7d77f",
+      "crypto punycode with a key of 1 bytes": "fee00da6bb21c24215c9b48cefa5e056295827373b91bddd1e9692f7bc26ccf8"
+     }
+    }
+   },
+   "commands": {
+    "functions.elf": {
+     "scene": {
+      "woE aes-ecb 000102030405060708090a0b0c0d0e0f => p8 16": "0\n\u000020a92dd1e8c4a841c07c1226d69fd674\n",
+      "woD aes-ecb 000102030405060708090a0b0c0d0e0f => p8 16": "0\n\u000022222222000000006c6c6f20776f726c\n"
+     }
+    }
+   }
+  }
+ },
+ "Opening again and going to another file end without an error": {
+  "owner": "open-and-write",
+  "review": "0.11.0",
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "scene": {
+      "oon => ol": "0\n\u0000 5 * rw- 0x00000010 malloc://16\n",
+      "oonn => ol": "0\n\u0000 3 * rw- 0x00000010 malloc://16\n",
+      "opr => ol~malloc": "0\n\u0000 4 - rwx 0x00000040 malloc://64\n 5 * rwx 0x00000020 malloc://32\n 6 - rw- 0x00000020 malloc://32\n 7 - rw- 0x00000020 malloc://32\n"
+     }
+    }
+   }
+  }
+ },
+ "The clipboard gets the bytes of the text and of the file": {
+  "owner": "open-and-write",
+  "review": "0.11.0",
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "scene": {
+      "yfa words => y": "\u00000xffffffffffffffff 18 6f6e652074776f20746872656520666f7572\n",
+      "yf 3 words @ 0 => y": "\u00000xffffffffffffffff 3 6f6e65\n",
+      "ywx 4142 => y": "\u00000x00400200 2 4142\n"
+     },
+     "aaa": {
+      "yy @ entry0+0x20": "9672b5c63ae7566a6d7b949f84e544bd7628374336d28cf3e996afefdce0d98d",
+      "yx": "- offset -   0 1  2 3  4 5  6 7  8 9  A B  C D  E F  0123456789ABCDEF\n0x00000000  9090                                     ..\n"
+     }
+    }
+   }
+  }
  }
 }
