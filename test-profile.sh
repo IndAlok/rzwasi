@@ -14,9 +14,6 @@ export RZWEB_TEST_ELF="$RZWEB_FIXTURES/tiny"
 export RZWEB_CONTAINERS="$reports/containers"
 native_data=$(dirname "$RZWEB_NATIVE")/../share/rizin
 driver="$(dirname "$RZWEB_NATIVE")/rzweb-native-session"
-if [[ $(node -p "require(process.argv[1]).variant" "$RZWEB_WASM_DIR/manifest.json") == jsdec ]]; then
-    driver="$(dirname "$RZWEB_NATIVE")/rzweb-native-jsdec"
-fi
 if [[ ! -x $driver ]]; then
     echo "Missing native session driver $driver" >&2
     exit 1
@@ -46,6 +43,7 @@ smoke=$!
 RZWEB_TOOL_EVIDENCE="$reports/tools.json" part tools \
     node "$port/test-tools.cjs" "$RZWEB_WASM_DIR" "$RZWEB_TEST_ELF" "$(dirname "$RZWEB_NATIVE")" || failed=1
 wait "$smoke" || failed=1
+part start node "$port/test-start.cjs" "$RZWEB_WASM_DIR" "$RZWEB_NATIVE" "$RZWEB_FIXTURES"/{tiny,debug-pie,pe64.exe,raw.bin} > "$reports/start.txt" || failed=1
 part patches node "$port/test-patches.cjs" "$RZWEB_WASM_DIR" "$RZWEB_TEST_ELF" > "$reports/patches.txt" || failed=1
 compare() {
     python3 "$port/compare.py" "$@" "$RZWEB_NATIVE" "$RZWEB_WASM_DIR" "$RZWEB_FIXTURES"/*

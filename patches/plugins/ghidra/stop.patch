@@ -1,0 +1,103 @@
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/action.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/action.cc
+index 9a4e2e2..23e9b41 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/action.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/action.cc
+@@ -20,6 +20,9 @@
+ 
+ namespace ghidra {
+ 
++static void neverStop(void) {}
++void (*checkStop)(void) = neverStop;
++
+ /// Specify the name, group, and properties of the Action
+ /// \param f is the collection of property flags
+ /// \param nm is the Action name
+@@ -301,6 +304,7 @@ int4 Action::perform(Funcdata &data)
+   int4 res;
+ 
+   do {
++    checkStop();
+     switch(status) {
+     case status_start:
+       count = 0;		// No changes made yet by this action
+@@ -826,6 +830,7 @@ int4 ActionPool::processOp(PcodeOp *op,Funcdata &data)
+   int4 res;
+   uint4 opc;
+ 
++  checkStop();
+   if (op->isDead()) {
+     op_state++;
+     data.opDeadAndGone(op);
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/action.hh b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/action.hh
+index e929dbb..2f61b52 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/action.hh
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/action.hh
+@@ -22,6 +22,10 @@
+ 
+ namespace ghidra {
+ 
++/// \brief What \b checkStop throws. No error of the decompiler, so nothing on the way takes it for one.
++struct Stopped {};
++extern void (*checkStop)(void);		///< Asked between the steps of a long work, may throw \b Stopped
++
+ /// \brief The list of groups defining a \e root Action
+ ///
+ /// Any Rule or \e leaf Action belongs to a \b group. This class
+diff --git a/src/core_ghidra.cpp b/src/core_ghidra.cpp
+index 71626d2..6ad4ce6 100644
+--- a/src/core_ghidra.cpp
++++ b/src/core_ghidra.cpp
+@@ -172,6 +172,33 @@ class DecompilerLock
+ 		}
+ };
+ 
++static RzInterrupt *asking = nullptr;
++
++static void StopWhenAsked()
++{
++	static unsigned int steps = 0;
++	if(++steps % 64 == 0 && rz_interrupt_is_breaked(asking))
++		throw Stopped();
++}
++
++// a long decompilation ends when the person presses ctrl-c.
++class Stoppable
++{
++	public:
++		Stoppable(RzCore *core)
++		{
++			asking = core->intr;
++			rz_interrupt_break_push(asking, nullptr, nullptr);
++			checkStop = StopWhenAsked;
++		}
++
++		~Stoppable()
++		{
++			rz_interrupt_break_pop(asking);
++			asking = nullptr;
++		}
++};
++
+ enum class DecompileMode { DEFAULT, XML, DEBUG_XML, OFFSET, STATEMENTS, JSON };
+ 
+ //#define DEBUG_EXCEPTIONS
+@@ -203,6 +230,7 @@ static void Decompile(RzCore *core, ut64 addr, DecompileMode mode, std::stringst
+ 	RzAnalysisFunction *function = rz_analysis_get_fcn_in(core->analysis, addr, RZ_ANALYSIS_FCN_TYPE_NULL);
+ 	if(!function)
+ 		throw LowlevelError("No function at this offset");
++	Stoppable stoppable(core);
+ 	RizinArchitecture arch(core, cfg_var_sleighid.Get(core->config));
+ 	DocumentStorage store;
+ 	arch.max_implied_ref = cfg_var_maximplref.Get(core->config);
+@@ -237,6 +265,11 @@ static void Decompile(RzCore *core, ut64 addr, DecompileMode mode, std::stringst
+ 		arch.getCore()->sleepEndForce();
+ 		throw error;
+ 	}
++	catch(const Stopped &)
++	{
++		arch.getCore()->sleepEndForce();
++		throw LowlevelError("stopped");
++	}
+ #endif
+ 	arch.getCore()->sleepEnd();
+ 	if (res<0)
