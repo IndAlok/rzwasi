@@ -10,8 +10,9 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from package_runtime import LICENSES, ROOT, digest
-from verify_runtime import FILES, INVENTORY, verify
+from package_runtime import LATER_FOLDER, LICENSES, ROOT, digest
+from plugin_kit import KIT
+from verify_runtime import FILES, INVENTORY, later_files, verify
 
 ENGINE = ('rizin.js', 'rizin.wasm', 'manifest.json', LICENSES)
 BRANCH = 'refs/heads/gh-pages'
@@ -29,11 +30,19 @@ def stage(dist, site, limit):
     engine = site / 'engine' / digest(dist / 'manifest.json')[:16]
     channel = site if is_release(dist) else site / 'nightly'
     channel.mkdir(exist_ok=True)
-    for name in FILES:
+    manifest = json.loads((dist / 'manifest.json').read_bytes())
+    later, kit = later_files(manifest), [KIT] * ('kit' in manifest)
+    # these are the same in many engines, so all share one folder beside them. a digest never gets other bytes.
+    shared = engine.parent / LATER_FOLDER
+    for folder in (channel / LATER_FOLDER, shared) if later else ():
+        folder.mkdir(parents=True, exist_ok=True)
+    for name in FILES + kit + later:
         shutil.copyfile(dist / name, channel / name)
+    for name in later:
+        shutil.copyfile(dist / name, shared / Path(name).name)
     new = not engine.exists()
     engine.mkdir(parents=True, exist_ok=True)
-    for name in ENGINE:
+    for name in [*ENGINE, *kit]:
         if new:
             shutil.copyfile(dist / name, engine / name)
         elif digest(engine / name) != digest(dist / name):
@@ -47,7 +56,7 @@ def stage(dist, site, limit):
         shutil.copyfile(kept, channel / INVENTORY)
     size = sum(path.stat().st_size for path in site.rglob('*') if path.is_file() and '.git' not in path.parts)
     if size > limit:
-        kept = ', '.join(f'engine/{path.name}' for path in sorted(engine.parent.iterdir()))
+        kept = ', '.join(f'engine/{path.name}' for path in sorted(engine.parent.iterdir()) if path != shared)
         raise ValueError(f'The site would have {size} bytes, more than {limit}. '
                          f'Delete an engine that no deployed site pins from gh-pages: {kept}')
 
