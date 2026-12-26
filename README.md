@@ -91,19 +91,33 @@ the package has the plugins of Rizin's catalog that can run in a browser, linked
 |---|---|---|---|
 | jsdec, commit f10b8c1 | the decompiler `pdd` | BSD-3-Clause, quickjs-ng MIT | 86 of 88 samples with functions are equal. two WebAssembly samples differ, because their functions have other bounds or operands here |
 | jaguar-gpu, rizin-extras b758e6b | the processor `jaguar-gpu` of the Atari Jaguar | LGPL-3.0-only | equal in `pi pd pdj aoj af afbj pdfj agf`, on random bytes and on code, with both byte orders |
+| kvx, rizin-extras b758e6b | the processor `kvx` of Kalray, long instruction words | LGPL-3.0-only, its instruction table GPL-2.0-or-later | equal in `pi pd pdj aoj af afbj pdfj agf`, on random bytes and on code, with 32 and 64 bits. big endian is refused alike |
 | mc7, rz-libmc7 111b189 | the processor `mc7` and block files of Siemens S7-300 and S7-400 | LGPL-3.0-only | equal in `pi pd pdj aoj af afbj pdfj agf`, on random bytes and on code, with both byte orders. a block as an open file is equal in the lists of `i` and after `aa` |
-| svd, rizin-extras b758e6b with yxml | `svd <file>` gives the registers of a microcontroller their names, from its CMSIS-SVD file | LGPL-3.0-only, yxml MIT | equal flags, comments and errors for a whole file and ten damaged ones |
+| svd, rizin-extras b758e6b with yxml | `svd <file>` gives the registers of a microcontroller their names, from its CMSIS-SVD file | LGPL-3.0-only, yxml MIT | equal flags, comments and errors for a whole file and eleven unusual or damaged ones |
 | zpu, rizin-extras b758e6b | the processor `zpu` | LGPL-3.0-only | equal in `pi pd pdj aoj af afbj pdfj agf`, on random bytes and on code, with both byte orders |
+
+two plugins of the catalog cannot run in a browser: rz-frida attaches to running programs (`plugin/rizin` opens a device of Frida), and rz-silhouette asks a server over a connection of its own (`src/sil_client.c`). their commands say so.
 
 `build_plugins.py` fetches each commit, applies `patches/plugins/<name>/`, runs what a plugin generates on this computer, and compiles it with the flags of rizin's own core. `rz_lib` opens the linked plugins where it looks for the ones on disk, so `-N` and `L` treat them alike.
 
 `./build.sh --stock` leaves them out and writes `dist-stock`. that package is only there to compare with the official program, nothing of it is published. `./build.sh --native` builds the reference twice from one source: `reference/bin` is the official program, `reference/full/bin` has the plugins too.
+
+### A plugin of your own
+
+`plugin-kit.zip` in the package has the headers of that rizin, the options for emscripten and an example with its source. `emcc @options hello.c -o hello.so` compiles it, `L /hello.so` loads it. As on a computer, every session opens what lies in the plugin folder of the home folder, `/home/web_user/.local/lib/rizin/plugins`, before it opens a file. `Module.ownPlugins` then has each file with an empty text, or with the reason why it was not loaded. `plugin-kit/README.md` says what a plugin can be, what it can use and what it reaches. the package is linked as an ordinary program: `patches/rzweb_plugins.js` gives a plugin the functions that the headers name.
 
 ## Signatures
 
 The signature database of the official release, 76 files with 49.8 MB, belongs to the package. `aaa`, `Fa` and `Fl` use it as the native programs do. The files lie in `data/`, each under its SHA-256, and are read when Rizin opens them, so an engine starts without them. `manifest.json` maps their names to digest and size under `later`. The commit is `SIGDB_PIN` in `build.sh`.
 
 In Node the module reads `data/` beside its script. Everywhere else, and where the digest has to be checked, give the module the function `readLater(digest, name, bytes)`. It returns the file as a `Uint8Array` before it ends, for example from a synchronous request in a worker. When it throws, Rizin reports the file and goes on without it. On the site, a folder of `engine/` finds the files in `engine/data/`, which all engines share.
+
+An analysis of a small program takes longer with signatures, natively and here. Median of five `aaa` without and with them:
+
+| Sample | Native | Memory | Package in Node | Memory | From opening to the end in Chromium |
+|---|---|---|---|---|---|
+| `tiny` (ELF x86-64) | 0.05 s, 1.07 s | 13 MB, 239 MB | 0.47 s, 1.07 s | 251 MB, 340 MB | 0.40 s, 0.97 s |
+| `pe64.exe` | 0.16 s, 2.61 s | 18 MB, 172 MB | 0.55 s, 1.99 s | 249 MB, 320 MB | 0.71 s, 2.13 s |
 
 `package_data.py` makes a pack of your own files. RzWeb and its MCP server apply the pack to a project on request. The license of the files is yours to check and to name.
 
@@ -354,7 +368,7 @@ RZWEB_PATCHED="$PWD/patched" ./test-profile.sh "$native_bin/rizin" dist reports
 
 ### Damaged files and senseless input
 
-`fuzz/all.sh` builds the patched sources with the address sanitizer of clang and libfuzzer, then changes small files and texts for each reader of the engine: file formats, pdb, projects, signatures, magic files, certificates, packed data, names, regular expressions, databases, c types, esil, instructions of every processor, `pf` formats and command lines. it needs a linux without anything of value, because the readers get random commands.
+`fuzz/all.sh` builds the patched sources with the address sanitizer of clang and libfuzzer, then changes small files and texts for each reader of the engine: file formats, pdb, projects, signatures, magic files, certificates, packed data, names, regular expressions, databases, c types, esil, instructions of every processor and every description of ghidra, functions for its decompiler, `pf` formats and command lines. it needs a linux without anything of value, because the readers get random commands.
 
 ```sh
 OUT=$PWD/out RZWEB_FIXTURES=$PWD/fixtures RZWEB_CONTAINERS=$PWD/containers fuzz/all.sh 3600 bin pdb

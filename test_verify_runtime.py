@@ -3,7 +3,7 @@ import hashlib
 import base64
 import copy
 from package_runtime import (
-    DATA_SECTION, LICENSES, MOUNT, TOOL_DATA, abi_manifest, abi_table, between_releases, build_folder, build_inputs, data_section, digest, leb,
+    DATA_SECTION, LIBRARIES, LICENSES, MOUNT, TOOL_DATA, abi_manifest, abi_table, between_releases, build_folder, build_inputs, data_section, digest, leb,
     license_text, mounted)
 import json
 from pathlib import Path
@@ -17,6 +17,7 @@ from unittest import mock
 from zipfile import ZipFile
 
 from build_plugins import pins, plugins
+from plugin_kit import KIT
 from verify_runtime import (
     ASSETS, FILES, INVENTORY, PACK_START, PINS, WASM_TYPES, add_inventory, archive, compare_builds, exported_functions, read_section, verify,
     verify_archive)
@@ -94,7 +95,7 @@ class LicenseTest(unittest.TestCase):
             path = self.source / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
-        for name in ('LICENSE', 'system/lib/libc/musl/COPYRIGHT', 'system/lib/compiler-rt/LICENSE.TXT'):
+        for name in ('LICENSE', 'system/lib/libc/musl/COPYRIGHT', *(f'system/lib/{part}/LICENSE.TXT' for part in LIBRARIES)):
             path = self.emscripten / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(f'emscripten {name}')
@@ -148,6 +149,8 @@ class RuntimePackageTest(unittest.TestCase):
         entry = {'sha256': hashlib.sha256(signature).hexdigest(), 'bytes': len(signature)}
         self.files['data/' + entry['sha256']] = signature
         self.manifest['later'] = {'sigdb/elf/x86/64/own.sig': entry}
+        self.files[KIT] = b'headers'
+        self.manifest['kit'] = {'sha256': hashlib.sha256(b'headers').hexdigest(), 'bytes': 7}
         for tool in TOOL_DATA:
             self.files[tool + '.js'] = MOUNT.encode() + b'var glue;'
             self.mount(tool)
@@ -265,6 +268,19 @@ class RuntimePackageTest(unittest.TestCase):
         del self.manifest['later']
         with self.assertRaisesRegex(ValueError, 'signatures missing'):
             self.check()
+
+    def test_kit(self):
+        self.current()
+        self.check()
+        self.files[KIT] = b'header'
+        with self.assertRaisesRegex(ValueError, 'kit for plugins missing or changed'):
+            self.check()
+        del self.files[KIT]
+        with self.assertRaises(KeyError):
+            self.check()
+        # the package without plugins has none.
+        del self.manifest['kit']
+        self.check()
 
     def test_data_section(self):
         files = {'types/a.sdb': b'a' * 300, 'cons/empty': b'', 'magic/é': bytes(range(256)) * 80}

@@ -1,0 +1,190 @@
+diff --git a/src/analysis_ghidra.cpp b/src/analysis_ghidra.cpp
+index 503e649..8542e69 100644
+--- a/src/analysis_ghidra.cpp
++++ b/src/analysis_ghidra.cpp
+@@ -8,7 +8,6 @@
+ #include <rz_esil/rz_esil.h>
+ #include <cfloat>
+ #include <cmath>
+-#include <cfenv>
+ #include <limits>
+ #include "SleighAsm.h"
+ #include "SleighAnalysisValue.h"
+@@ -1883,10 +1882,23 @@ catch(...)
+ 
+ constexpr int ESIL_PARM_FLOAT = 127; // Avoid conflict
+ 
++// the numbers of an x87: 64 bits of fraction. another long double is rounded to them.
++constexpr int EXTENDED_BITS = 64, EXTENDED_DIGITS = 21, EXTENDED_BYTES = 10;
++constexpr long double EXTENDED_EPSILON = 0x1p-63L;
++
++static long double as_extended(long double num)
++{
++	if(LDBL_MANT_DIG <= EXTENDED_BITS || !std::isfinite(num))
++		return num;
++	int exponent;
++	long double fraction = std::frexp(num, &exponent);
++	return std::ldexp(std::rint(std::ldexp(fraction, EXTENDED_BITS)), exponent - EXTENDED_BITS);
++}
++
+ static bool esil_pushnum_float(RzAnalysisEsil *esil, long double num)
+ {
+ 	char str[64];
+-	snprintf(str, sizeof(str) - 1, "%.*LeF", DECIMAL_DIG, num);
++	snprintf(str, sizeof(str) - 1, "%.*LeF", EXTENDED_DIGITS, as_extended(num));
+ 	return rz_analysis_esil_push(esil, str);
+ }
+ 
+@@ -1938,9 +1950,17 @@ static long double esil_get_double(RzReg *reg, RzRegItem *item)
+ 		case 80:
+ 		case 96:
+ 		case 128:
+-			if(regset->arena->size - off - 1 >= 0)
++			if(regset->arena->size - off >= EXTENDED_BYTES)
+ 			{
+-				memcpy(&ret, regset->arena->bytes + off, sizeof(long double));
++				const ut8 *bytes = regset->arena->bytes + off;
++				ut64 fraction = rz_read_le64(bytes);
++				int exponent = rz_read_le16(bytes + 8) & 0x7fff;
++				if(exponent == 0x7fff)
++					ret = fraction << 1 ? NAN : INFINITY;
++				else
++					ret = std::ldexp((long double)fraction, (exponent ? exponent : 1) - 16383 - 63);
++				if(bytes[9] & 0x80)
++					ret = -ret;
+ 			}
+ 			break;
+ 		default:
+@@ -1952,9 +1972,10 @@ static long double esil_get_double(RzReg *reg, RzRegItem *item)
+ 
+ static bool esil_set_double(RzReg *reg, RzRegItem *item, long double value)
+ {
+-	ut8 *src;
+ 	float vf = value;
+ 	double vd = value;
++	ut8 extended[16] = {};
++	ut8 *src = extended;
+ 
+ 	if(!item)
+ 	{
+@@ -1963,14 +1984,29 @@ static bool esil_set_double(RzReg *reg, RzRegItem *item, long double value)
+ 	}
+ 	switch(item->size)
+ 	{
+-		case 32: src = (ut8 *)&vf;
+-		case 64: src = (ut8 *)&vd;
++		// FIXME: endian
++		case 32: src = (ut8 *)&vf; break;
++		case 64: src = (ut8 *)&vd; break;
+ 		case 80:
+ 		case 96:
+ 		case 128:
+-			// FIXME: endian
+-			src = (ut8 *)&value;
++		{
++			int exponent = 0;
++			ut64 fraction = 0;
++			if(!std::isfinite(value))
++			{
++				exponent = 0x7fff;
++				fraction = std::isnan(value) ? 3ULL << 62 : 1ULL << 63;
++			}
++			else if(value != 0)
++			{
++				fraction = std::ldexp(std::frexp(std::fabs(as_extended(value)), &exponent), EXTENDED_BITS);
++				exponent += 16382;
++			}
++			rz_write_le64(extended, fraction);
++			rz_write_le16(extended + 8, exponent | (std::signbit(value) ? 0x8000 : 0));
+ 			break;
++		}
+ 		default:
+ 			eprintf("esil_set_double: Bit size not supported.");
+ 			return false;
+@@ -2007,6 +2043,7 @@ static int esil_get_parm_float(RzAnalysisEsil *esil, const char *str, long doubl
+ 		case ESIL_PARM_FLOAT:
+ 			// *num = rz_num_get (NULL, str);
+ 			sscanf(str, "%LfF", num);
++			*num = as_extended(*num);
+ 			ret = 1;
+ 			break;
+ 		case RZ_ANALYSIS_ESIL_PARM_REG:
+@@ -2203,7 +2240,7 @@ static bool sleigh_esil_float_cmp(RzAnalysisEsil *esil)
+ 		if(isnan(s) || isnan(d))
+ 			ret = rz_analysis_esil_pushnum(esil, 0);
+ 		else
+-			ret = rz_analysis_esil_pushnum(esil, fabs(s - d) < std::numeric_limits<long double>::epsilon());
++			ret = rz_analysis_esil_pushnum(esil, fabs(s - d) < EXTENDED_EPSILON);
+ 	}
+ 	else
+ 		ERR("sleigh_esil_float_cmp: invalid parameters.");
+@@ -2274,7 +2311,7 @@ static bool sleigh_esil_float_negcmp(RzAnalysisEsil *esil)
+ 		if(isnan(s) || isnan(d))
+ 			ret = rz_analysis_esil_pushnum(esil, 0);
+ 		else
+-			ret = rz_analysis_esil_pushnum(esil, fabs(s - d) >= std::numeric_limits<long double>::epsilon());
++			ret = rz_analysis_esil_pushnum(esil, fabs(s - d) >= EXTENDED_EPSILON);
+ 	}
+ 	else
+ 		ERR("sleigh_esil_float_negcmp: invalid parameters.");
+@@ -2357,6 +2394,12 @@ end1:
+ 	return ret;
+ }
+ 
++// webassembly keeps no flags of what a calculation raised.
++static bool overflowed(long double result, long double a, long double b)
++{
++	return isinf(result) && !isinf(a) && !isinf(b);
++}
++
+ static bool sleigh_esil_float_add(RzAnalysisEsil *esil)
+ {
+ 	bool ret = false;
+@@ -2383,10 +2426,8 @@ static bool sleigh_esil_float_add(RzAnalysisEsil *esil)
+ 			ret = esil_pushnum_float(esil, d);
+ 		else
+ 		{
+-			feclearexcept(FE_OVERFLOW);
+ 			long double tmp = s + d;
+-			auto raised = fetestexcept(FE_OVERFLOW);
+-			if(raised & FE_OVERFLOW)
++			if(overflowed(tmp, s, d))
+ 				ret = esil_pushnum_float(esil, NAN);
+ 			else
+ 				ret = esil_pushnum_float(esil, s + d);
+@@ -2428,10 +2469,8 @@ static bool sleigh_esil_float_sub(RzAnalysisEsil *esil)
+ 			ret = esil_pushnum_float(esil, d);
+ 		else
+ 		{
+-			feclearexcept(FE_OVERFLOW);
+ 			long double tmp = d - s;
+-			auto raised = fetestexcept(FE_OVERFLOW);
+-			if(raised & FE_OVERFLOW)
++			if(overflowed(tmp, d, s))
+ 				ret = esil_pushnum_float(esil, NAN);
+ 			else
+ 				ret = esil_pushnum_float(esil, d - s);
+@@ -2473,10 +2512,8 @@ static bool sleigh_esil_float_mul(RzAnalysisEsil *esil)
+ 			ret = esil_pushnum_float(esil, d);
+ 		else
+ 		{
+-			feclearexcept(FE_OVERFLOW);
+ 			long double tmp = s * d;
+-			auto raised = fetestexcept(FE_OVERFLOW);
+-			if(raised & FE_OVERFLOW)
++			if(overflowed(tmp, s, d))
+ 				ret = esil_pushnum_float(esil, NAN);
+ 			else
+ 				ret = esil_pushnum_float(esil, s * d);
+@@ -2518,10 +2555,8 @@ static bool sleigh_esil_float_div(RzAnalysisEsil *esil)
+ 			ret = esil_pushnum_float(esil, d);
+ 		else
+ 		{
+-			feclearexcept(FE_OVERFLOW);
+ 			long double tmp = d / s;
+-			auto raised = fetestexcept(FE_OVERFLOW);
+-			if(raised & FE_OVERFLOW)
++			if(overflowed(tmp, d, s) && s != 0)
+ 				ret = esil_pushnum_float(esil, NAN);
+ 			else
+ 				ret = esil_pushnum_float(esil, d / s);
