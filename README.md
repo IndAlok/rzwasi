@@ -89,6 +89,7 @@ the package has the plugins of Rizin's catalog that can run in a browser, linked
 
 | plugin | what it adds | license | compared with the same plugin in the native reference |
 |---|---|---|---|
+| ghidra, rz-ghidra 2f54271 with ghidra 3e5d774 | the decompiler `pdg`, and the processor `ghidra` that disassembles and analyzes with its 195 descriptions | LGPL-3.0-or-later, ghidra Apache-2.0, pugixml MIT | equal in `pdg pdgo pdgj pdg* pdgx pdgd pdgs pdgsd pdga` and in the lists of the processor, on 87 samples, on random bytes with each description, and in the 63 tests of the plugin itself |
 | jsdec, commit f10b8c1 | the decompiler `pdd` | BSD-3-Clause, quickjs-ng MIT | 86 of 88 samples with functions are equal. two WebAssembly samples differ, because their functions have other bounds or operands here |
 | jaguar-gpu, rizin-extras b758e6b | the processor `jaguar-gpu` of the Atari Jaguar | LGPL-3.0-only | equal in `pi pd pdj aoj af afbj pdfj agf`, on random bytes and on code, with both byte orders |
 | kvx, rizin-extras b758e6b | the processor `kvx` of Kalray, long instruction words | LGPL-3.0-only, its instruction table GPL-2.0-or-later | equal in `pi pd pdj aoj af afbj pdfj agf`, on random bytes and on code, with 32 and 64 bits. big endian is refused alike |
@@ -238,18 +239,17 @@ Each build works in its own folder, `.rizin-build-<version>-<variant>-<digest>`.
 python3 follow.py             # --builds 5: try up to five states, three without it
 ```
 
-moves both to the newest state that passes everything. the patches are carried over with a three-way merge. then the package and the native reference are built and compared in `.follow/tree`, like in [Profile verification](#profile-verification), and after that the package without plugins. only when all of it passes, `COMMIT`, `VERSION` and `patches/` change here, in one commit, and `.follow/passed` holds the package. it pushes and publishes nothing.
+moves both to the newest state that passes everything. the patches are carried over with a three-way merge. then the package and the native reference are built and compared in `.follow/tree`, like in [Profile verification](#profile-verification), and after that the package without plugins. only when all of it passes, `COMMIT`, `VERSION` and `patches/` change here, in one commit. it pushes and publishes nothing.
 
 when the newest state fails, the newest passing one between it and the present one is searched. `.follow/report.md` names each commit that failed, the step, what it said and the change in rizin that touched the file. a patch that clashes needs a person. if it can be written so that it fits both states, change it, commit and start again. if not, port the series to the new commit, write that into `COMMIT` and `VERSION`, and check it like any change of a patch. a second start goes on where the first one ended and doesn't build again what failed.
 
 | ends with | means |
 |---|---|
-| 0 | the newest state that passes was looked for. the report says whether `COMMIT` moved |
+| 0 | `COMMIT` names the newest state |
+| 1 | the newest state doesn't pass, read the report. `COMMIT` may still have moved to an older one |
 | 2 | nothing was tried, for example without network |
 
-it needs what a build and the comparison need, and 4.7 gb below `.follow`. one state takes 20 to 35 minutes on a machine of github, that depends on the machine. with `--rows <rzweb>/mcp/test/commands.json` the report names the commands that the tests of rzweb do not type yet.
-
-the workflow `Follow Rizin dev` runs it once a week. on main it pushes the new commit and publishes the package as `engine/<id>/`, with `engine/newest.json` beside it. the root and `nightly/` stay. engines that a release of rzweb pins and the last three others are kept. everybody uses the engine that `engine.json` of rzweb names, and rzweb takes the newest one only when its own tests pass with it. when nothing passes, nothing changes. on another branch the workflow only keeps artifacts. to stop it, disable it in the actions of this repository.
+it needs what a build and the comparison need, and 4.7 gb below `.follow`. one state takes 20 to 35 minutes on a machine of github, that depends on the machine. the workflow `Follow Rizin dev` runs the same command by hand on github and keeps the report and the new commit as an artifact, apply it with `git am`. with `--rows <rzweb>/mcp/test/commands.json` the report names the commands that the tests of rzweb do not type yet, the workflow does that too.
 
 ## When something fails
 
@@ -369,7 +369,7 @@ RZWEB_PATCHED="$PWD/patched" ./test-profile.sh "$native_bin/rizin" dist reports
 
 ### Damaged files and senseless input
 
-`fuzz/all.sh` builds the patched sources with the address sanitizer of clang and libfuzzer, then changes small files and texts for each reader of the engine: file formats, pdb, projects, signatures, magic files, certificates, packed data, names, regular expressions, databases, c types, esil, instructions of every processor, `pf` formats and command lines. it needs a linux without anything of value, because the readers get random commands.
+`fuzz/all.sh` builds the patched sources with the address sanitizer of clang and libfuzzer, then changes small files and texts for each reader of the engine: file formats, pdb, projects, signatures, magic files, certificates, packed data, names, regular expressions, databases, c types, esil, instructions of every processor and every description of ghidra, functions for its decompiler, `pf` formats and command lines. it needs a linux without anything of value, because the readers get random commands.
 
 ```sh
 OUT=$PWD/out RZWEB_FIXTURES=$PWD/fixtures RZWEB_CONTAINERS=$PWD/containers fuzz/all.sh 3600 bin pdb

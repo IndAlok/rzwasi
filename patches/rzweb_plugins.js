@@ -45,7 +45,7 @@ mergeInto(LibraryManager.library, {
             const part = number(), stop = number() + at;
             if (part == 1) [about.memory, about.align, about.table] = [number(), 1 << number(), number()];
             if (part == 2) about.needed = list(text);
-            if (part == 4) about.weak = new Set(list(() => (text(), [text(), number()])).filter(([, flags]) => flags & 1).map(([name]) => name));
+            if (part == 4) about.weak = new Set(list(() => (text(), { name: text(), flags: number() })).filter(({ flags }) => flags & 1).map(({ name }) => name));
             at = stop;
           }
         } else if (section == 1) {
@@ -73,7 +73,7 @@ mergeInto(LibraryManager.library, {
     },
 
     // functions between the two ways to call. with a slot: takes the plain values and calls that place of the table.
-    // with a target: goes into the table and calls the target with plain values.
+    // with a target: goes into the table and calls the target with plain values. with neither: the first value is the place.
     bridge(wanted) {
       const { WIDTH, widen, narrow } = Plugins;
       const size = (n) => n < 128 ? [n] : [n & 127 | 128, ...size(n >>> 7)];
@@ -84,13 +84,13 @@ mergeInto(LibraryManager.library, {
       const wide = [0x60, ...block(Array(WIDTH).fill(0x7e)), 1, 0x7e];
       const types = [wide, ...wanted.map(({ type }) => [0x60, ...block(type.takes), ...block(type.gives)])];
       const targets = wanted.map((one, at) => ({ at, target: one.target })).filter(({ target }) => target);
-      const code = wanted.map(({ type, slot }, at) => {
-        const turn = slot === undefined ? narrow : widen, back = slot === undefined ? widen : narrow;
-        const values = type.takes.flatMap((kind, i) => [0x20, ...size(i), ...turn[kind]]);
+      const code = wanted.map(({ type, slot, target }, at) => {
+        const [turn, back] = target ? [narrow, widen] : [widen, narrow], dial = !target && slot === undefined ? 1 : 0;
+        const values = type.takes.slice(dial).flatMap((kind, i) => [0x20, ...size(i + dial), ...turn[kind]]);
         const result = type.gives.flatMap((kind) => back[kind]);
-        const body = slot === undefined
+        const body = target
           ? [...values, 0x10, ...size(targets.findIndex((one) => one.at == at)), ...result, ...(type.gives.length ? [] : [0x42, 0])]
-          : [...values, ...Array(WIDTH - type.takes.length).fill([0x42, 0]).flat(), 0x41, ...signed(slot), 0x11, 0, 0,
+          : [...values, ...Array(WIDTH - type.takes.length + dial).fill([0x42, 0]).flat(), ...(dial ? [0x20, 0] : [0x41, ...signed(slot)]), 0x11, 0, 0,
             ...result, ...(type.gives.length ? [] : [0x1a])];
         return block([0, ...body, 0x0b]);
       });
@@ -98,12 +98,104 @@ mergeInto(LibraryManager.library, {
         0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
         ...section(1, types),
         ...section(2, [[...name('e'), ...name('t'), 1, 0x70, 0, 0], ...targets.map(({ at }) => [...name('e'), ...name(`${at}`), 0, ...size(at + 1)])]),
-        ...section(3, wanted.map(({ slot }, at) => size(slot === undefined ? 0 : at + 1))),
+        ...section(3, wanted.map(({ target }, at) => size(target ? 0 : at + 1))),
         ...section(7, wanted.map((_, at) => [...name(`${at}`), 0, ...size(targets.length + at)])),
         ...section(10, code),
       ]));
       const { exports } = new WebAssembly.Instance(module, { e: { t: wasmTable, ...Object.fromEntries(targets.map(({ at, target }) => [at, target])) } });
       return wanted.map((_, at) => exports[at]);
+    },
+
+    // exceptions of a module made with `-fexceptions`, for browsers whose webassembly has none. each call that can throw comes
+    // through invoke_<types>. the rest does what library_exceptions.js of emscripten does, with the classes of the module.
+    exceptions(wants, imports, own) {
+      const calls = wants.filter(({ module: from, name }) => from == 'env' && name.startsWith('invoke_')).map(({ name }) => name);
+      if (!calls.length) return {};
+      const thrown = new Error('an exception of c++ was not caught'), stack = wasmExports['__stack_pointer'], caught = [];
+      let last = 0, uncaught = 0;
+      // the header in front of each exception, struct __cxa_exception.
+      const word = (exception, at) => (exception - 24 + at) >>> 2, byte = (exception, at) => (exception - 24 + at) >>> 0;
+      const TYPE = 4, DESTRUCTOR = 8, CAUGHT = 12, AGAIN = 13, ADJUSTED = 16;
+      const raise = (exception) => {
+        last = exception;
+        throw thrown;
+      };
+      const pointer = (exception) => own().__cxa_is_pointer_type(HEAPU32[word(exception, TYPE)]) ? HEAPU32[exception >>> 2]
+        : HEAPU32[word(exception, ADJUSTED)] || exception;
+      const again = () => {
+        const exception = caught.pop();
+        if (!HEAPU8[byte(exception, AGAIN)]) {
+          caught.push(exception);
+          HEAPU8[byte(exception, AGAIN)] = 1;
+          HEAPU8[byte(exception, CAUGHT)] = 0;
+          uncaught++;
+        }
+        raise(exception);
+      };
+      const match = (...kinds) => {
+        own().setTempRet0(0);
+        if (!last) return 0;
+        HEAPU32[word(last, ADJUSTED)] = last;
+        const type = HEAPU32[word(last, TYPE)];
+        own().setTempRet0(type && kinds.find((kind) => !kind || kind >>> 0 == type || own().__cxa_can_catch(kind, type, last - 24 + ADJUSTED)) || type);
+        return last;
+      };
+      const found = {
+        llvm_eh_typeid_for: (type) => type,
+        __cxa_throw(exception, type, destructor) {
+          HEAPU32[word(exception, ADJUSTED)] = 0;
+          HEAPU32[word(exception, TYPE)] = type;
+          HEAPU32[word(exception, DESTRUCTOR)] = destructor;
+          uncaught++;
+          raise(exception);
+        },
+        __cxa_rethrow: again,
+        __cxa_rethrow_primary_exception(exception) {
+          if (!exception) return;
+          caught.push(exception);
+          HEAPU8[byte(exception, AGAIN)] = 1;
+          again();
+        },
+        __cxa_begin_catch(exception) {
+          if (!HEAPU8[byte(exception, CAUGHT)]) uncaught--;
+          HEAPU8[byte(exception, CAUGHT)] = 1;
+          HEAPU8[byte(exception, AGAIN)] = 0;
+          caught.push(exception);
+          own().__cxa_increment_exception_refcount(exception);
+          return pointer(exception);
+        },
+        __cxa_end_catch() {
+          own().setThrew(0, 0);
+          own().__cxa_decrement_exception_refcount(caught.pop());
+          last = 0;
+        },
+        __cxa_get_exception_ptr: pointer,
+        __cxa_uncaught_exceptions: () => uncaught,
+        __cxa_current_primary_exception() {
+          const exception = caught[caught.length - 1] || 0;
+          if (exception) own().__cxa_increment_exception_refcount(exception);
+          return exception;
+        },
+        __resumeException: (exception) => raise(last || exception),
+      };
+      for (const { name } of wants) if (name.startsWith('__cxa_find_matching_catch_')) found[name] = match;
+      const dials = Plugins.bridge(calls.map((name) => ({ type: imports[`env.${name}`] })));
+      calls.forEach((name, at) => {
+        const nothing = imports[`env.${name}`].gives[0] == 0x7e ? BigInt(0) : 0;
+        found[name] = (...values) => {
+          const before = stack.value;
+          try {
+            return dials[at](...values);
+          } catch (error) {
+            // what the engine itself throws, an exit or no memory, ends the call.
+            if (error !== thrown) throw error;
+            stack.value = before;
+            own().setThrew(1, 0);
+            return nothing;
+          }
+        };
+      });
+      return found;
     },
 
     open(path, names, addresses, partly) {
@@ -136,11 +228,12 @@ mergeInto(LibraryManager.library, {
       const weak = about.weak || new Set();
       const given = {
         memory: wasmMemory, __indirect_function_table: wasmTable, __stack_pointer: wasmExports['__stack_pointer'],
+        ...Plugins.exceptions(wants, imports, () => instance.exports),
       };
       const missing = wants.filter(({ module: from, name, kind }) => {
-        if (from == 'GOT.mem' || from == 'GOT.func') return !own.has(name) && !Plugins.offers.has(name) && !weak.has(name);
+        if (from == 'GOT.mem' || from == 'GOT.func') return !(name in given) && !own.has(name) && !Plugins.offers.has(name) && !weak.has(name);
         if (from != 'env') return true;
-        if (kind == 'function') return !own.has(name) && !Plugins.offers.has(name) && !weak.has(name);
+        if (kind == 'function') return !(name in given) && !own.has(name) && !Plugins.offers.has(name) && !weak.has(name);
         return !(name in given) && !['__memory_base', '__table_base'].includes(name) && kind != 'tag';
       });
       if (missing.length && !partly) throw `the engine does not have what it needs: ${missing.map(({ name }) => name).join(', ')}`;
@@ -149,7 +242,7 @@ mergeInto(LibraryManager.library, {
       if (!place) throw 'not enough memory';
       const base = Math.ceil(place / about.align) * about.align;
       const first = wasmTable.grow(about.table);
-      const calls = wants.filter(({ module: from, kind, name }) => from == 'env' && kind == 'function' && !own.has(name) && Plugins.offers.has(name)).map(({ name }) => name);
+      const calls = wants.filter(({ module: from, kind, name }) => from == 'env' && kind == 'function' && !(name in given) && !own.has(name) && Plugins.offers.has(name)).map(({ name }) => name);
       const bridges = Plugins.bridge(calls.map((name) => ({ type: imports[`env.${name}`], slot: Plugins.offers.get(name) })));
       calls.forEach((name, at) => { given[name] = bridges[at]; });
       const constant = (value) => new WebAssembly.Global({ value: 'i32' }, value);
@@ -159,14 +252,17 @@ mergeInto(LibraryManager.library, {
       for (const { module: from, name, kind } of wants) {
         if (from in places) places[from][name] = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
         else if (kind == 'tag') given[name] = new WebAssembly.Tag({ parameters: ['i32'] });
+        else if (name in given) continue;
         // functions of c++ templates stand for all copies of them, so a module asks for its own from outside.
         else if (own.has(name)) given[name] = (...values) => instance.exports[name](...values);
-        else if (!(name in given)) given[name] = () => { throw new Error(`${name} is missing`); };
+        else given[name] = () => { throw new Error(`${name} is missing`); };
       }
       const instance = new WebAssembly.Instance(module, { env: given, ...places });
       const plugin = { path, bytes: partly ? [] : bytes, exports: instance.exports, types: exports, base, known: {} };
       for (const from in places) {
-        for (const name in places[from]) places[from][name].value = own.has(name) ? Plugins.find(plugin, name) : Plugins.offers.get(name) || 0;
+        for (const name in places[from]) {
+          places[from][name].value = own.has(name) ? Plugins.find(plugin, name) : name in given ? Plugins.seat(given[name], imports[`env.${name}`]) : Plugins.offers.get(name) || 0;
+        }
       }
       for (const step of ['__wasm_apply_data_relocs', '__wasm_call_ctors']) {
         if (own.has(step)) instance.exports[step]();
@@ -174,15 +270,18 @@ mergeInto(LibraryManager.library, {
       return Plugins.opened.push(plugin);
     },
 
+    // a place in the table for a function. those of the loader without a known type take pointers and return nothing.
+    seat(target, type = { takes: Array(target.length).fill(0x7f), gives: [] }) {
+      const place = wasmTable.grow(1);
+      wasmTable.set(place, Plugins.bridge([{ type, target }])[0]);
+      return place;
+    },
+
     find(plugin, name) {
-      if (!(name in plugin.exports)) return 0;
+      if (!Object.hasOwn(plugin.exports, name)) return 0;
       const { [name]: found } = plugin.exports;
       if (found instanceof WebAssembly.Global) return found.value + plugin.base;
-      if (!(name in plugin.known)) {
-        plugin.known[name] = wasmTable.grow(1);
-        wasmTable.set(plugin.known[name], Plugins.bridge([{ type: plugin.types[name], target: found }])[0]);
-      }
-      return plugin.known[name];
+      return plugin.known[name] ||= Plugins.seat(found, plugin.types[name]);
     },
   },
 
@@ -199,8 +298,10 @@ mergeInto(LibraryManager.library, {
   rzweb_plugin_later: (name, names, addresses) => {
     name = UTF8ToString(name);
     try {
-      if (!Plugins.later[name]) Plugins.later[name] = Plugins.open(`/usr/local/share/rizin/plugins/${name}.so`, names, addresses, true);
-      return Plugins.later[name];
+      const file = `/usr/local/share/rizin/plugins/${name}`;
+      // a module with a tag. a browser that refuses it takes the file whose exceptions are those of javascript.
+      const throws = WebAssembly.validate(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0, 13, 3, 1, 0, 0]));
+      return Plugins.later[name] ||= Plugins.open(!throws && FS.analyzePath(`${file}-js.so`).exists ? `${file}-js.so` : `${file}.so`, names, addresses, true);
     } catch (e) {
       return Plugins.fail(typeof e == 'string' ? e : e.message);
     }
@@ -210,8 +311,7 @@ mergeInto(LibraryManager.library, {
     Plugins.find(Plugins.opened[handle - 1], UTF8ToString(name)) || Plugins.fail(`${UTF8ToString(name)} is not in this plugin`),
   rzweb_plugin_tell__deps: ['$UTF8ToString'],
   rzweb_plugin_tell: (file, reason) => {
-    if (!Module['ownPlugins']) Module['ownPlugins'] = {};
-    Module['ownPlugins'][UTF8ToString(file)] = UTF8ToString(reason);
+    (Module['ownPlugins'] ||= {})[UTF8ToString(file)] = UTF8ToString(reason);
   },
   rzweb_plugin_error__deps: ['$Plugins'],
   rzweb_plugin_error: () => {

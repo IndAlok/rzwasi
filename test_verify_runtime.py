@@ -3,7 +3,7 @@ import hashlib
 import base64
 import copy
 from package_runtime import (
-    DATA_SECTION, LICENSES, MOUNT, TOOL_DATA, abi_manifest, abi_table, between_releases, build_folder, build_inputs, data_section, digest, leb,
+    DATA_SECTION, LIBRARIES, LICENSES, MOUNT, TOOL_DATA, abi_manifest, abi_table, between_releases, build_folder, build_inputs, data_section, digest, leb,
     license_text, mounted)
 import json
 from pathlib import Path
@@ -95,7 +95,7 @@ class LicenseTest(unittest.TestCase):
             path = self.source / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
-        for name in ('LICENSE', 'system/lib/libc/musl/COPYRIGHT', 'system/lib/compiler-rt/LICENSE.TXT'):
+        for name in ('LICENSE', 'system/lib/libc/musl/COPYRIGHT', *(f'system/lib/{part}/LICENSE.TXT' for part in LIBRARIES)):
             path = self.emscripten / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(f'emscripten {name}')
