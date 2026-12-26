@@ -15,6 +15,7 @@ from compare import JSDEC, REGISTER, SETTINGS, STAGES, Answer, Engines, Step, co
 from compare import as_released, as_saved, opened, renamed, rows, run, schedule, settings, settle, through_project, untyped, widened, with_members, without_data, written
 from fixtures import FACTS, MADE_BY, NAMES, STARTED
 from package_runtime import data_section
+from kinds import REFUSED
 from matrix import accept, answered, cause, changes, count, gaps, load, owners, resolve, side_by_side, stale, strays, summary, write_differences, write_tables
 
 HERE = Path(__file__).resolve().parent
@@ -413,8 +414,11 @@ class ProjectTests(unittest.TestCase):
 
     def test_a_command_that_ends_the_official_program_is_named(self):
         engines = SimpleNamespace(native=[], rizin='rizin')
-        engines.split = lambda _, sample, commands: [Answer(None, b'')] * next((at for at, cmd in enumerate(commands) if cmd in ('aflj', 'afvlj')), len(commands))
+        until = lambda commands, *fatal: [Answer(None, b'')] * next((at for at, cmd in enumerate(commands) if cmd in fatal), len(commands))
+        engines.split = lambda _, sample, commands: until(commands, 'aflj', 'afvlj')
+        engines.adapted = lambda sample, commands, *options: until(commands, 'aflj', *['tfj'] * (options == ('--resume', 'a')))
         self.assertEqual(Engines.fatal(engines, 'templates', ['Poo a'], ['aflj', 'tj', 'afvlj', 'fl']), ['aflj', 'afvlj'])
+        self.assertEqual(Engines.fatal(engines, 'templates', ['Poo a'], ['fl', 'tfj', 'aflj'], '--resume', 'a'), ['aflj', 'tfj'])
         with self.assertRaisesRegex(ValueError, "stopped at 'aflj'"):
             Engines.fatal(engines, 'templates', ['aflj'], ['tj'])
 
@@ -715,10 +719,12 @@ class CommittedTests(unittest.TestCase):
             self.assertTrue(reason and not reason.endswith('.'))
             self.assertLessEqual(set(entry['owner'].split(', ')), patches | {'browser', 'release'}, reason)
             self.assertRegex(entry['review'], r'^\d+\.\d+\.\d+$')
-            for samples in entry['answers'].values():
+            for suite, samples in entry['answers'].items():
                 for name, stages in samples.items():
-                    # the facts of a compiled sample follow from its source.
-                    self.assertTrue(MADE_BY[name] == () or stages.keys() <= {'native', 'package'})
+                    # the facts of a compiled sample follow from its source, the names of commands from none. what has an answer for all samples depends on no compiler.
+                    shared = {stage: answers.keys() for stage, answers in samples.get('*', {}).items()}
+                    self.assertTrue(suite == 'completion' or name == '*' or (MADE_BY | dict.fromkeys(REFUSED, ())).get(name) == () or stages.keys() <= {'native', 'package'}
+                                    or all(answers.keys() <= shared.get(stage, set()) for stage, answers in stages.items()), name)
                     self.assertTrue(all(answers and all(isinstance(text, str) for text in answers.values()) for answers in stages.values()))
 
 
