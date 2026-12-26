@@ -4,10 +4,10 @@
 set -euo pipefail
 top=$(cd "$(dirname "$0")" && pwd)
 image=rzweb-musl-cxx
-exec 9> "${TMPDIR:-/tmp}/$image.lock"
+exec 9< "$0"
 flock 9
 if ! docker image inspect "$image" > /dev/null 2>&1; then
-    printf 'FROM alpine:3.22\nRUN apk add --no-cache g++\n' | docker build --quiet --tag "$image" - >&2
+    printf 'FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f\nRUN apk add --no-cache g++\n' | docker build --quiet --tag "$image" - >&2
 fi
 flock -u 9
 inside=(docker run --rm --user "$(id -u):$(id -g)" --volume "$top:$top" --workdir "$PWD" "$image")
