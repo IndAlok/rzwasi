@@ -1,0 +1,12 @@
+diff --git a/librz/il/theory_effect.c b/librz/il/theory_effect.c
+index 597a78c..c152ca3 100644
+--- a/librz/il/theory_effect.c
++++ b/librz/il/theory_effect.c
+@@ -71,6 +71,7 @@ bool rz_il_handler_goto(RzILVM *vm, RzILOpEffect *op) {
+ 	const char *lname = op_goto->lbl;
+ 	RzILEffectLabel *label = rz_il_vm_find_label_by_name(vm, lname);
+ 	if (!label) {
++		RZ_LOG_ERROR("RzIL: the instruction ends with '%s'\n", lname);
+ 		return false;
+ 	}
+ 	if (label->type == EFFECT_LABEL_SYSCALL || label->type == EFFECT_LABEL_HOOK) {
