@@ -1,0 +1,121 @@
+diff --git a/librz/arch/isa/arm/arm_il32.c b/librz/arch/isa/arm/arm_il32.c
+index adf00cb..92723df 100644
+--- a/librz/arch/isa/arm/arm_il32.c
++++ b/librz/arch/isa/arm/arm_il32.c
+@@ -1555,10 +1555,6 @@ static RzILOpEffect *svc(cs_insn *insn, bool is_thumb) {
+ 	return GOTO("svc");
+ }
+ 
+-static void label_svc(RzILVM *vm, RzILOpEffect *op) {
+-	// stub, nothing to do here
+-}
+-
+ /**
+  * Capstone: ARM_INS_HVC
+  * ARM: hvc
+@@ -1567,10 +1563,6 @@ static RzILOpEffect *hvc(cs_insn *insn, bool is_thumb) {
+ 	return GOTO("hvc");
+ }
+ 
+-static void label_hvc(RzILVM *vm, RzILOpEffect *op) {
+-	// stub, nothing to do here
+-}
+-
+ /**
+  * Capstone: ARM_INS_BFC
+  * ARM: bfc
+@@ -4239,9 +4231,8 @@ static RzILOpEffect *vzip(cs_insn *insn, bool is_thumb) {
+ 	}
+ 
+ 	if (REGID(0) == REGID(1)) {
+-		// UNKNOWN behavior
+-		rz_warn_if_reached();
+-		return EMPTY();
++		// The result is UNKNOWN
++		return NULL;
+ 	}
+ 
+ 	ut32 reg_sz = REG_WIDTH(0);
+@@ -4278,9 +4269,8 @@ static RzILOpEffect *vunzip(cs_insn *insn, bool is_thumb) {
+ 	}
+ 
+ 	if (REGID(0) == REGID(1)) {
+-		// UNKNOWN behavior
+-		rz_warn_if_reached();
+-		return EMPTY();
++		// The result is UNKNOWN
++		return NULL;
+ 	}
+ 
+ 	ut32 reg_sz = REG_WIDTH(0);
+@@ -4327,9 +4317,8 @@ static RzILOpEffect *vswp(cs_insn *insn, bool is_thumb) {
+ 	}
+ 
+ 	if (REGID(0) == REGID(1)) {
+-		// UNKNOWN
+-		rz_warn_if_reached();
+-		return EMPTY();
++		// The result is UNKNOWN
++		return NULL;
+ 	}
+ 
+ 	RzILOpBitVector *d_val = REG(0);
+@@ -4463,7 +4452,7 @@ static RzILOpEffect *vmul(cs_insn *insn, bool is_thumb) {
+ 	}
+ 
+ 	// not implemented
+-	return EMPTY();
++	return NULL;
+ }
+ 
+ static RzILOpEffect *vldr(cs_insn *insn, bool is_thumb) {
+@@ -5004,11 +4993,5 @@ RZ_IPI RzILOpEffect *rz_arm_cs_32_il(csh *handle, cs_insn *insn, bool thumb, boo
+ RZ_IPI RzAnalysisILConfig *rz_arm_cs_32_il_config(bool big_endian, bool mclass) {
+ 	RzAnalysisILConfig *r = rz_analysis_il_config_new(32, big_endian, 32);
+ 	r->reg_bindings = mclass ? regs_bound_32_mclass : regs_bound_32;
+-	RzILEffectLabel *svc_label = rz_il_effect_label_new("svc", EFFECT_LABEL_SYSCALL);
+-	svc_label->hook = label_svc;
+-	rz_analysis_il_config_add_label(r, svc_label);
+-	RzILEffectLabel *hvc_label = rz_il_effect_label_new("hvc", EFFECT_LABEL_SYSCALL);
+-	hvc_label->hook = label_hvc;
+-	rz_analysis_il_config_add_label(r, hvc_label);
+ 	return r;
+ }
+diff --git a/librz/arch/isa/arm/arm_il64.c b/librz/arch/isa/arm/arm_il64.c
+index 95de59a..2b140d4 100644
+--- a/librz/arch/isa/arm/arm_il64.c
++++ b/librz/arch/isa/arm/arm_il64.c
+@@ -1107,10 +1107,6 @@ static RzILOpEffect *svc(cs_insn *insn) {
+ 	return GOTO("svc");
+ }
+ 
+-static void label_svc(RzILVM *vm, RzILOpEffect *op) {
+-	// stub, nothing to do here
+-}
+-
+ /**
+  * Capstone: ARM64_INS_HVC
+  * ARM: hvc
+@@ -1119,10 +1115,6 @@ static RzILOpEffect *hvc(cs_insn *insn) {
+ 	return GOTO("hvc");
+ }
+ 
+-static void label_hvc(RzILVM *vm, RzILOpEffect *op) {
+-	// stub, nothing to do here
+-}
+-
+ static RzILOpEffect *load_effect(ut32 bits, bool is_signed, arm64_reg dst_reg, RZ_OWN RzILOpBitVector *addr) {
+ 	RzILOpBitVector *val = bits == 8 ? LOAD(addr) : LOADW(bits, addr);
+ 	if (bits != 64) {
+@@ -3142,11 +3134,5 @@ RZ_IPI RzILOpEffect *rz_arm_cs_64_il(csh *handle, cs_insn *insn) {
+ RZ_IPI RzAnalysisILConfig *rz_arm_cs_64_il_config(bool big_endian) {
+ 	RzAnalysisILConfig *r = rz_analysis_il_config_new(64, big_endian, 64);
+ 	r->reg_bindings = regs_bound;
+-	RzILEffectLabel *svc_label = rz_il_effect_label_new("svc", EFFECT_LABEL_SYSCALL);
+-	svc_label->hook = label_svc;
+-	rz_analysis_il_config_add_label(r, svc_label);
+-	RzILEffectLabel *hvc_label = rz_il_effect_label_new("hvc", EFFECT_LABEL_SYSCALL);
+-	hvc_label->hook = label_hvc;
+-	rz_analysis_il_config_add_label(r, hvc_label);
+ 	return r;
+ }
