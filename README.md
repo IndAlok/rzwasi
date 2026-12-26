@@ -85,15 +85,18 @@ Use one live core per module. A separate worker or module instance isolates each
 
 ### Plugins
 
-the package has the plugins of Rizin's catalog that can run in a browser, linked into the programs that use them. each has a file in `plugins/` with its repository, the exact commit, its license, the files to compile and its commands. the manifest names the same.
+the package has the plugins of Rizin's catalog that can run in a browser. each has a file in `plugins/` with its repository, the exact commit, its license, the files to compile and its commands. the manifest names the same. small plugins are linked into the programs that use them. the code of large ones lies in `data/` like the signatures and is read at its first use: `jsdec.so` is linked to the running engine then, keystone, GoReSym and retdec are programs of their own with their own memory.
 
 | plugin | what it adds | license | compared with the same plugin in the native reference |
 |---|---|---|---|
 | ghidra, rz-ghidra 2f54271 with ghidra 3e5d774 | the decompiler `pdg`, and the processor `ghidra` that disassembles and analyzes with its 195 descriptions | LGPL-3.0-or-later, ghidra Apache-2.0, pugixml MIT | equal in `pdg pdgo pdgj pdg* pdgx pdgd pdgs pdgsd pdga` and in the lists of the processor, on 87 samples, on random bytes with each description, and in the 63 tests of the plugin itself |
 | jsdec, commit f10b8c1 | the decompiler `pdd` | BSD-3-Clause, quickjs-ng MIT | 86 of 88 samples with functions are equal. two WebAssembly samples differ, because their functions have other bounds or operands here |
+| goresym, rz-goresym 19d4623 with GoReSym c12751d | `goresym` names the functions of a go program and adds its structs, `goresymj` prints what it found | MIT, go and its modules BSD-3-Clause | equal in `goresym* goresymj` and, after `goresym`, in `afl tsl fl`, on 19 programs of go 1.12 to 1.26 for x86, x86-64 and arm64 on linux, windows and macos, the largest with 15 MB. 600 damaged copies end with an answer or a reason |
 | jaguar-gpu, rizin-extras b758e6b | the processor `jaguar-gpu` of the Atari Jaguar | LGPL-3.0-only | equal in `pi pd pdj aoj af afbj pdfj agf`, on random bytes and on code, with both byte orders |
+| keystone, rizin-extras b758e6b with keystone dc7932e | a second assembler for x86, arm and mips, the first one for ppc, sparc, sysz and hexagon: `e asm.assembler=x86.ks`, `rz-asm -a x86.ks` | GPL, the engine of keystone GPL-2.0-only with an exception | 31 of 35 lines equal through `rz-asm` for the seven processors, bytes and errors. the other four are hexagon lines, which `hexagon-assembler.patch` lets rizin read. in a session natively `asm.assembler` is ignored for arm and mips, `chosen-assembler.patch` ends that |
 | kvx, rizin-extras b758e6b | the processor `kvx` of Kalray, long instruction words | LGPL-3.0-only, its instruction table GPL-2.0-or-later | equal in `pi pd pdj aoj af afbj pdfj agf`, on random bytes and on code, with 32 and 64 bits. big endian is refused alike |
 | mc7, rz-libmc7 111b189 | the processor `mc7` and block files of Siemens S7-300 and S7-400 | LGPL-3.0-only | equal in `pi pd pdj aoj af afbj pdfj agf`, on random bytes and on code, with both byte orders. a block as an open file is equal in the lists of `i` and after `aa` |
+| retdec, rz-retdec 4ac6b29 with retdec 8272d03 and its own llvm, capstone, yara and openssl | the decompiler `pdz` for x86, arm, mips and powerpc. it reads the file as it was opened, not what a session wrote into it | LGPL-3.0-only, retdec MIT, llvm NCSA, capstone and yara BSD-3-Clause, openssl Apache-2.0 | RETDEC |
 | svd, rizin-extras b758e6b with yxml | `svd <file>` gives the registers of a microcontroller their names, from its CMSIS-SVD file | LGPL-3.0-only, yxml MIT | equal flags, comments and errors for a whole file and eleven unusual or damaged ones |
 | zpu, rizin-extras b758e6b | the processor `zpu` | LGPL-3.0-only | equal in `pi pd pdj aoj af afbj pdfj agf`, on random bytes and on code, with both byte orders |
 
@@ -102,6 +105,17 @@ two plugins of the catalog cannot run in a browser: rz-frida attaches to running
 `build_plugins.py` fetches each commit, applies `patches/plugins/<name>/`, runs what a plugin generates on this computer, and compiles it with the flags of rizin's own core. `rz_lib` opens the linked plugins where it looks for the ones on disk, so `-N` and `L` treat them alike.
 
 `./build.sh --stock` leaves them out and writes `dist-stock`. that package is only there to compare with the official program, nothing of it is published. `./build.sh --native` builds the reference twice from one source: `reference/bin` is the official program, `reference/full/bin` has the plugins too.
+
+#### Licenses
+
+`LICENSES.txt` in the package has every text. for each license: what it asks when the package is passed on, and how the package does it.
+
+| license | what has it | what it asks | here |
+|---|---|---|---|
+| LGPL-3.0-only | Rizin, jaguar-gpu, kvx, mc7, rz-retdec, svd, zpu | the text, the source, and that a person can build the program with a changed library | the manifest names every commit, `patches/` every change, `build.sh` builds the same bytes from them |
+| BSD-3-Clause, MIT, NCSA, Apache-2.0 | jsdec, quickjs-ng, yxml, rz-goresym, GoReSym, go, retdec with llvm, capstone, yara and openssl | the notice and the text | `LICENSES.txt` |
+| GPL-2.0-or-later, GPL | the instruction table of kvx, the part of keystone that is linked into the engine | the whole program that has it is passed on under the GPL, with its source | the programs of the package are passed on under GPL-3.0, which LGPL-3.0 allows. nothing of the package without plugins needs that |
+| GPL-2.0-only | the engine of keystone | the same, and no code under GPL-3.0 in one program with it. its exception for free software allows LGPL-3.0, but no other work under the GPL | a program of its own, `keystone.wasm`. it has its own memory, takes a line of text and returns bytes |
 
 ### A plugin of your own
 

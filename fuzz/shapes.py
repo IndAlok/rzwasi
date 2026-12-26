@@ -299,6 +299,61 @@ def mach0(machine, chain=None):
     return (pack('<8I', 0xfeedfacf, machine, 0, 2, len(commands), len(load), 0x200085, 0) + load).ljust(0x800, b'\0') + b'\xc0\x03\x5f\xd6' * 0x200 + bytes(page - 0x1000) + data + tail
 
 
+def ecoff(magic, order, marked):
+    """a program of the mips or alpha compilers with a symbol of each kind in each class, files and procedures in the old and the newer order of fields."""
+    wide = magic in (0x183, 0x185)
+    word, wordsize = ('Q', 8) if wide else ('I', 4)
+    put = lambda layout, *values: pack(order + layout.replace('P', word), *values)
+    base = 0x120000000 if wide else 0x400000
+    texts, text = b'\0', {}
+    for name in (b'main', b'answer', b'value', b'answer.c', b'odd'):
+        text[name] = len(texts)
+        texts += name + b'\0'
+    kinds = [(6, 1), (14, 1), (14, 22), (14, 26), (1, 13), (1, 17), (7, 11), (8, 1), (11, 1), (2, 2), (3, 15), (4, 3), (5, 24), (15, 27), (1, 6), (2, 20), *((kind, 1) for kind in range(64)), *((1, place) for place in range(33))]
+    names = list(text.values())
+    symbols = b''.join(put('PII', base + 4 * (index % 8) if index % 5 else 0, names[index % len(names)] if index % 7 else 0xffffffff, kind | place << 6 | index << 12)
+                       for index, (kind, place) in enumerate(kinds))
+    outer = b''.join(put('PIIIi', base + index, names[index], 6 | (1 if index else 6) << 6, 0x1ff >> index, index - 1) for index in range(4))
+    files = procedures = b''
+    for index in range(32):
+        bits = index | 5 << 5 | index % 4 << 8
+        count = len(kinds) if index < 2 else 0
+        if marked == 0x1992:
+            files += put('4P14iHHI', base, 0, 4, len(texts), 1, 0, 0, count, 0, 2, 0, 0, 0, 2, 0, 0, 0, 0, bits, 0x30b, 0)
+        else:
+            files += put('PiiP10iIPi', base, 1, 0, len(texts), 0, count, 0, 0, 0, 2, 0, 0, 0, 0, bits, 0, 2)
+    for address, first in ((base, 0), (base + 8, 1), (base + 16, 0xffffff)):
+        if marked == 0x1992:
+            procedures += put('PPiiIiiIiiiiIhh', address, 0, first, 0, 0x4000000, -8, 0, 0, 0, 16, 1, 9, 0x1000f08, 30, 26)
+        else:
+            procedures += put('PiPIiiIiihhiii', address, first, 0, 0x80000000, -4, 0, 0, 0, 24, 29, 31, 1, 9, 0)
+    parts = {'symbols': symbols, 'outer': outer, 'files': files, 'procedures': procedures, 'texts': texts, 'lines': b'\x01\x12\x80\0\1\0\0\0'}
+    optional = put('4H7QIIQ', 0x10b, 0x30b, 0, 0, 0x40, 0x40, 0x20, base, base, base + 0x1000, base + 0x2000, 1, 2, base + 0x1800) if wide else \
+        put('HH13I', 0x10b, 0x30b, 0x40, 0x40, 0x20, base, base, base + 0x1000, base + 0x2000, *range(1, 6), base + 0x1800)
+    head, section, sections = 16 + wordsize, 28 + 6 * wordsize - 12, [(b'.text', 0x20), (b'.rdata', 0x100), (b'.data', 0x40), (b'.sdata', 0x200), (b'.bss', 0x80), (b'.comment', 0x2100000), (b'.dynamic', 0xffffffff)]
+    code = head + len(optional) + 8 + (8 + 6 * wordsize + 8) * len(sections)
+    header, places = code + 0x100, {}
+    at = header + 4 + 44 + 12 * wordsize
+    for name, content in parts.items():
+        at = -(-at // 8) * 8
+        places[name] = at
+        at += len(content)
+    count = {'line': 2, 'dn': 0, 'pd': 3, 'sym': len(kinds), 'opt': 0, 'aux': 0, 'ss': len(texts), 'ss_ext': len(texts), 'fd': 32, 'rfd': 0, 'ext': 4}
+    where = {'line': 'lines', 'dn': None, 'pd': 'procedures', 'sym': 'symbols', 'opt': None, 'aux': None, 'ss': 'texts', 'ss_ext': 'texts', 'fd': 'files', 'rfd': None, 'ext': 'outer'}
+    offset = {name: places.get(part, 0) for name, part in where.items()}
+    if marked == 0x1992:
+        known = put('11iP11P', *count.values(), 8, *offset.values())
+    else:
+        known = put('iPP', 2, 8, offset['line']) + b''.join(put('iP', count[name], offset[name]) for name in list(count)[1:])
+    data = put('HHIPIHH', magic, len(sections), 0x5f000000, header, len(known) + 4, len(optional), 0x1007) + optional
+    for index, (name, flags) in enumerate(sections):
+        data += name.ljust(8, b'\0')[:8] + put('6PHHI', base + 0x1000 * index, base + 0x1000 * index, 0x20, code + 0x20 * index, 0, 0, 0, 0, flags)
+    data = data.ljust(header, b'\0') + put('HH', marked, 0x30b) + known
+    for name, content in parts.items():
+        data = data.ljust(places[name], b'\0') + content
+    return data
+
+
 def generate():
     files = {f'relocated-{name}.o': relocated(*rest) for name, rest in RELOCATED.items()}
     for machine in (0x14c, 0x8664, 0x1c0, 0x1c4, 0xaa64, 0x1f0, 0x166, 0x1a2, 0x200, 0x9041):
@@ -307,6 +362,9 @@ def generate():
         files[f'debugged-{version}-{machine}.o'] = debugged(version, machine)
     for name, machine in (('x64', 0x1000007), ('arm64', 0x100000c)):
         files[f'loaded-{name}.macho'] = mach0(machine)
+    for magic, order in ((0x162, '<'), (0x160, '>'), (0x142, '<'), (0x140, '>'), (0x180, '<'), (0x163, '>'), (0x183, '<'), (0x185, '<')):
+        for marked in (0x7009, 0x1992):
+            files[f'described-{magic:x}-{marked:x}.ecoff'] = ecoff(magic, order, marked)
     for chain in CHAINS:
         files[f'chained-{chain}.macho'] = mach0(0x100000c, chain)
     return {**files, 'whole.luajit': luajit(False), 'stripped.luajit': luajit(True), 'keil51.obj': omf51(), 'recorded.o': recorded()}

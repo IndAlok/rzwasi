@@ -37,7 +37,7 @@ jobs:
       - name: Make the first inputs
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-pip ninja-build libllvm19 musl-tools
+          sudo apt-get install -y python3-pip ninja-build libllvm19 musl-tools autoconf automake libtool zlib1g-dev
           python3 fixtures.py "$RZWEB_FIXTURES"
           python3 containers.py "$RZWEB_FIXTURES" "$RZWEB_CONTAINERS"
 
@@ -62,6 +62,8 @@ jobs:
           name: fuzz-${{ strategy.job-index }}
           path: |
             out
-            !out/bin
+            !out/bin/fuzz
+            !out/bin/covered
+            !out/bin/*.so*
             !out/*/corpus
           retention-days: 30

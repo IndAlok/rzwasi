@@ -24,7 +24,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-pip ninja-build libllvm19 musl-tools
+          sudo apt-get install -y python3-pip ninja-build libllvm19 musl-tools autoconf automake libtool zlib1g-dev
           pip3 install meson==1.7.0
 
       - uses: mymindstorm/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16

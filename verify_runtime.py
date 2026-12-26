@@ -297,7 +297,7 @@ def verify(read, native_data=None, check_sources=False, pinned=True):
     if native_data is not None:
         # the code of plugins is webassembly, the native one links it.
         # a package without plugins has none of their data, the native reference has it for both.
-        without = {'plugins'} if manifest['variant'] == 'full' else {'plugins', 'ghidra'}
+        without = {'plugins'} if manifest['variant'] == 'full' else {'plugins', 'ghidra', 'retdec'}
         compare_data({name: content for name, content in files.items() if not name.startswith('plugins/')}, native_data, set(packs['rizin']) - without)
     print(f"verified {version} {manifest['variant']}, {len(ASSETS)} assets, {len(files)} databases, {len(later)} of them for later")
     try:
