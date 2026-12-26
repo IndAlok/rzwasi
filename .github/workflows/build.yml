@@ -73,7 +73,6 @@ jobs:
             dist/rizin.wasm
             dist/VERSION
             dist/manifest.json
-            dist/inventory.bin
             dist/LICENSES.txt
             session-abi.json
           fail_on_unmatched_files: true

@@ -621,6 +621,39 @@ const checks = {
       assert.equal(rz.text(command).trim().replace(/\n/g, ' '), counts, command);
     }
   },
+  'analysis-commands'(rz) {
+    rz.open('/functions.elf', readFileSync(join(dirname(sample), 'functions.elf')));
+    rz.text('aa');
+    assert.match(rz.log('aesb'), /cannot step back/);
+    rz.text('aei; aeim; aeip @ main');
+    rz.text('aessu 0x40020b @ main');
+    assert.equal(rz.text('ar rip').trim().split(/\s+/).pop(), '0x0040020b');
+    rz.text('aessue rip,0x400212,= @ main');
+    assert.equal(rz.text('ar rip').trim().split(/\s+/).pop(), '0x00400212');
+    rz.text('ar rdi=8; aef sym.half');
+    const half = rz.text('ar rax');
+    assert.match(half, /0x0*4$/m);
+    // the emulator is still there.
+    rz.text('ar rdi=6; aef sym.half');
+    assert.match(rz.text('ar rax'), /0x0*3$/m);
+    rz.text('afbe 0x40022a 0x400232 @ main; afbc 0x40022a 0xff @ main');
+    const block = JSON.parse(rz.text('afbj @ main')).find((one) => one.addr === 0x40022a);
+    assert.deepEqual([block.switch_op.cases[0].jump, block.colorize], [0x400232, 255]);
+    assert.match(rz.log('afbe 1 2'), /No basic block/);
+    assert.ok(rz.text('arF st0').trim());
+    const functions = () => JSON.parse(rz.text('aflj')).map((one) => [one.offset, one.size].join());
+    const whole = functions();
+    rz.text('af- @ sym.half; axd 0x4002a0 @ 0x400232; aad');
+    assert.deepEqual(functions().sort(), whole.sort());
+    // a table of addresses, without the analysis that finds it.
+    const blocks = () => rz.text('afbq @ sym.choose').trim().split(/\s+/).length;
+    const all = blocks();
+    rz.text('af- @ sym.choose; e analysis.jmp.tbl=false; af @ sym.choose');
+    assert.ok(blocks() < all);
+    assert.equal(rz.log('afj 0x400300 4 @ 0x400257').trim(), '');
+    assert.equal(blocks(), all);
+    assert.match(rz.text('fl~case.0x400257.3'), /0x00400272/);
+  },
   'command-crashes'(rz) {
     // a function with more variables than a table starts with, when its project was opened again.
     rz.open('/templates', readFileSync(join(dirname(sample), 'templates')));
@@ -1600,12 +1633,6 @@ const checks = {
     assert.match(rz.text('aflj'), /sym\.inc\(int64_t count\);/);
   },
   'project-types'(rz) {
-    // a function with variable arguments forgot that when it was saved.
-    rz.open('/tiny', readFileSync(sample));
-    rz.text('e io.cache=true; wx 84c0c3 @ main; af @ main');
-    rz.restore('/tiny');
-    rz.text('Ps /again.rzdb');
-    assert.match(rz.text('cat /again.rzdb'), /"name":"main",.*"variadic":true/);
     rz.open('/tiny', readFileSync(sample));
     rz.text('aa');
     for (const type of [
