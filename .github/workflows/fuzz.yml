@@ -24,7 +24,7 @@ jobs:
           - signature magic contents unpack
           - texts demangle esil type
           - decode assemble format line regex sdb
-          - sleigh decompile
+          - modules rules svd
     env:
       READERS: ${{ matrix.readers }}
       FUZZ_SECONDS: ${{ inputs.seconds || '3600' }}

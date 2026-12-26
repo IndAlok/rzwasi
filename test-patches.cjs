@@ -1,6 +1,7 @@
 // one check for each engine patch in patches/series, and for the session api. each fails on a runtime built without it.
 const { strict: assert } = require('node:assert');
 const { execFile, execFileSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const { dirname, join, resolve } = require('node:path');
 const { constants, deflateRawSync, inflateRawSync } = require('node:zlib');
@@ -24,7 +25,6 @@ function engine(mod) {
     // the memory at address 0 can be read and is zero, so reading through a null pointer goes unnoticed. 255 makes it trap.
     null(value) { mod.HEAPU8.fill(value, 0, 16); },
     malloc: mod._malloc,
-    free: mod._free,
     // answers the engine's question whether to stop.
     stop(answer) { mod.breakRequested = answer; },
     // where the engine gets the files that lie beside it.
@@ -2907,6 +2907,109 @@ const checks = {
     assert.equal(rz.text('pi 2 @ 0x34'), 'alignv $a1 = $a2, $a3, 0x4\ncopyo $r0r1r2r3 = $r4r5r6r7 ;;\n');
     assert.deepEqual(JSON.parse(rz.text('aoj 2 @ 0x20')).map(({ type }) => type), ['sub', 'store']);
   },
+  'yara/search'(rz) {
+    // a match across the first megabyte, one at the end, and a header that names a place behind it.
+    const file = Buffer.alloc(3 << 20), places = [(1 << 20) - 6, file.length - 12];
+    for (const at of places) file.write('found here', at);
+    rz.open('/large', file);
+    const digest = createHash('sha256').update(file).digest('hex');
+    rz.fs.mkdir('/rules');
+    rz.fs.writeFile('/rules/first.yar', `import "hash"\nimport "console"\ninclude "second.yar"\nrule text { strings: $here = "found here" condition: #here == 2 }
+rule whole { condition: hash.sha256(0, filesize) == "${digest}" and console.log("asked") }`);
+    rz.fs.writeFile('/rules/second.yar', 'rule nothing { strings: $a = "not there" condition: $a }');
+    const found = () => JSON.parse(rz.text('yaraMj')).map(({ name, offset, size }) => [name, offset, size]);
+    assert.equal(rz.text('yaral /rules/first.yar'), 'asked\n3 matches (check yaraM)\n');
+    const expected = [['yara.match.pa.whole_0', 0, 1], ...places.map((at) => [`yara.match.pa.text_here_${at.toString(16)}`, at, 10])];
+    assert.deepEqual(found(), expected);
+    assert.equal(rz.text('yaraMq'), expected.map(([name]) => `${name}\n`).join(''));
+    assert.equal(rz.text('yaraM'), expected.map(([name, at, size]) => `0x${at.toString(16)} 0x${size.toString(16)} ${name}\n`).join(''));
+    // a search that does not reach its end finds nothing and says why.
+    rz.text('fs *; f- yara*');
+    rz.fs.writeFile('/slow.yar', 'rule slow { condition: for all i in (0..4000000000) : (uint8(i % filesize) < 256) }');
+    const refused = (command, reason) => {
+      assert.match(rz.log(command), reason);
+      assert.notEqual(rz.run(command).status, 0, command);
+      assert.deepEqual(found(), []);
+    };
+    let asked = 0;
+    rz.stop(() => ++asked > 50);
+    refused('yaral /slow.yar', /the search was stopped/);
+    rz.stop();
+    rz.text('e yara.timeout=1');
+    refused('yaral /slow.yar', /took longer than yara\.timeout allows/);
+    rz.text('e yara.timeout=300');
+    // a mistake in the rules is said once, by its line.
+    rz.fs.writeFile('/wrong.yar', 'rule wrong {\n condition: nowhere }');
+    assert.equal(rz.log('yaral /wrong.yar').trim(), 'ERROR: YARA: /wrong.yar:2: undefined identifier "nowhere"');
+    refused('yaral /none.yar', /'\/none\.yar' cannot be opened/);
+    refused('yarad /rules', /duplicated identifier "nothing"/);
+    // more bytes than there is memory for.
+    rz.sparse('/huge', 2 ** 32 - 1);
+    refused('yaral /rules/first.yar', /bytes of the file do not fit into the memory/);
+  },
+  'yara/later'(rz) {
+    // a session that uses no rules does not read yara. what could not be read is asked for again, also in the next session.
+    const read = [];
+    const reading = answer => rz.later((digest, name) => {
+      if (name === 'plugins/yara.so') read.push(name);
+      return answer(join(directory, 'data', digest));
+    }, () => {});
+    reading(readFileSync);
+    rz.raw('/code', [0x31, 0xc0, 0xc3], 'x86', 64, '0');
+    rz.fs.writeFile('/first.yar', 'rule first { strings: $a = { 31 c0 c3 } condition: $a }');
+    rz.text('yaraM; yaras; yaram');
+    assert.deepEqual(read, []);
+    reading(() => { throw new Error('no connection'); });
+    for (const command of ['yaral /first.yar', 'yarad /', 'yaral /first.yar']) {
+      const { status, error } = rz.run(command);
+      assert.notEqual(status, 0, command);
+      assert.match(error, /yara cannot be used: .*no connection/s);
+      assert.doesNotMatch(error, /allocate/);
+      assert.equal(rz.text('yaraMq'), '');
+    }
+    reading(readFileSync);
+    read.length = 0;
+    for (let session = 0; session < 3; session++) {
+      assert.equal(rz.text('yaral /first.yar'), '1 matches (check yaraM)\n');
+      rz = rz.next();
+      rz.raw('/code', [0x31, 0xc0, 0xc3], 'x86', 64, '0');
+    }
+    assert.deepEqual(read, ['plugins/yara.so']);
+  },
+  'yara/rules'(rz) {
+    const wide = Buffer.from('wide text', 'utf16le');
+    const file = Buffer.concat([Buffer.from('a "quoted"\\\t\x07\x1f\xe9 text\0', 'latin1'), wide, Buffer.alloc(4), Buffer.from('zero\0inside', 'latin1')]);
+    const at = [0, file.indexOf(wide), file.indexOf('zero')];
+    // what is made of a place finds this place.
+    const matches = (count) => {
+      rz.text('yarac made > /made.yar');
+      assert.equal(rz.text('yaral /made.yar'), `${count} matches (check yaraM)\n`);
+      return rz.fs.readFile('/made.yar', { encoding: 'utf8' });
+    };
+    rz.open('/text', file);
+    assert.match(rz.log('yarac empty'), /the rule has no strings/);
+    rz.text(`yarasas plain ${at[1]} @ ${at[0]}; yarasas wide ${wide.length + 4} @ ${at[1]}; yarasas zero 11 @ ${at[2]}`);
+    rz.text('e yara.tags=one,two; yarama author "\\"me\\""; yarama level -5; yarama known trueish; yarama entropy; yarama md5; yarama version 1.5');
+    const rule = matches(3);
+    for (const line of ['rule made: one two', '\t\tauthor = "\\"me\\""', '\t\tlevel = -5', '\t\tknown = "trueish"', '\t\tversion = "1.5"',
+      '\t\t$plain = "a \\"quoted\\"\\\\\\t\\x07\\x1f\\xe9 text"', '\t\t$wide = "wide text" wide', '\t\t$zero = "zero\\x00inside"']) {
+      assert.ok(rule.split('\n').includes(line), `${line} in ${rule}`);
+    }
+    assert.match(rule, /\t\tmd5 = "[0-9a-f]{32}"\n/);
+    assert.match(rule, /\t\tentropy = "\d\.\d+"\n/);
+    for (const [command, reason] of [['yarac 1st', /rule name contains an invalid char/], ['yarac private', /yara does not take the rule/],
+      ['yarasab plain 4 @ 1', /already exists/], ['yarasab a-b 4 @ 1', /string name contains an invalid char/], ['yarama a-b c', /metadata name contains an invalid char/],
+      ['yarasr yara.rule.str.none', /there is no yara rule flag/], ['yaramr none', /there is no metadata none/]]) {
+      assert.match(rz.log(command), reason);
+      assert.notEqual(rz.run(command).status, 0, command);
+    }
+    // half of a byte is masked. comments name the address of the instruction.
+    rz.raw('/thumb', Buffer.from('00bf124800f002f87047', 'hex'), 'arm', 16, '0x1000');
+    rz.text('yarasam masked 10 @ 0x1000; yarasau whole 4 @ 0x1004');
+    const code = matches(2);
+    assert.match(code, /\n\t\t\t1\? \?\? \/\/ ldr r0, \[/);
+    assert.match(code, /\n\t\t\t00 F0 02 F8 \/\/ bl 0x100c\n/);
+  },
   'zpu/names'(rz) {
     rz.raw('/code', Buffer.from('1521505270717385', 'hex'), 'zpu', 32, '0', 1);
     assert.equal(rz.text('pi 8'), 'ADDTOP 5\nEMULATE 1\nPOP\nSTORESP 2\nDUP\nDUPSTACKB\nLOADSP 3\nIM 5\n');
@@ -2982,247 +3085,6 @@ const checks = {
     rz.stop(undefined);
     assert.ok(!stopped.includes('if ('), 'jsdec went on after the stop');
     assert.equal(rz.text('pdd'), whole);
-  },
-  // the ldefs name these two, a build by file name without its dots makes one of them.
-  'ghidra/descriptions'(rz) {
-    rz.raw('/code', [0x13, 0, 0, 0], 'riscv', 64, '0');
-    for (const id of ['RISCV:LE:64:default', 'RISCV:LE:32:default']) {
-      rz.text(`e ghidra.lang=${id}:gcc`);
-      assert.match(rz.text('pdgsd 1'), /^0x0+: nop/, id);
-    }
-  },
-  'ghidra/share-folder'(rz) {
-    rz.open('/tiny', readFileSync(sample));
-    assert.equal(rz.text('e ghidra.sleighhome').trim(), '/usr/local/share/rizin/ghidra');
-    assert.equal(rz.text('pdgss').trim(), 'x86:LE:64:default:gcc');
-  },
-  'ghidra/stop'(rz) {
-    rz.open('/tiny', readFileSync(sample));
-    rz.text('aa');
-    let asked = 0;
-    rz.stop(() => { asked++; return 0; });
-    const whole = rz.text('pdg @ main');
-    assert.ok(asked > 1, `asked ${asked} times`);
-    let left = asked >> 1;
-    rz.stop(() => (left-- > 0 ? 0 : 1));
-    assert.match(rz.log('pdg @ main'), /Ghidra Decompiler Error: stopped/);
-    rz.stop(() => 0);
-    assert.equal(rz.text('pdg @ main'), whole);
-  },
-  'ghidra/errors'(rz) {
-    rz.raw('/code', [0x2b, 0x2b], 'bf', 32, '0');
-    // each of these ended the program.
-    for (const command of ['pdga', 'pdgsd 1']) {
-      assert.match(rz.log(command), /Could not match asm\.arch bf/, command);
-      assert.equal(rz.run(command).status, 2, command);
-    }
-    assert.equal(rz.run('pdg @ 0').status, 2);
-    rz = rz.next();
-    rz.open('/tiny', readFileSync(sample));
-    rz.text('aa');
-    const whole = rz.text('pdg @ main');
-    for (const left of [1, 64, 256]) {
-      const spare = rz.malloc(left * 1024), taken = [];
-      for (let size = 1 << 30; size >= 1 << 16;) {
-        const at = rz.malloc(size);
-        if (at) taken.push(at); else size /= 2;
-      }
-      rz.free(spare);
-      assert.match(rz.log('pdg @ main'), /Ghidra Decompiler Error: not enough memory/, `${left} kB`);
-      taken.forEach(rz.free);
-      assert.equal(rz.text('pdg @ main'), whole);
-    }
-  },
-  'ghidra/raw-pcode'(rz) {
-    // rsb r0, r1, #n << 24. a constant like the address of a space was read as one.
-    for (let n = 1; n < 0x80; n++) {
-      rz.raw('/code', [n, 0x04, 0x61, 0xe2], 'arm', 32, '0');
-      assert.match(rz.text('pdgsd 1'), new RegExp(`INT_SUB 0x${n.toString(16)}000000, r1`));
-      rz = rz.next();
-    }
-  },
-  'ghidra/float-registers'(rz) {
-    rz.raw('/code', [0x90], 'x86', 32, '0');
-    rz.text('pdga');
-    rz.text('aei');
-    // 64 bits of fraction in 21 digits, whatever a long double is.
-    assert.match(rz.text('ae 3,I2F,1,I2F,F/').trim(), /^3\.33333333333333333342\d*e-01F$/);
-    rz.text('ae 3,I2F,1,I2F,F/,st0,=');
-    assert.match(rz.text('ae st0,NUM').trim(), /^3\.33333333333333333342\d*e-01F$/);
-  },
-  // the file for browsers without exceptions in webassembly.
-  'ghidra/old-browsers'(rz) {
-    rz.open('/tiny', readFileSync(sample));
-    rz.text('aa');
-    const { validate } = WebAssembly, asked = [];
-    WebAssembly.validate = () => false;
-    rz.later((digest, name) => {
-      asked.push(name);
-      return readFileSync(join(directory, 'data', digest));
-    });
-    try {
-      assert.match(rz.text('pdg @ main'), /return/);
-      assert.match(rz.log('pdg @ 0x10'), /Ghidra Decompiler Error/);
-    } finally {
-      WebAssembly.validate = validate;
-    }
-    assert.ok(asked.includes('plugins/ghidra-js.so') && !asked.includes('plugins/ghidra.so'), asked.join());
-  },
-  'ghidra/parts'(rz) {
-    rz.open('/tiny', readFileSync(sample));
-    rz.text('aa');
-    const home = rz.text('e ghidra.sleighhome').trim();
-    // the descriptions are looked for by the first command, and again when the folder changed.
-    rz.text('e ghidra.sleighhome=/nothing');
-    assert.equal(rz.run('pdg @ main').status, 2);
-    rz.text(`e ghidra.sleighhome=${home}`);
-    assert.match(rz.text('pdg @ main'), /return/);
-    assert.match(rz.text('pdgs'), /x86:LE:64:default/);
-  },
-  'ghidra/switch'(rz) {
-    rz.raw('/code', [0x68, 0xa9, 1, 0x60, 0xee], 'x86', 64, '0');
-    rz.text('e asm.arch=ghidra');
-    const seen = (cpu) => {
-      rz.text(`e asm.cpu=${cpu}`);
-      return ['pi 1', 'pi 1 @ 1', 'arp~=PC'].map((command) => rz.text(command).trim());
-    };
-    const first = seen('x86:LE:64:default');
-    assert.match(first[0], /^PUSH /);
-    assert.deepEqual(seen('6502:LE:16:default'), ['PLA', 'LDA #0x1', '=PC\tpc']);
-    assert.deepEqual(seen('x86:LE:64:default'), first);
-    // out dx, al. a register has no value here.
-    assert.ok(!('val' in JSON.parse(rz.text('aoj 1 @ 4'))[0]));
-  },
-  'ghidra/pointer-size'(rz) {
-    rz.raw('/code', [0x8b, 0x04, 0x24, 0x8b, 0, 0xc3], 'x86', 32, '0');
-    rz.text('af');
-    // the space of a load is a pointer of the host.
-    assert.match(rz.text('pdgx'), /<addr space="const" offset="\w+" size="8"/);
-  },
-  'ghidra/processors'(rz) {
-    for (const [arch, bits, cpu, code, id] of [
-      ['riscv', 64, '', '1305500067800000', 'RISCV:LE:64:default'],
-      ['riscv', 32, '', '1305500067800000', 'RISCV:LE:32:default'],
-      ['xtensa', 32, '', '0c520df0', 'Xtensa:LE:32:default'],
-      ['loongarch', 64, '', '041480022000004c', 'Loongarch:LE:64:lp64d'],
-      ['loongarch', 32, '', '041480022000004c', 'Loongarch:LE:32:ilp32d'],
-      ['bpf', 64, '', 'b7000000050000009500000000000000', 'eBPF:LE:64:default'],
-      ['cbpf', 32, '', '0600000005000000', 'BPF:LE:32:default'],
-      ['z80', 8, '', '3e05c9', 'z80:LE:16:default'],
-      ['i8080', 8, '', '3e05c9', '8085:LE:16:default'],
-      ['mcs96', 16, '', 'f0', 'MCS96:LE:16:default'],
-      ['cr16', 16, '', 'ee0a', 'CR16C:LE:16:default'],
-      ['m680x', 8, '6805', 'a60581', '6805:BE:16:default'],
-      ['m680x', 8, '6809', '860539', '6809:BE:16:default'],
-      ['m680x', 8, '6309', '860539', 'H6309:BE:16:default'],
-      ['m680x', 8, '68HC08', 'a60581', 'HC08:BE:16:default'],
-      ['m680x', 8, 'hcs08', 'a60581', 'HCS08:BE:16:default'],
-      ['m680x', 8, 'cpu12', '86053d', 'HC-12:BE:16:default'],
-      ['m680x', 8, 'hcs12x', '86053d', 'HCS-12X:BE:24:default'],
-    ]) {
-      rz.raw('/code', Buffer.from(code + '00'.repeat(16), 'hex'), arch, bits, '0');
-      if (cpu) rz.text(`e asm.cpu=${cpu}`);
-      rz.text('af');
-      assert.ok(rz.text('pdgss').startsWith(id), `${id}: ${rz.text('pdgss')}`);
-      assert.match(rz.text('pdg'), /return/, id);
-      rz = rz.next();
-    }
-    rz.raw('/code', [0x39], 'm680x', 8, '0');
-    rz.text('e asm.cpu=6800');
-    assert.match(rz.log('pdgss'), /Could not match asm\.cpu 6800 of m680x/);
-  },
-  'ghidra/vectors'(rz) {
-    // the description of the z80 has the name RST0 here.
-    rz.raw('/code', [0x3e, 5, 0xc9], 'z80', 8, '0');
-    rz.text('e ghidra.lang=z80:LE:16:default');
-    rz.text('af');
-    assert.match(rz.text('pdg'), /return 5;/);
-  },
-  'ghidra/largest-number'(rz) {
-    // the largest double plus an argument. the package printed it right without the patch, native did not.
-    rz.raw('/code', Buffer.from('48b8ffffffffffffef7f66480f6ec0f20f58c1c3', 'hex'), 'x86', 64, '0');
-    rz.text('af');
-    assert.match(rz.text('pdg'), /1\.7976931348623157e\+308/);
-  },
-  'ghidra/stable-order'(rz) {
-    // 24 times: mov ecx, [rdi+4*i]; add eax, ecx; add eax, ecx; movsx ecx, byte [rsi+i]; add eax, ecx; add eax, ecx
-    // the terms of a sum are sorted before equal ones are joined. the two of [rsi+0x12] did not come to stand side by side.
-    const twice = [0x01, 0xc8, 0x01, 0xc8];
-    const terms = Array.from({ length: 24 }, (_, i) => [0x8b, 0x4f, 4 * i, ...twice, 0x0f, 0xbe, 0x4e, i, ...twice]);
-    rz.raw('/code', [0x31, 0xc0, ...terms.flat(), 0xc3], 'x86', 64, '0');
-    rz.text('af');
-    assert.equal(rz.text('pdg').match(/unaff_R[DS]I(\[\w+\])? \* 2/g).length, 48);
-  },
-  'ghidra/temporaries'(rz) {
-    // a value that no operation of the instruction wrote was read at address 0, native ended there.
-    for (const [cpu, bytes, disasm] of [
-      ['8048:LE:16:default', [0x30, 0x3e], 'XCHD a,@r0'],
-      ['8051:BE:16:default', [0xc6, 0xe9], 'XCH A,@r0'],
-      ['ARM:BE:32:v7', [0xb6, 0xb8, 0x35, 0x7e], 'sxtahlt r3,r8,lr, ror #8'],
-    ]) {
-      rz.raw('/code', bytes, 'x86', 32, '0');
-      rz.text('e asm.arch=ghidra');
-      rz.text(`e asm.cpu=${cpu}`);
-      const [op] = JSON.parse(rz.text('aoj 1'));
-      assert.notEqual(op.type, 'ill', cpu);
-      assert.equal(op.disasm, disasm, cpu);
-      if (cpu.startsWith('ARM')) {
-        // the lower half of the rotated register is a part of a temporary of four bytes.
-        for (const command of ['aei', 'ar r8=1', 'ar lr=0x11802233', 'ar ng=1', 'aes']) rz.text(command);
-        assert.match(rz.text('ar r3'), /0xffff8023/);
-      }
-      rz = rz.next();
-    }
-  },
-  'ghidra/conditional'(rz) {
-    // addne r0, r0, 1
-    rz.raw('/code', [0x01, 0x00, 0x80, 0x12], 'x86', 32, '0');
-    rz.text('e asm.arch=ghidra');
-    rz.text('e asm.cpu=ARM:LE:32:v7');
-    rz.text('aei');
-    for (const [zero, result] of [[0, 6], [1, 5]]) {
-      for (const command of ['s 0', 'aeip', `ar zr=${zero}`, 'ar r0=5', 'aes']) rz.text(command);
-      assert.equal(rz.text('ar r0').trim(), `r0 = 0x0000000${result}`, `zr ${zero}`);
-      assert.equal(rz.text('ar pc').trim(), 'pc = 0x00000004');
-    }
-  },
-  'ghidra/indirect-target'(rz) {
-    // jmp @a+dptr. its target is a sum, read with the operands of another part of the instruction it was anything.
-    rz.raw('/code', [0x73, 0x61, 0x10, 0xe5], 'x86', 32, '0');
-    rz.text('e asm.arch=ghidra');
-    rz.text('e asm.cpu=80251:BE:24:default');
-    const [op] = JSON.parse(rz.text('aoj 1'));
-    assert.equal(op.type, 'ijmp');
-    assert.ok(!('reg' in op) && !('ireg' in op));
-  },
-  'ghidra/long-operands'(rz) {
-    // vldmia of 21 registers and of all 16 double ones, lookupswitch with 3.7 billion cases.
-    for (const [cpu, bytes, disasm] of [
-      ['ARM:LE:32:v7', [0xb5, 0x4a, 0x95, 0xac], /^vldmiage r5,\{s8,.*,s28\}$/],
-      ['ARM:LE:32:v7', [0x20, 0x0b, 0x90, 0xec], /^vldmia r0,\{d0,.*,d15\}$/],
-      ['JVM:BE:32:default', [0xab, 0, 0, 0, 0x80, 0xd2, 0x7f, 0x58, 0xdf, 0x11, 0x1a, 0x3b, 0x3d, 0xf2, 0x45, 0xad], /^invalid$/],
-    ]) {
-      rz.raw('/code', bytes, 'x86', 32, '0');
-      rz.text('e asm.arch=ghidra');
-      rz.text(`e asm.cpu=${cpu}`);
-      assert.match(rz.text('pi 1').trim(), disasm);
-      assert.equal(JSON.parse(rz.text('aoj 1'))[0].type === 'ill', cpu.startsWith('JVM'));
-      rz = rz.next();
-    }
-  },
-  'ghidra/flow-targets'(rz) {
-    const op = (cpu, bytes, count = 1) => {
-      rz = rz.next();
-      rz.raw('/code', bytes, 'x86', 32, '0');
-      rz.text('e asm.arch=ghidra');
-      rz.text(`e asm.cpu=${cpu}`);
-      return Array.from({ length: count }, () => JSON.parse(rz.text('aoj 1'))[0]);
-    };
-    const [skip] = op('Toy:BE:32:default', [0x80, 0x01, 0x80, 0x01, 0x80, 0x01]);
-    assert.deepEqual([skip.type, skip.jump, skip.fail], ['cjmp', 4, 2]);
-    assert.ok(!('fail' in op('x86:LE:64:default', [0xcc, 0x90])[0]));
-    // the same instruction twice: its target depends on the context, which was not read again.
-    assert.deepEqual(op('Hexagon:LE:32:default', [0xd1, 0xc4, 0x27, 0x10], 2).map(({ jump }) => jump), [0xfffffda0, 0xfffffda0]);
   },
   'plugin-file'(rz) {
     rz.open('/words.so', Buffer.from('no plugin'));
@@ -3308,16 +3170,22 @@ const checks = {
       for (const setting of Object.keys(settings)) rz.text(`e ${setting}`);
     }
     assert.deepEqual(read, []);
-    if (!files.includes('plugins/jsdec.so')) return;
     // without its file the command fails and says why. it works as soon as the file can be read.
-    reading(() => { throw new Error('no connection'); });
-    const { status, error } = rz.run('pdd @ 0');
-    assert.notEqual(status, 0);
-    assert.match(error, /jsdec cannot be used/);
-    reading(readFileSync);
-    assert.match(rz.text('pdd @ 0'), /return/);
-    rz.text('pdd @ 0');
-    assert.deepEqual(read, ['plugins/jsdec.so', 'plugins/jsdec.so']);
+    rz.fs.writeFile('/first.yar', 'rule first { strings: $a = { 31 c0 c3 } condition: $a }');
+    const uses = { jsdec: ['pdd @ 0', /return/], yara: ['yaral /first.yar', /1 matches/] };
+    assert.deepEqual(files.map(name => name.slice(8, -3)).filter(name => !uses[name]), []);
+    for (const file of files) {
+      const name = file.slice(8, -3), [command, answer] = uses[name];
+      read.length = 0;
+      reading(() => { throw new Error('no connection'); });
+      const { status, error } = rz.run(command);
+      assert.notEqual(status, 0);
+      assert.match(error, new RegExp(`${name} cannot be used`));
+      reading(readFileSync);
+      assert.match(rz.text(command), answer);
+      rz.text(command);
+      assert.deepEqual(read, [file, file]);
+    }
   },
 };
 
