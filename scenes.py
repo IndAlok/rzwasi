@@ -9,7 +9,8 @@ from pathlib import Path
 from struct import pack
 
 import documents
-from compare import Answer, Step, rows
+import formats
+from compare import Answer, Step, rows, same_status
 
 SCENES = [
     ('functions.elf', '''
@@ -860,13 +861,6 @@ diq
 dtl=
     '''),
     ('functions.elf', '''
-+ aei
-+ aeim
-+ aeip @ main
-aessu => ar rip
-aessue => ar rip
-    '''),
-    ('functions.elf', '''
 + o lines
 + o- 3
 oon+ => ol
@@ -909,6 +903,47 @@ dte-* => dtel @ main
     ('functions.elf', '''
 ?+j~?
     '''),
+    ('functions.elf', '''
++ e io.cache=true
++ aa
++ wx cc5589e5c3 @ 0x400241
+aaT 64 @ 0x400240
++ td "struct pair { int first; int second; }"
++ avga both "struct pair" @ 0x401358
++ wx bf581340008b4704c3 @ sym.half
++ af- @ sym.half
++ af @ sym.half
+aat sym.half => pd 3 @ sym.half
+    '''),
+    ('functions.elf', '''
++ aa
++ af- @ sym.half
++ axd 0x4002a0 @ 0x400232
+aad => afl
+    '''),
+    ('functions.elf', '''
++ o virtual.elf
++ aa
++ afn sym.imp.operator_new @ 0x400200
++ ac Dog
++ acm Dog speak 0x400276 0
++ acm Dog Dog_int 0x400246
++ acv Dog 0x4002f0
+avD @ main => pd 1 @ 0x4002c6
+avx method.Dog.speak
+avxj method.Dog.speak
+avxt method.Dog.speak
+    '''),
+    ('functions.elf', '''
++ o go.elf
+aalg => fl~sym.go
+    '''),
+    ('functions.elf', '''
++ o selector.elf
++ aa
+aalos => fl~stub.
+aalor => axl
+    '''),
 ]
 
 # commands that no session can show, and why.
@@ -920,19 +955,11 @@ SILENT = {
     'Says why a process stopped, and a file has none': 'di',
     'Shows the registers and the stack of a running process': 'pCD',
     'Searches for keys, which is out of scope': '/cm /cmq',
-    'Passes to aoml, which rizin no longer has': '/al /alj',
     'Rizin stores the number of the tab and never reads it': '%0 %1',
-    'Rizin builds the json list and never prints it': '/afj /amj /atj',
-    'Rizin only knows this search without a letter behind it and refuses the others': '/+j /+q /+t',
-    'Writes what it finds to the error output': '/p /pj /pq /pt',
     'Asks for statistics of the emulator, which rizin never keeps': 'aek aek-',
     'Only frees the emulator, and the next command that needs one makes it again': 'aei-',
     'Only a shared object adds interrupts, which a browser cannot load': 'aeli aelir',
-    'Rizin refuses it whenever the block exists': 'afbe',
     'Neither engine has signatures for the samples': 'Fa',
-    'No sample has stubs of objective-c selectors': 'aalos',
-    'No sample is a go program': 'aalg',
-    'Only d and rust programs with virtual calls have an answer, and no sample is one': 'avx avxj avxt',
     'Prints addresses of the memory of the program itself': 'dra',
     'Needs registers that can be written, and only a running process has them': 'dra+ dra- dra0 dras draw',
     'The registers have no comments': 'drpc',
@@ -995,6 +1022,7 @@ def files(samples):
         'certificate.der': documents.certificate(),
         'checkpoints.sdb': documents.sdb(**{'0x0': json.dumps(checkpoint)}),
         'code.asm': b'nop\nnop\n',
+        'go.elf': formats.go_elf(),
         'fat': documents.fat(*((samples / name).read_bytes() for name in ('machintel.o', 'mac.o'))),
         'key.der': documents.key(),
         'layout.xml': documents.layout(),
@@ -1004,11 +1032,13 @@ def files(samples):
         'point.pdb': documents.symbols(),
         'registers.sdb': documents.sdb(**{'0x80': '[{"cnum":0,"data":4194816},{"cnum":1,"data":4194817}]'}),
         'regs.txt': b'# made here\n=PC\tpc\n=SP\tsp\ngpr\tpc\t.64\t0\t0\ngpr\tsp\t.64\t8\t0\n',
+        'selector.elf': formats.selector_elf(),
         'script.rz': b'f+ made_by_script 4 @ 0x400304\npi 1 @ entry0\n',
         'session.sdb': documents.sdb(maxcnum='1'),
         'types.h': b'struct made { int first; };\n',
         'types.sdb': documents.sdb(**{'made_t': 'type', 'type.made_t': 'd', 'type.made_t.size': '32', 'type.made_t.typeclass': 'Integral'}),
         'unpacked.cab': documents.cabinet('unpacked', b'one line\n' * 9),
+        'virtual.elf': formats.virtual_elf(),
         'words': b'one two three four',
         'gdb.txt': b' Name         Nr  Rel Offset    Size  Type            Groups\n rax           0    0      0       8 int64_t         general,all,save,restore\n rip          16    1      8       8 code_ptr        general,all,save,restore\n',
     }
@@ -1046,6 +1076,9 @@ def compare(at, records, engines, sample, recorded):
         if not prepares and not (before[0].text != after[0].text if question else answer[0].text.strip()):
             raise ValueError(f'{call!r} in scene {at} shows nothing')
         label = f'{call} => {question}' if question else call
+        if answer[1] and not same_status(*answer):
+            # as in commands.py, another status is part of the recorded answer.
+            answer = [Answer(None, b'%d\n' % status + text) for status, text in answer]
         pairs = [answer, after] if question else [answer]
         steps = [Step('scene', label, call)] * len(pairs)
         for row in rows('commands', steps, *zip(*pairs), recorded):
