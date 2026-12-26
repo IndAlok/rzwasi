@@ -885,9 +885,7 @@
   "review": "0.11.0",
   "answers": {},
   "settings": {
-   "dbg.backend": "esil",
-   "dbg.glibc.fc_offset": "328",
-   "dbg.glibc.ma_offset": "0x001bb000"
+   "dbg.backend": "esil"
   }
  },
  "A path in the file system of the browser": {
@@ -930,7 +928,7 @@
   }
  },
  "The search reads a region in pieces and ends when its strings take too much memory, so regions up to 512 MiB are searched": {
-  "owner": "limit-strings",
+  "owner": "browser",
   "review": "0.11.0",
   "answers": {},
   "settings": {
@@ -1099,12 +1097,12 @@
    "plugin.binary/omf166"
   ]
  },
- "Rizin 0.10 prints nothing where 0.9.1 printed a table without rows, and no sample has virtual calls": {
-  "owner": "release",
+ "A browser has no program that runs": {
+  "owner": "browser",
   "review": "0.11.0",
   "answers": {},
   "items": [
-   "command/avxt"
+   "plugin.io/debug"
   ]
  },
  "It is about the memory of a process, and a browser has none": {
