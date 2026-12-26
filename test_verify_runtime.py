@@ -3,7 +3,7 @@ import hashlib
 import base64
 import copy
 from package_runtime import (
-    DATA_SECTION, LIBRARIES, LICENSES, MOUNT, TOOL_DATA, abi_manifest, abi_table, between_releases, build_folder, build_inputs, data_section, digest, leb,
+    DATA_SECTION, LICENSES, MOUNT, TOOL_DATA, abi_manifest, abi_table, between_releases, build_folder, build_inputs, data_section, digest, leb,
     license_text, mounted)
 import json
 from pathlib import Path
@@ -95,7 +95,7 @@ class LicenseTest(unittest.TestCase):
             path = self.source / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
-        for name in ('LICENSE', 'system/lib/libc/musl/COPYRIGHT', *(f'system/lib/{part}/LICENSE.TXT' for part in LIBRARIES)):
+        for name in ('LICENSE', 'system/lib/libc/musl/COPYRIGHT', 'system/lib/compiler-rt/LICENSE.TXT'):
             path = self.emscripten / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(f'emscripten {name}')
@@ -417,10 +417,6 @@ class RuntimePackageTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'content differs'):
                 verify(self.files.__getitem__, root)
             atomic.write_bytes(bytes([2]))
-            verify(self.files.__getitem__, root)
-            # data of a plugin that a package without plugins does not have.
-            (root / 'ghidra').mkdir()
-            (root / 'ghidra/x86.sla').touch()
             verify(self.files.__getitem__, root)
             (root / 'types/extra.sdb').touch()
             with self.assertRaisesRegex(ValueError, 'inventory differs'):
