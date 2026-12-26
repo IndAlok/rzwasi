@@ -157,6 +157,13 @@ def elf32(machine, base, flags, code):
     return image(0x120, {0: head + words(1, 0, base, base, 0x120, 0x120, flags, 0x1000), 0x100: code})
 
 
+def firmware():
+    """a whole program with the flags of a split one, as qualcomm ships it. its only segment starts behind the beginning of the file."""
+    data = bytearray(elf32(40, 0x8000, 7 << 24, ARM))
+    data[24:28], data[52:76] = words(0x8000), words(1, 0x100, 0x8000, 0x8000, 0x20, 0x20)
+    return bytes(data)
+
+
 def mtk():
     """a modem image: li a0, 42 and jrc ra of nanomips."""
     info = b'FILE_INFO'.ljust(12, b'\0') + pack('<IHBB7I', 1, 0, 0, 0, 0x90000000, 0x44, 0, 0x40, 0, 0x40, 0)
@@ -359,13 +366,18 @@ ELSEWHERE = {
     'any': 'raw.bin', 'coff': 'win32.obj', 'elf': 'armbe.o', 'elf64': 'tiny', 'java': 'answer.class', 'mach0': 'macarmv7.o', 'mach064': 'machintel.o', 'nes': 'fixture.nes',
     'pe': 'pe32.exe', 'pe64': 'pe64.exe', 'wasm': 'constant.wasm', 'xtr.fatmach0': 'universal',
 }
+# the first reader that claims these refuses them. this build goes on with the next one, the release opens them as raw bytes.
+REFUSED = {'modem.bin': ('elf', firmware)}
 # the reader of omf takes the files for the c166 too.
-READERS = {name: kind for kind, (name, _) in WRITTEN.items()} | {name: kind for kind, name in ELSEWHERE.items()} | {'c166.obj': 'omf'}
+READERS = {name: kind for kind, (name, _) in WRITTEN.items()} | {name: kind for kind, name in ELSEWHERE.items()} | {'c166.obj': 'omf'} \
+    | {name: kind for name, (kind, _) in REFUSED.items()}
 
 
 def generate(directory):
     directory.mkdir(parents=True, exist_ok=True)
     for name, content in WRITTEN.values():
+        (directory / name).write_bytes(content())
+    for name, (_, content) in REFUSED.items():
         (directory / name).write_bytes(content())
 
 
