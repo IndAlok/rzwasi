@@ -3,6 +3,7 @@
 python3 build_plugins.py fetch                          gets every pinned commit, the only step that needs the network
 python3 build_plugins.py compile <build> [jobs]         compiles them with the flags of a configured rizin, $CC and $CXX name the compilers
 python3 build_plugins.py link <rizin source> <build>    adds them to the programs that can use them
+python3 build_plugins.py offer <build> [jobs]           compiles the libraries and lists what files of plugins can use from each program
 """
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -14,9 +15,15 @@ import shutil
 import subprocess
 import sys
 
+from plugin_modules import crossing, forwarders, link_module, Module, offered, table
+
 ROOT = Path(__file__).resolve().parent
 CACHE = ROOT / '.plugins-src'
 ARCHIVE = 'librz_plugins.a'
+# links files of plugins into a running program.
+LOADER = 'rzweb_plugins'
+# starts programs that lie beside the engine.
+RUNNER = 'rzweb_programs'
 CODE = {'asm', 'analysis', 'parse', 'arch'}
 FILES = {'bin', 'bin_xtr', 'demangler'}
 OTHERS = {'io', 'crypto', 'hash', 'egg', 'lang'}
@@ -37,8 +44,9 @@ def plugins():
 
 def inputs():
     """files of this repository that shape the plugins."""
-    return ['build_plugins.py', *(f"plugins/{plugin['name']}.json" for plugin in plugins()),
-            *(f"patches/plugins/{plugin['name']}/{patch}" for plugin in plugins() for patch in plugin.get('patches', []))]
+    return ['build_plugins.py', 'plugin_modules.py', *(f'patches/{name}' for name in (f'{LOADER}.js', f'{LOADER}.c', f'{RUNNER}.js', f'{RUNNER}.h', f'{RUNNER}.c')), *(f"plugins/{plugin['name']}.json" for plugin in plugins()),
+            *(f"patches/plugins/{plugin['name']}/{patch}" for plugin in plugins() for patch in plugin.get('patches', [])),
+            *(path.relative_to(ROOT).as_posix() for path in sorted((ROOT / 'patches/plugins').glob('*/*.sh')))]
 
 
 def repositories(plugin, top):
@@ -79,6 +87,9 @@ def fetch():
             git(folder, 'init', '--quiet')
             git(folder, 'fetch', '--quiet', '--depth', '1', source['url'], source['commit'])
             git(folder, 'checkout', '--quiet', 'FETCH_HEAD')
+        for source, _ in repositories(plugin, ROOT):
+            for line in source.get('fetch', []):
+                subprocess.run(['bash', '-ec', line], cwd=cached(source), check=True)
 
 
 def prepare(plugin, top):
@@ -101,9 +112,10 @@ def prepare(plugin, top):
 
 
 def rizin_flags(build):
-    """the headers and definitions that rizin compiles its own core with."""
+    """where the source of rizin is, and the headers and definitions that it compiles its own core with."""
     entry = next(entry for entry in json.loads((build / 'compile_commands.json').read_text()) if '/librz/core/' in
                  os.path.normpath(os.path.join(entry['directory'], entry['file'])))
+    source = os.path.normpath(os.path.join(entry['directory'], entry['file'])).partition('/librz/core/')[0]
     words, flags = iter(entry.get('arguments') or shlex.split(entry['command'])), []
     for word in words:
         if word.startswith('-D'):
@@ -113,24 +125,72 @@ def rizin_flags(build):
             path = os.path.normpath(os.path.join(entry['directory'], word[2:] if option == '-I' and word != '-I' else next(words)))
             flags += [option + path] if option == '-I' else [option, path]
     # without these a plugin leaves out the record that rizin loads it with.
-    return [*flags, '-UCORELIB', '-URZ_PLUGIN_INCORE']
+    return source, [*flags, '-UCORELIB', '-URZ_PLUGIN_INCORE']
+
+
+def in_browser():
+    return Path(os.environ.get('CC', 'cc')).name == 'emcc'
+
+
+def has_cxx():
+    return any(not name.endswith('.c') for plugin in plugins() for group in plugin['sources'] for name in group['files'])
+
+
+def add_libraries(archive, more):
+    """the c++ library and those of plugins go into the archive, so that a linker for c takes them."""
+    script = [f'open {archive.name}', *(f'addlib {path}' for path in more)]
+    for name in ('libstdc++.a', 'libgcc_eh.a'):
+        library = subprocess.check_output([os.environ.get('CXX', 'c++'), f'-print-file-name={name}'], cwd=archive.parent, text=True).strip()
+        # a compiler in a container copies it to here.
+        if Path(library).resolve() != (archive.parent / name).resolve():
+            shutil.copy(library, archive.parent / name)
+        script.append(f'addlib {name}')
+    subprocess.run([os.environ.get('AR', 'ar'), '-M'], input='\n'.join([*script, 'save', 'end', '']), text=True, cwd=archive.parent, check=True)
+
+
+def modules(build):
+    """the files of plugins by their name below share/rizin."""
+    later = Path(build) / 'plugins/later'
+    return {f'plugins/{path.name}': path for path in sorted([*later.glob('*.so'), *later.glob('*.wasm')])}
+
+
+def run_lines(build, what, top):
+    """the lines of a program or library that is built by its own build, in its folder."""
+    env = {**os.environ, 'PATCHES': str(ROOT / 'patches')}
+    for line in what['build']:
+        subprocess.run(['bash', '-ec', line], cwd=top / what.get('folder', '.'), env=env, stdout=sys.stderr, check=True)
+
+
+def split(plugin, build, objects, flags):
+    """the later groups become a file of their own, the program gets a function for each call into it."""
+    first, later = (sorted(folder.glob(f"{plugin['name']}-*.o")) for folder in (objects, build / 'plugins/later'))
+    if not later:
+        return
+    calls, source = crossing(first, later), objects.parent / f"{plugin['name']}-later.c"
+    source.write_text(forwarders(plugin['name'], calls))
+    subprocess.run([os.environ['CC'], '-O2', '-c', str(source), '-o', str(objects / f"{plugin['name']}-later.o")], check=True)
+    cxx = any(not name.endswith('.c') for group in plugin['sources'] if group.get('later') for name in group['files'])
+    link_module(later, calls, build / 'plugins/later' / f"{plugin['name']}.so", cxx)
 
 
 def compile_all(build, jobs):
     build = Path(build).resolve()
-    flags, objects, work = rizin_flags(build), build / 'plugins/objects', []
-    shutil.rmtree(objects, ignore_errors=True)
-    objects.mkdir(parents=True)
+    (source, flags), objects, work = rizin_flags(build), build / 'plugins/objects', []
+    for folder in (objects, build / 'plugins/later'):
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True)
     for plugin in plugins():
         top = build / 'plugins' / plugin['name']
         prepare(plugin, top)
         for group in plugin['sources']:
             own = [f"-Drizin_plugin=rizin_plugin_{group['library']}"] if 'library' in group else []
+            more = [flag.replace('{rizin}', source) for flag in group.get('flags', [])]
             for name in group['files']:
                 file = (Path(group.get('folder', '.')) / name).as_posix()
                 compiler = os.environ.get('CC', 'cc') if file.endswith('.c') else os.environ.get('CXX', 'c++')
-                target = objects / (f"{plugin['name']}-{file}".replace('/', '-') + '.o')
-                work.append((top, [compiler, '-O2', f'-ffile-prefix-map={top}={plugin["name"]}', *own, *group.get('flags', []), *flags,
+                later = in_browser() and group.get('later')
+                target = (build / 'plugins/later' if later else objects) / (f"{plugin['name']}-{file}".replace('/', '-') + '.o')
+                work.append((top, [compiler, '-O2', f'-ffile-prefix-map={top}={plugin["name"]}', *own, *['-fPIC'] * bool(later), *more, *flags, f"-I{ROOT / 'patches'}",
                                    '-c', file, '-o', str(target)]))
     for program, libraries in linked().items():
         table = build / 'plugins' / f'{program}.c'
@@ -138,14 +198,56 @@ def compile_all(build, jobs):
                          + '\nconst RzLinkedPlugin rz_linked_plugins[] = {\n'
                          + ''.join(f'\t{{ "{name}", &rizin_plugin_{name} }},\n' for name in libraries) + '\t{ NULL, NULL }\n};\n')
         work.append((build / 'plugins', [os.environ.get('CC', 'cc'), '-O2', *flags, '-c', table.name, '-o', f'{program}.o']))
+    if in_browser():
+        work.append((build / 'plugins', [os.environ['CC'], '-O2', *flags, '-c', str(ROOT / 'patches' / f'{LOADER}.c'), '-o', f'{LOADER}.o']))
+    else:
+        work.append((build / 'plugins', [os.environ.get('CC', 'cc'), '-O2', *flags, '-c', str(ROOT / 'patches' / f'{RUNNER}.c'), '-o', str(objects / f'{RUNNER}.o')]))
     with ThreadPoolExecutor(jobs) as pool:
         for done, (_, command) in zip(pool.map(lambda job: subprocess.run(job[1], cwd=job[0]), work), work):
             if done.returncode:
                 raise SystemExit(f'{command[-3]} does not compile')
+    libraries = []
+    for plugin in plugins():
+        top = build / 'plugins' / plugin['name']
+        if in_browser():
+            split(plugin, build, objects, flags)
+        for one in plugin.get('programs' if in_browser() else 'libraries', []):
+            run_lines(build, one, top)
+            made = top / one.get('folder', '.') / one['file']
+            if in_browser():
+                shutil.copy(made, build / 'plugins/later' / f"{one['name']}.wasm")
+            else:
+                libraries.append(made)
+        # the native rizin starts these as processes, build.sh puts them into its share/rizin/plugins.
+        for one in [] if in_browser() else plugin.get('programs', []):
+            if 'native' in one:
+                run_lines(build, {**one, 'build': one['native']}, top)
+                (build / 'plugins/programs').mkdir(exist_ok=True)
+                shutil.copy(top / one['folder'] / one['name'], build / 'plugins/programs')
     archive = build / 'plugins' / ARCHIVE
     archive.unlink(missing_ok=True)
     subprocess.run([os.environ.get('AR', 'ar'), 'rcs', str(archive), *map(str, sorted(objects.iterdir()))], check=True)
+    if has_cxx() and not in_browser():
+        add_libraries(archive, libraries)
     print(f"Plugins: {', '.join(plugin['name'] for plugin in plugins())}")
+
+
+def offer(build, jobs):
+    build = Path(build).resolve()
+    commands = {program: subprocess.check_output(['ninja', '-C', str(build), '-t', 'commands', f'binrz/{program}/{program}.js'], text=True).splitlines()[-1]
+                for program in linked()}
+    archives = {program: list(dict.fromkeys(word for word in shlex.split(command) if word.endswith('.a') and not word.endswith(ARCHIVE)))
+                for program, command in commands.items()}
+    subprocess.run(['ninja', '-C', str(build), f'-j{jobs}', *sorted({name for names in archives.values() for name in names})], check=True)
+    wanted = {name for path in modules(build).values() for name in Module(path.read_bytes()).wants}
+    for program, names in archives.items():
+        # plugins of one's own are for the shell only.
+        headers = [build.parent / 'librz/include', build / 'librz/include'] if program == 'rizin' else None
+        found = offered([build / name for name in names] + [build / 'plugins' / ARCHIVE], wanted, headers)
+        source = build / 'plugins' / f'{program}-offers.c'
+        source.write_text(table(found))
+        subprocess.run([os.environ['CC'], '-O2', '-w', '-fno-builtin', '-c', str(source), '-o', str(source.with_suffix('.o'))], check=True)
+        print(f'{program} offers {len(found)} names to plugins')
 
 
 def linked():
@@ -156,12 +258,17 @@ def linked():
 
 
 def link(source, build):
+    loader = [f'{build}/plugins/{LOADER}.o', '-sALLOW_TABLE_GROWTH=1', '-Wl,--export=__stack_pointer',
+              *(f"--js-library={ROOT / 'patches' / name}.js" for name in (LOADER, RUNNER))]
+    # musl-gcc leaves out the table that finds the handlers of a static program.
+    extra = loader if in_browser() else ['-Wl,--eh-frame-hdr'] * has_cxx()
     for program in linked():
         path = Path(source) / 'binrz' / program / 'meson.build'
         text = path.read_text()
         start = text.index(f"executable('{program}'")
         end = text.index('\n)', start)
-        block, items = text[start:end], f"'{build}/plugins/{program}.o', '{build}/plugins/{ARCHIVE}'"
+        block, items = text[start:end], ', '.join(f"'{item}'" for item in [
+            f'{build}/plugins/{program}.o', f'{build}/plugins/{ARCHIVE}', *[f'{build}/plugins/{program}-offers.o'] * in_browser(), *extra])
         changed, count = re.subn(r'link_args: \[(.+)\]', lambda found: f'link_args: [{found[1]}, {items}]', block)
         if not count:
             changed, count = re.subn(r'\n  install: true,', f'\n  link_args: [{items}],\n  install: true,', block)
@@ -178,5 +285,7 @@ if __name__ == '__main__':
         compile_all(args[0], int(args[1]) if args[1:] else os.cpu_count())
     elif action == 'link':
         link(*args)
+    elif action == 'offer':
+        offer(args[0], int(args[1]) if args[1:] else os.cpu_count())
     else:
         raise SystemExit(__doc__)

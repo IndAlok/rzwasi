@@ -11,6 +11,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from package_runtime import LATER_FOLDER, LICENSES, ROOT, digest
+from plugin_kit import KIT
 from verify_runtime import FILES, INVENTORY, later_files, verify
 
 ENGINE = ('rizin.js', 'rizin.wasm', 'manifest.json', LICENSES)
@@ -29,18 +30,19 @@ def stage(dist, site, limit):
     engine = site / 'engine' / digest(dist / 'manifest.json')[:16]
     channel = site if is_release(dist) else site / 'nightly'
     channel.mkdir(exist_ok=True)
-    later = later_files(json.loads((dist / 'manifest.json').read_bytes()))
+    manifest = json.loads((dist / 'manifest.json').read_bytes())
+    later, kit = later_files(manifest), [KIT] * ('kit' in manifest)
     # these are the same in many engines, so all share one folder beside them. a digest never gets other bytes.
     shared = engine.parent / LATER_FOLDER
     for folder in (channel / LATER_FOLDER, shared) if later else ():
         folder.mkdir(parents=True, exist_ok=True)
-    for name in FILES + later:
+    for name in FILES + kit + later:
         shutil.copyfile(dist / name, channel / name)
     for name in later:
         shutil.copyfile(dist / name, shared / Path(name).name)
     new = not engine.exists()
     engine.mkdir(parents=True, exist_ok=True)
-    for name in ENGINE:
+    for name in [*ENGINE, *kit]:
         if new:
             shutil.copyfile(dist / name, engine / name)
         elif digest(engine / name) != digest(dist / name):
