@@ -1,12 +1,14 @@
 """Verify distribution contents before publishing a runtime or its ZIP."""
-from package_runtime import DATA, DATA_SECTION, LICENSES, TOOL_DATA, abi_manifest, build_inputs
+from build_plugins import pins as plugin_pins
+from package_runtime import DATA, DATA_SECTION, LATER, LATER_FOLDER, LATER_START, LICENSES, TOOL_DATA, abi_manifest, build_inputs
+from plugin_kit import KIT, add_file
 import base64
 import gzip
 import hashlib
 import json
 from pathlib import Path
 import re
-from zipfile import ZipInfo, ZipFile, ZIP_DEFLATED
+from zipfile import ZipFile, ZIP_DEFLATED
 
 TOOLS = 'rizin rz-bin rz-asm rz-ax rz-hash rz-diff rz-find'.split()
 ASSETS = {f'{tool}.{ext}' for tool in TOOLS for ext in ('js', 'wasm')}
@@ -18,12 +20,21 @@ INVENTORY = 'inventory.bin'
 PINS = {(Path(__file__).parent / 'VERSION').read_text().strip(): {
     'source': (Path(__file__).parent / 'COMMIT').read_text().strip(),
     'compiler': '3.1.50',
-    'plugins': {'jsdec': 'f10b8c1b3eafa4ce2eadbc40f9e0e3d0ddffaf7e',
-                'quickjs-ng': '482291286b9960c255ff8765d18a618cc87d89a2'},
+    'plugins': plugin_pins(),
 }}
 WASM_TYPES = {'i32': 0x7f, 'utf8': 0x7f, 'bytes': 0x7f, 'f64': 0x7c}
 # older packages carry the data as base64 in the script.
 PACK_START = 'var Module = typeof Module !== "undefined" ? Module : {};\n(function (module, files) {'
+
+
+def later_files(manifest):
+    """places of the files that rizin reads when it needs them. packages from before have none."""
+    return sorted({f"{LATER_FOLDER}/{entry['sha256']}" for entry in manifest.get('later', {}).values()})
+
+
+def more_files(manifest):
+    """and the kit for plugins of one's own."""
+    return later_files(manifest) + [KIT] * ('kit' in manifest)
 
 
 def leb(data, position):
@@ -123,8 +134,8 @@ def read_section(module, tool):
     data = found[0]
     position = 4 + int.from_bytes(data[:4], 'little')
     files = {}
-    for name, size in json.loads(data[4:position]):
-        files[name] = data[position:position + size]
+    for name, size, *later in json.loads(data[4:position]):
+        files[name] = (data[position:position + size], *later) if later else data[position:position + size]
         position += size
     if position != len(data):
         raise ValueError(f'damaged database pack: {tool}')
@@ -169,7 +180,7 @@ def verify_provenance(manifest, check_sources, pinned):
     if pins and (manifest['source'] != pins['source'] or compiler['version'] != pins['compiler']):
         raise ValueError('source or compiler differs from the pinned release')
     plugins = provenance.get('plugins')
-    required = {'jsdec', 'quickjs-ng'} if manifest['variant'] == 'jsdec' else set()
+    required = set(plugin_pins()) if manifest['variant'] == 'full' else set()
     if not isinstance(plugins, dict) or set(plugins) != required or any(
             not re.fullmatch('[0-9a-f]{40}', rev) for rev in plugins.values()):
         raise ValueError('invalid plugin provenance')
@@ -186,7 +197,7 @@ def verify_provenance(manifest, check_sources, pinned):
                 not re.fullmatch('[0-9a-f]{40}([0-9a-f]{24})?', rev) for rev in found.values()):
             raise ValueError('missing source identity')
     for filename, digest in inputs.items():
-        if not re.fullmatch(r'(?:patches/)?[a-zA-Z0-9_-][a-zA-Z0-9._-]*', filename) or not re.fullmatch('[0-9a-f]{64}', digest):
+        if not re.fullmatch(r'(?:[a-zA-Z0-9_-][a-zA-Z0-9._-]*/)*[a-zA-Z0-9_-][a-zA-Z0-9._-]*', filename) or not re.fullmatch('[0-9a-f]{64}', digest):
             raise ValueError('invalid build input')
         if check_sources and hashlib.sha256((Path(__file__).parent / filename).read_bytes()).hexdigest() != digest:
             raise ValueError(f'build input mismatch: {filename}')
@@ -216,7 +227,7 @@ def add_inventory(dist, report):
 def verify(read, native_data=None, check_sources=False, pinned=True):
     manifest = json.loads(read('manifest.json'))
     version = read('VERSION').decode().strip()
-    if not version or manifest['version'] != version or manifest['variant'] not in ('stock', 'jsdec'):
+    if not version or manifest['version'] != version or manifest['variant'] not in ('full', 'stock'):
         raise ValueError('invalid version or variant')
     if not re.fullmatch('[0-9a-f]{40}', manifest['source']) or set(manifest['assets']) != ASSETS:
         raise ValueError('invalid source or tool inventory')
@@ -249,7 +260,26 @@ def verify(read, native_data=None, check_sources=False, pinned=True):
             contents[tool] = (read_section if section else read_pack)(data, tool)
         elif tool in packs and section and f'"{section}"'.encode() not in data[:4096]:
             raise ValueError(f'script does not mount its data: {tool}')
+    later = manifest.get('later', {})
+    if check_sources and not later:
+        raise ValueError('signatures missing')
+    for path, entry in later.items():
+        if not re.fullmatch('[0-9a-f]{64}', entry['sha256']):
+            raise ValueError(f'invalid digest: {path}')
+        content = read(f"{LATER_FOLDER}/{entry['sha256']}")
+        if len(content) != entry['bytes'] or hashlib.sha256(content).hexdigest() != entry['sha256']:
+            raise ValueError(f'asset mismatch: {path}')
+        for tool, found in contents.items():
+            if found.get(path) == (content[:LATER_START], entry['sha256'], entry['bytes']):
+                found[path] = content
+    kit = manifest.get('kit')
+    if kit or check_sources and manifest['variant'] == 'full':
+        data = read(KIT)
+        if kit != {'sha256': hashlib.sha256(data).hexdigest(), 'bytes': len(data)}:
+            raise ValueError('kit for plugins missing or changed')
     files = contents.get('rizin', {})
+    if wrong := [path for path, content in files.items() if isinstance(content, tuple) or bool(LATER.match(path)) != (path in later)]:
+        raise ValueError(f'invalid entry: {wrong[0]}')
     for path, content in files.items():
         if path.split('/')[0] not in DATA or '\\' in path or set(path.split('/')) & {'', '.', '..'}:
             raise ValueError(f'invalid database path: {path}')
@@ -265,25 +295,15 @@ def verify(read, native_data=None, check_sources=False, pinned=True):
         if sorted(contents[tool]) != wanted or any(files.get(path) != value for path, value in contents[tool].items()):
             raise ValueError(f'database inventory mismatch: {tool}')
     if native_data is not None:
-        compare_data(files, native_data, packs['rizin'])
-    print(f"verified {version} {manifest['variant']}, {len(ASSETS)} assets, {len(files)} databases")
+        # the code of plugins is webassembly, the native one links it.
+        compare_data({name: content for name, content in files.items() if not name.startswith('plugins/')}, native_data, set(packs['rizin']) - {'plugins'})
+    print(f"verified {version} {manifest['variant']}, {len(ASSETS)} assets, {len(files)} databases, {len(later)} of them for later")
     try:
         packed = read(INVENTORY)
     except (KeyError, FileNotFoundError):
         print('this package has no native comparison')
     else:
         verify_inventory(packed, manifest, hashlib.sha256(read('manifest.json')).hexdigest())
-
-
-def add_file(output, source, name):
-    # one time and one mode for every file, so that two archives of a build are equal.
-    from shutil import copyfileobj
-    info = ZipInfo(name, (1980, 1, 1, 0, 0, 0))
-    info.create_system = 3
-    info.external_attr = 0o100644 << 16
-    info.compress_type = ZIP_DEFLATED
-    with source.open('rb') as reader, output.open(info, 'w') as writer:
-        copyfileobj(reader, writer)
 
 
 def compare_builds(first, second):
@@ -300,17 +320,19 @@ def compare_builds(first, second):
         raise ValueError('expected two distinct build directories')
     for root in (first, second):
         verify(lambda name: (root / name).read_bytes())
+    names = FILES + more_files(json.loads((first / 'manifest.json').read_bytes()))
     changed = [name for name in FILES if not equal(name)]
     if changed:
         raise ValueError('build outputs differ: ' + ', '.join(changed))
-    print(f'matched all {len(FILES)} packaged files across two builds')
+    print(f'matched all {len(names)} packaged files across two builds')
 
 
 def verify_archive(path):
     with ZipFile(path) as release:
-        collected = 'licenses' in json.loads(release.read('manifest.json'))
+        manifest = json.loads(release.read('manifest.json'))
         names = release.namelist()
-        if sorted(names) != sorted([name for name in FILES if collected or name != LICENSES] + [INVENTORY] * (INVENTORY in names)):
+        if sorted(names) != sorted([name for name in FILES if 'licenses' in manifest or name != LICENSES]
+                                   + more_files(manifest) + [INVENTORY] * (INVENTORY in names)):
             raise ValueError('unexpected or duplicate runtime ZIP entries')
         verify(release.read)
 
@@ -322,7 +344,8 @@ def archive(dist, target):
         staging = Path(temp.name)
     try:
         with ZipFile(staging, 'w', ZIP_DEFLATED) as output:
-            for name in FILES + [INVENTORY] * (dist / INVENTORY).exists():
+            more = more_files(json.loads((dist / 'manifest.json').read_bytes()))
+            for name in FILES + more + [INVENTORY] * (dist / INVENTORY).exists():
                 add_file(output, dist / name, name)
         verify_archive(staging)
         staging.chmod(0o644)
