@@ -3,6 +3,7 @@ from collections import namedtuple
 import gzip
 import hashlib
 import io
+import re
 import zipfile
 import zlib
 
@@ -164,6 +165,25 @@ def parsers(readers, catalog):
             chosen = f"e asm.arch={arch}; e asm.parser={reader}; e asm.bits={bits}; e cfg.bigendian={'true' if order == 'big' else 'false'}"
             for command in (f'{chosen}; e asm.pseudo=true', 'pd 240 @! 1024 @ 0', 'pdj 240 @! 1024 @ 0', 'e asm.pseudo=false'):
                 yield Case('parser', reader, f'{bits} {order}', command)
+
+
+# these start an assembler of the computer.
+OUTSIDE = ('arm.as', 'ppc.as', 'x86.as', 'x86.nasm')
+
+
+def assemblers(catalog):
+    """each assembler with every width and byte order: about it, how it is chosen."""
+    for name, about in catalog.items():
+        if 'a' in about['features'] and name not in OUTSIDE:
+            for bits, order in ((bits, order) for bits in about['bits'] for order in ('little', 'big')):
+                yield name, f'{bits} {order}', (f"e asm.arch={name.split('.')[0]}; e asm.assembler={name}; e asm.bits={bits}; "
+                                                f"e cfg.bigendian={'true' if order == 'big' else 'false'}")
+
+
+def assembled(name, about, chosen, listing):
+    """the instructions of a listing, each given to the assembler."""
+    lines = [line for line in dict.fromkeys(listing.split('\n')) if line and not re.search(r'[^ -~]|["\\]|invalid', line)]
+    return [Case('assembler', name, about, command) for command in (chosen, *(f'pa "{line}"' for line in lines[:60]))] if lines else []
 
 
 # the first functions of a program as pseudo code, with their variables.
