@@ -209,7 +209,6 @@ static bool rzweb_reset_core(RzwebSession *session) {
 		return true;
 	}
 	if (session->core) {
-		rz_core_task_sync_end(&session->core->tasks);
 		rz_core_free(session->core);
 		session->core = NULL;
 	}
@@ -218,8 +217,6 @@ static bool rzweb_reset_core(RzwebSession *session) {
 		rzweb_set_string(&session->last_error, "Failed to allocate Rizin core");
 		return false;
 	}
-	// the commands of a session run as the main task, as those of the program do.
-	rz_core_task_sync_begin(&session->core->tasks);
 	free(session->last_output);
 	session->last_output = NULL;
 	session->command_status = -1;
@@ -276,7 +273,6 @@ EMSCRIPTEN_KEEPALIVE int rzweb_close_session(int session_id) {
 	}
 
 	if (session->core) {
-		rz_core_task_sync_end(&session->core->tasks);
 		rz_core_free(session->core);
 	}
 	free(session->last_output);
