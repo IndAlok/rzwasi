@@ -146,7 +146,7 @@ async function smoke(directory, sample, nativeData, driver) {
       'Unexpected x86-64 main stack frame',
     );
     let decompiled;
-    if (manifest.variant === 'jsdec') {
+    if (manifest.variant === 'full') {
       decompiled = JSON.parse(command(session, 'pddj @ main'));
       assert.ok(decompiled.lines.some(line => line.str.includes('main (')));
       if (driver) assert.deepEqual(decompiled, nativeJsdec(driver, manifest.version, sample));
@@ -177,6 +177,16 @@ async function smoke(directory, sample, nativeData, driver) {
     assert.equal(open(session, '/tiny', 0, 1), 1);
     assert.equal(apply(session, '/settings.rzdb'), 1);
     assert.deepEqual(['io.cache', 'io.va'].map(name => command(session, 'e ' + name).trim()), ['false', 'true']);
+    // a depth that allows no command leaves the session and its project usable.
+    for (const depth of ['0', '-4']) {
+      command(session, 'e cmd.depth=' + depth);
+      assert.equal(command(session, 'e cmd.depth').trim(), depth);
+      assert.equal(save(session, '/settings.rzdb', 0), 1);
+      assert.equal(open(session, '/tiny', 0, 1), 1);
+      assert.equal(apply(session, '/settings.rzdb'), 1);
+      assert.equal(command(session, 'e cmd.depth').trim(), depth);
+    }
+    command(session, 'e cmd.depth=10');
     const large = Buffer.alloc(11 << 20);
     large.write('last words', large.length - 16);
     mod.FS.writeFile('/large', large);
@@ -276,6 +286,18 @@ async function smoke(directory, sample, nativeData, driver) {
     // without an architecture the elf is loaded at this base instead of 0x400000.
     assert.equal(open64(session, '/tiny', '', 0, 0, '0x500000', 0), 1);
     assert.equal(Number(command(session, 's')), entry + 0x100000);
+    const started = mod.cwrap('rzweb_open_with', 'number', ['number', 'string', 'string', 'number', 'number']);
+    const refusal = mod.cwrap('rzweb_get_last_error', 'string', ['number']);
+    for (const wrong of ['anosuch', 'b77', 'm0xzz', 'enosuch.name=1', 'ebin.strings', 'Fnosuch', 'snosuch', 'I/missing', 'Q']) {
+      assert.equal(started(session, '/tiny', wrong, 0, 0), 0, wrong);
+      assert.ok(refusal(session).startsWith(`-${wrong[0]} ${wrong.slice(1)}: `), refusal(session));
+    }
+    assert.equal(started(session, '/raw', 'n\naarm\nb16\nm0x8000\ns0x8004\neio.va=true', 0, 0), 1);
+    assert.equal(command(session, 's').trim(), '0x8004');
+    assert.equal(command(session, 'e asm.arch;e asm.bits').trim(), 'arm\n16');
+    assert.deepEqual(JSON.parse(command(session, 'pxj 2 @ 0x8010')), [16, 17]);
+    assert.equal(started(session, '/tiny', '', 0, 0), 1);
+    assert.equal(Number(command(session, 's')), entry);
     console.log(
       `${manifest.version} ${manifest.variant}: ${types.length} types, ${conventions.length} calling conventions, ${functions.length} functions`,
     );
@@ -318,6 +340,7 @@ async function smoke(directory, sample, nativeData, driver) {
       save_project: 'A saved project restores the analyzed main signature',
       load_project: 'A missing project fails, a valid project reopens the ELF and its analysis',
       apply_project: 'Restore analysis onto a freshly opened image',
+      open_with: 'Map raw code with processor, size, address and seek, open an ELF without options, name each refused option',
       open_raw: 'Map and read the last byte at three file sizes',
       map_raw: 'Two noncontiguous regions, fractional and out-of-file refusal',
       open_raw64: 'Preserve the exact high seek, load an ELF at another base and reject invalid or overflowing addresses',
@@ -331,7 +354,7 @@ async function smoke(directory, sample, nativeData, driver) {
     writeFileSync(evidence, JSON.stringify({
       suite: 'smoke', build: createHash('sha256').update(rawManifest).digest('hex'),
       tiny: createHash('sha256').update(readFileSync(sample)).digest('hex'), checks,
-      jsdec: manifest.variant === 'jsdec',
+      variant: manifest.variant,
     }) + '\n');
   }
 }
