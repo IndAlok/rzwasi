@@ -1,8 +1,8 @@
 diff --git a/rz-svd/rz-svd.c b/rz-svd/rz-svd.c
-index 9d094b6..febbc7d 100644
+index 9d094b6..ae5cc88 100644
 --- a/rz-svd/rz-svd.c
 +++ b/rz-svd/rz-svd.c
-@@ -1,324 +1,513 @@
+@@ -1,324 +1,532 @@
  #include <rz_core.h>
  #include <yxml.h>
  
@@ -36,15 +36,12 @@ index 9d094b6..febbc7d 100644
 -		.type = RZ_CMD_ARG_TYPE_FILE,
 -	},
 -	{ 0 },
--};
--
--static const RzCmdDescHelp svd_usage = {
--	.summary = "SVD Plugin for Rizin",
--	.args = cmd_svd_args,
 +#define XML_STACK 4096
 +// more than every known device has, so that a damaged file comes to an end.
 +#define MAX_REGISTERS 1000000
 +#define MAX_DEPTH     32
++#define MAX_LOOKS     100000000
++#define MAX_TEXT      (256ULL << 20)
 +
 +typedef struct svd_item_t {
 +	struct svd_item_t *parent; ///< NULL for the device
@@ -81,6 +78,8 @@ index 9d094b6..febbc7d 100644
 +	HtSU /*<char *, ut64>*/ *names;
 +	RzInterrupt *intr;
 +	ut64 steps;
++	ut64 looks; ///< items that were compared with a path
++	ut64 text; ///< bytes of names and descriptions
 +} Svd;
 +
 +typedef struct {
@@ -101,6 +100,11 @@ index 9d094b6..febbc7d 100644
 +	{ "dimIndex", offsetof(SvdItem, index), false },
  };
  
+-static const RzCmdDescHelp svd_usage = {
+-	.summary = "SVD Plugin for Rizin",
+-	.args = cmd_svd_args,
+-};
+-
 -static inline int ta_iter_done(ta_iter *ta) {
 -	return *ta->ptr == 0 || ta->ptr >= ta->end;
 +static void svd_item_free(void *item) {
@@ -465,15 +469,19 @@ index 9d094b6..febbc7d 100644
 -			break;
 -		default:
 -			break;
-+static SvdItem *svd_find(SvdItem *scope, const char *path, const SvdItem *asking) {
++static SvdItem *svd_find(Svd *svd, SvdItem *scope, const char *path, const SvdItem *asking) {
 +	void **it;
 +	rz_pvector_foreach (&scope->items, it) {
-+		SvdItem *item = *it, *found;
-+		if (!item->name || !rz_str_startswith(path, item->name)) {
-+			continue;
++		// items of one name can hold the same ones again and again.
++		if (++svd->looks > MAX_LOOKS) {
++			return NULL;
  		}
 -		if (level == -1) {
 -			break;
++		SvdItem *item = *it, *found;
++		if (!item->name || !rz_str_startswith(path, item->name)) {
++			continue;
++		}
 +		const char *rest = path + strlen(item->name);
 +		if (!*rest && item != asking) {
 +			return item;
@@ -481,13 +489,19 @@ index 9d094b6..febbc7d 100644
 -		ta->ptr++;
 -		if (ta_iter_done(ta)) {
 -			return -1;
-+		if (*rest == '.' && (found = svd_find(item, rest + 1, asking))) {
++		if (*rest == '.' && (found = svd_find(svd, item, rest + 1, asking))) {
 +			return found;
  		}
 -		r = yxml_parse(&ta->x, *ta->ptr);
  	}
 -	return 0;
 +	return NULL;
++}
++
++static void svd_take(char **own, const char *other) {
++	if (!*own && other) {
++		*own = rz_str_dup(other);
++	}
  }
  
 -static inline int ta_iter_find_register(ta_iter *ta) {
@@ -495,25 +509,6 @@ index 9d094b6..febbc7d 100644
 -	int level = 0;
 -	while (!ta_iter_done(ta)) {
 -		r = yxml_parse(&ta->x, *ta->ptr);
--
--		if (r == YXML_ELEMSTART) {
--			level += 1;
--			if (level == 1 &&
--				strcasecmp(ta->x.elem, "register") == 0) {
--				break;
--			}
-+static void svd_take(char **own, const char *other) {
-+	if (!*own && other) {
-+		*own = rz_str_dup(other);
-+	}
-+}
- 
--		} else if (r == YXML_ELEMEND) {
--			level -= 1;
--			if (level < -1) {
--				ta->baseaddress[0] = 0;
--				return 1;
--			}
 +/**
 + * What an item states itself counts, everything else comes from its source.
 + */
@@ -547,22 +542,21 @@ index 9d094b6..febbc7d 100644
 +		const SvdItem *child = *it;
 +		if (child->name && ht_su_find(own, child->name, NULL)) {
 +			continue;
- 		}
--		ta->ptr++;
++		}
 +		good = svd_goes_on(svd);
 +		if (!good) {
 +			break;
 +		}
 +		rz_pvector_push(&item->items, *it);
- 	}
--	return 0;
++	}
 +	ht_su_free(own);
 +	return good;
- }
++}
  
--static ta_iter *ta_iter_return(ta_iter *ta, RzCore *core) {
--	if (!ta) {
--		return NULL;
+-		if (r == YXML_ELEMSTART) {
+-			level += 1;
+-			if (level == 1 &&
+-				strcasecmp(ta->x.elem, "register") == 0) {
 +static bool svd_derive(Svd *svd) {
 +	RzPVector chain;
 +	rz_pvector_init(&chain, NULL);
@@ -574,14 +568,26 @@ index 9d094b6..febbc7d 100644
 +			item->state = SVD_AT_WORK;
 +			rz_pvector_push(&chain, item);
 +			for (SvdItem *scope = item->parent; item->derived && scope && !item->source; scope = scope->parent) {
-+				item->source = svd_find(scope, item->derived, item);
++				item->source = svd_find(svd, scope, item->derived, item);
 +			}
++			if (svd->looks > MAX_LOOKS) {
++				RZ_LOG_ERROR("svd: line %" PFMT32u ": %s fits too many places of the file.\n", item->line, item->derived);
++				good = false;
+ 				break;
+ 			}
+-
+-		} else if (r == YXML_ELEMEND) {
+-			level -= 1;
+-			if (level < -1) {
+-				ta->baseaddress[0] = 0;
+-				return 1;
 +			if (item->derived && !item->source) {
 +				RZ_LOG_WARN("svd: line %" PFMT32u ": the file does not have %s, from which %s is derived.\n",
 +					item->line, item->derived, rz_str_get(item->name));
-+			}
-+		}
-+		if (item && item->state == SVD_AT_WORK) {
+ 			}
+ 		}
+-		ta->ptr++;
++		if (good && item && item->state == SVD_AT_WORK) {
 +			RZ_LOG_ERROR("svd: line %" PFMT32u ": %s is derived from itself.\n", item->line, rz_str_get(item->name));
 +			good = false;
 +		}
@@ -593,14 +599,14 @@ index 9d094b6..febbc7d 100644
 +			break;
 +		}
  	}
--	return *ta->bitoffset && *ta->regname && *ta->baseaddress && *ta->bitwidth && *ta->description ? ta : ta_iter_next(ta, core);
+-	return 0;
 +	rz_pvector_fini(&chain);
 +	// only what is placed counts from here on.
 +	svd->steps = 0;
 +	return good;
  }
  
--static ta_iter *ta_iter_init_vars(ta_iter *ta) {
+-static ta_iter *ta_iter_return(ta_iter *ta, RzCore *core) {
 -	if (!ta) {
 -		return NULL;
 +/**
@@ -624,11 +630,17 @@ index 9d094b6..febbc7d 100644
 +			rz_str_trim(word);
 +		}
  	}
--	*ta->bitoffset = *ta->regname = *ta->bitwidth = *ta->description = 0;
--	return ta;
+-	return *ta->bitoffset && *ta->regname && *ta->baseaddress && *ta->bitwidth && *ta->description ? ta : ta_iter_next(ta, core);
+-}
+-
+-static ta_iter *ta_iter_init_vars(ta_iter *ta) {
+-	if (!ta) {
+-		return NULL;
 +	if (!word) {
 +		word = rz_str_newf("%" PFMT64u, at);
-+	}
+ 	}
+-	*ta->bitoffset = *ta->regname = *ta->bitwidth = *ta->description = 0;
+-	return ta;
 +	char *full = item->count ? rz_str_replace(rz_str_dup(name), "[%s]", word, 1) : rz_str_dup(name);
 +	full = item->count ? rz_str_replace(full, "%s", word, 1) : full;
 +	free(word);
@@ -661,6 +673,12 @@ index 9d094b6..febbc7d 100644
 +		char *own = svd_name(item, i);
 +		char *name = holder ? rz_str_newf("%s.%s", holder, own) : rz_str_dup(own);
 +		free(own);
++		svd->text += strlen(rz_str_get(name)) + strlen(rz_str_get(item->description));
++		if (svd->text > MAX_TEXT) {
++			RZ_LOG_ERROR("svd: the names and descriptions take more than %d MiB.\n", (int)(MAX_TEXT >> 20));
++			free(name);
++			return false;
++		}
 +		if (!item->is_register) {
 +			void **it;
 +			rz_pvector_foreach (&item->items, it) {
