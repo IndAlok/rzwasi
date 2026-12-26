@@ -2,6 +2,8 @@ name: Follow Rizin dev
 
 # looks for a newer state of rizin that passes everything. it publishes and pushes nothing: the new source is a patch in the artifact.
 on:
+  push:
+    branches: [indalok/port-audit]
   workflow_dispatch:
     inputs:
       builds:
@@ -16,6 +18,7 @@ concurrency:
 
 jobs:
   follow:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
