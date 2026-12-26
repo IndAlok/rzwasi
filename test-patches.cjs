@@ -19,6 +19,7 @@ function engine(mod) {
   assert.ok(id > 0);
   return {
     fs: mod.FS,
+    own: () => mod.ownPlugins,
     heap: () => mod.HEAPU8.length,
     // the memory at address 0 can be read and is zero, so reading through a null pointer goes unnoticed. 255 makes it trap.
     null(value) { mod.HEAPU8.fill(value, 0, 16); },
@@ -541,6 +542,59 @@ const powerpc = [
 ];
 
 // decompiles each piece as a function of its own. arguments that only get their names are left out.
+// a 32-bit elf for x86 with the tables that go 1.12 leaves in a program: functions, and structs with the offsets of their fields.
+function goProgram(functions, structs) {
+  const base = 0x10000, bytes = Buffer.alloc(0x2000), at = {};
+  let end = 0x80;
+  const put = (place, ...values) => values.forEach((value, i) => bytes.writeUInt32LE(value >>> 0, place + i * 4));
+  const take = (size) => { const place = end; end = (end + size + 15) & ~15; return place; };
+  const text = (words) => { const place = take(words.length + 1); bytes.write(words, place, 'latin1'); return place; };
+  const named = (words) => { const place = take(words.length + 3); bytes.set([0, words.length >> 8, words.length & 255], place); bytes.write(words, place + 3, 'latin1'); return place; };
+  bytes.write('\x7fELF\x01\x01\x01', 'latin1');
+  put(16, 0x30002, 1, base + 0x80, 52, 0x1f00, 0, 0x200034, 0x280001, 0x40005);
+  put(52, 1, 0, base, base, 0x1e00, 0x1e00, 7, 0x1000);
+  const code = take(functions.length * 16), stop = end;
+  for (let i = 0; i < functions.length; i++) bytes.set([0x31, 0xc0, 0xc3], code + i * 16);
+  text('go1.12.17');
+  const lines = take(0x400);
+  put(lines, 0xfffffffb, 0x04010000, functions.length);
+  functions.forEach((name, i) => {
+    const entry = 0x80 + i * 36, words = 0x200 + i * 64;
+    put(lines + 12 + i * 8, base + code + i * 16, entry);
+    put(lines + entry, base + code + i * 16, words);
+    bytes.write(name, lines + words, 'latin1');
+  });
+  put(lines + 12 + functions.length * 8, base + stop, 0x1f0);
+  put(lines + 0x1f0, 1);
+  const types = take(16);
+  const type = (kind, size, name, ...more) => {
+    const place = take(32 + more.length * 4);
+    put(place, size, 0, 0, (kind << 24) | 4, 0, 0, named(name) - types, 0, ...more);
+    return place;
+  };
+  Object.assign(at, { int8: type(3, 1, 'int8'), int32: type(5, 4, 'int32'), string: type(24, 8, 'string') });
+  at.ints = type(17, 12, '[3]int32', base + at.int32, 0, 3);
+  for (const [name, size] of structs) {
+    at[name] = type(25, size, 'main.' + name, 0, 0, 0, 0);
+    at['*' + name] = type(22, 4, '*main.' + name, base + at[name]);
+  }
+  for (const [name, , fields] of structs) {
+    const list = take(fields.length * 12);
+    fields.forEach(([field, kind, offset], i) => put(list + i * 12, base + named(field), base + at[kind], offset * 2));
+    put(at[name] + 36, base + list, fields.length, fields.length);
+  }
+  const links = take(structs.length * 4), data = take(144);
+  put(links, ...structs.map(([name]) => at[name] - types));
+  put(data, base + lines, 0x400, 0x400, base + lines + 12, functions.length + 1, functions.length + 1);
+  put(data + 40, base + code, base + stop, base + code, base + stop);
+  put(data + 100, base + types, base + data);
+  put(data + 120, base + links, structs.length, structs.length);
+  bytes.write('\0.text\0.gopclntab\0.data\0.shstrtab\0', 0x1e00, 'latin1');
+  [[1, 1, 6, base + code, code, stop - code], [7, 1, 2, base + lines, lines, 0x400], [18, 1, 3, base + types, types, end - types], [24, 3, 0, 0, 0x1e00, 34]]
+    .forEach((part, i) => put(0x1f28 + i * 40, ...part, 0, 0, 1));
+  return { bytes, lines, links: data + 120, fields: at[structs[0][0]] + 36 };
+}
+
 function decompile(rz, arch, big, pieces) {
   const wrong = [];
   for (const [bits, name, hex, expected] of pieces) {
@@ -560,6 +614,16 @@ function decompile(rz, arch, big, pieces) {
 const step7 = Buffer.from(`70700101010800010000008e00000000034a1228373002e16c8c2c71001c000600140024c10049300000d080c10049b10000f080c2005400c3006c004c005382
 3003000d4b806500010000140000000205020502050205020502050505050505050e052001002200000000000000000000000000000000000000000000000000
 000010004de50000000000000000`.replace(/\n/g, ''), 'hex');
+
+// a file of a zip archive.
+function unzip(archive, name) {
+  for (let at = archive.readUInt32LE(archive.length - 6); ; at += 46 + archive.readUInt16LE(at + 28)) {
+    if (archive.toString('latin1', at + 46, at + 46 + archive.readUInt16LE(at + 28)) != name) continue;
+    const place = archive.readUInt32LE(at + 42);
+    const start = place + 30 + archive.readUInt16LE(place + 26) + archive.readUInt16LE(place + 28);
+    return inflateRawSync(archive.subarray(start, start + archive.readUInt32LE(at + 20)));
+  }
+}
 
 const checks = {
   'callable-index'(rz) {
@@ -2831,7 +2895,7 @@ const checks = {
       return readFileSync(join(directory, 'data', digest));
     });
     // a list needs no file, an analysis only those of its processor.
-    assert.equal(rz.text('Fl').match(/\.sig/g).length, Object.keys(later).length);
+    assert.equal(rz.text('Fl').match(/\.sig/g).length, Object.keys(later).filter(name => name.startsWith('sigdb/')).length);
     assert.deepEqual(asked, []);
     rz.text('Fa elf/x86/64/');
     assert.deepEqual(asked.sort(), Object.keys(later).filter(name => name.startsWith('sigdb/elf/x86/64/')).sort());
@@ -2919,11 +2983,286 @@ const checks = {
     rz.text('afn loc.imp.one @ 0x200');
     assert.match(rz.text('pdd @ sym.go'), /eax = one \(/);
   },
+  'plugin-file'(rz) {
+    rz.open('/words.so', Buffer.from('no plugin'));
+    const failed = (command, reason) => {
+      const { status, error } = rz.run(command);
+      assert.notEqual(status, 0, command);
+      assert.match(error, reason);
+    };
+    failed('L /missing.so', /missing\.so/);
+    failed('L /words.so', /words\.so/);
+    if (!manifest.plugins.length) return;
+    failed('L /missing.so', /no such file/);
+    failed('L /words.so', /no webassembly module/);
+  },
+  'chosen-assembler'(rz) {
+    if (!manifest.plugins.some(({ name }) => name === 'keystone')) return;
+    rz.later((digest) => readFileSync(join(directory, 'data', digest)));
+    const mistake = (command, reason) => {
+      const { status, error } = rz.run(command);
+      assert.notEqual(status, 0, command);
+      assert.match(error, reason);
+    };
+    // the decoder of arm assembles too. the chosen one goes first.
+    rz.raw('/code', Buffer.alloc(16), 'arm', 32, '0');
+    rz.text('e asm.assembler=arm.ks');
+    mistake(`pa 'mov r99, r0'`, /KS_ERR/);
+    // one for another processor does not count.
+    rz.text('e asm.assembler=x86.ks');
+    mistake(`pa 'mov r99, r0'`, /^(?!.*KS_ERR)/);
+    // without a choice x86 keeps the assembler of rizin.
+    rz.text('e asm.assembler=');
+    rz.text('e asm.arch=x86');
+    mistake(`pa 'no such instruction'`, /^(?!.*ks_asm)/);
+    rz.text('e asm.syntax=att');
+    assert.equal(rz.text(`pa 'movl $1, %eax'`), 'b801000000\n');
+  },
+  'hexagon-assembler'(rz) {
+    if (!manifest.plugins.some(({ name }) => name === 'keystone')) return;
+    rz.later((digest) => readFileSync(join(directory, 'data', digest)));
+    rz.raw('/code', Buffer.alloc(16), 'hexagon', 32, '0');
+    const same = (source, bytes) => assert.equal(rz.text(`pa '${source}'`), bytes + '\n', source);
+    same('r0 = add(r1, r2)', '00c201f3');
+    same('r0 = #1', '20c00078');
+    same('memw(r0) = r1', '00c180a1');
+    same('{ r0 = add(r1, r2); r3 = #1 }', '004201f323c00078');
+    same('nop; r0 = #1', '00c0007f20c00078');
+    rz.fs.writeFile('/packet.s', 'start:\n{\n  r0 = add(r1, r2) // a comment\n\n  r3 = #1\n}\njump start\n');
+    rz.text('e io.cache=true');
+    rz.text('waf /packet.s @ 0');
+    assert.match(rz.text('p8 12 @ 0'), /^004201f323c00078fcffff59/);
+  },
+  'keystone/hexagon'(rz) {
+    rz.later((digest) => readFileSync(join(directory, 'data', digest)));
+    // rizin shows targets as addresses, so they are read as addresses too.
+    rz.raw('/code', Buffer.alloc(0x100), 'hexagon', 32, '0x1000');
+    const bytes = (text) => rz.text(`pa '${text}'`).trim();
+    assert.equal(bytes('jump 0x1008'), '04c00058');
+    assert.equal(bytes('jump 0xff8'), 'fcffff59');
+    assert.equal(bytes('jump #8'), '04c00058');
+    assert.equal(bytes('call 0x1100'), '80c0005a');
+    assert.equal(bytes('if (P0) jump:nt 0x1010'), '08c0005c');
+    assert.equal(bytes('if (R0==#0) jump:nt 0x4ffc'), 'feef8061');
+    const shown = (text, ...expected) => {
+      const hex = bytes(text);
+      rz = rz.next();
+      rz.raw('/code', Buffer.from(hex, 'hex'), 'hexagon', 32, '0x1000');
+      assert.deepEqual(rz.text(`pi ${hex.length / 8}`).trim().split('\n').map((line) => line.replace(/^[[\\/|<] +/, '')), expected, text);
+    };
+    for (const [text, reason] of [['jump 0x1002', /not a multiple of 4 bytes away/], ['if (R0==#0) jump:nt 0x5000', /too far away/], ['jump nowhere', /ks_asm: /]]) {
+      const { status, error } = rz.run(`pa '${text}'`);
+      assert.notEqual(status, 0, text);
+      assert.match(error, reason);
+    }
+    // a second word where the first one is too short, its lower bits are not scaled.
+    shown('jump 0x1001048', 'immext(##0x1000040)', 'jump 0x1001048');
+    shown('if (!P0) call 0x21004', 'immext(##0x20000)', 'if (!P0) call 0x21004');
+    shown('loop0(0x1144,R1)', 'immext(##0x140)', 'loop0(0x1144,R1)');
+    shown('{ P0 = cmp.eq(R0,R1); if (P0.new) jump:nt 0x2004 }', 'immext(##0x1000)', 'P0 = cmp.eq(R0,R1); if (P0.new) jump:nt 0x2004');
+    shown('{ R0 = #1; jump 0x2004 }', 'immext(##0x1000)', 'R0 = #0x1 ; jump 0x2004');
+    shown('R0 = memw(R1+##0x12344)', 'immext(##0x12340)', 'R0 = memw(R1+##0x12344)');
+    shown('R0 = ##0x12345', 'immext(##0x12340)', 'R0 = ##0x12345');
+  },
+  'keystone/keystone'(rz) {
+    const file = 'plugins/keystone.wasm';
+    let read = 0;
+    const reading = (answer) => rz.later((digest, name) => {
+      if (name === file) read++;
+      return answer(join(directory, 'data', digest));
+    }, () => {});
+    reading(readFileSync);
+    rz.raw('/code', Buffer.alloc(20000), 'x86', 64, '0x1000');
+    const assemblers = ['arm', 'hexagon', 'mips', 'ppc', 'sparc', 'sysz', 'x86'];
+    for (const name of assemblers) assert.match(rz.text('La'), new RegExp(`^a.* ${name}\\.ks `, 'm'));
+    assert.equal(read, 0);
+    const use = (arch, bits) => {
+      rz.text(`e asm.arch=${arch}`);
+      rz.text(`e asm.bits=${bits}`);
+      rz.text(`e asm.assembler=${arch}.ks`);
+    };
+    // without its file the command fails and says why. it works as soon as the file can be read.
+    use('x86', 64);
+    reading(() => { throw new Error('no connection'); });
+    const { status, error } = rz.run(`pa 'mov eax, 1'`);
+    assert.notEqual(status, 0);
+    assert.match(error, /keystone cannot be used: the file cannot be read/);
+    reading(readFileSync);
+    read = 0;
+    for (const [arch, bits, text, bytes] of [
+      ['x86', 64, 'mov eax, 1', 'b801000000'],
+      ['x86', 64, 'vaddps ymm0, ymm1, ymm2', 'c5f458c2'],
+      ['x86', 64, 'jmp 0x1100', 'e9fb000000'],
+      ['x86', 32, 'push ebp; mov ebp, esp', '5589e5'],
+      ['x86', 16, 'mov ax, 1', 'b80100'],
+      ['arm', 64, 'fmla v0.4s, v1.4s, v2.4s', '20cc224e'],
+      ['arm', 32, 'vadd.f32 d0, d1, d2', '020d01f2'],
+      ['arm', 16, 'movs r0, #1', '0120'],
+      ['mips', 32, 'addiu $a0, $zero, 1', '01000424'],
+      ['mips', 64, 'daddu $a0, $a1, $a2', '2d20a600'],
+      ['ppc', 64, 'mr. 1, 2', '7913417c'],
+      ['ppc', 32, 'addi 3, 3, 1', '01006338'],
+      ['sparc', 64, 'ldx [%g1], %g2', 'c4584000'],
+      ['sysz', 64, 'lgr %r1, %r2', 'b9040012'],
+      ['hexagon', 32, 'jump 0x1100', '80c00058'],
+    ]) {
+      use(arch, bits);
+      assert.equal(rz.text(`pa '${text}' @ 0x1000`), bytes + '\n', `${arch} ${bits}: ${text}`);
+      const wrong = rz.run(`pa 'no such instruction'`);
+      assert.notEqual(wrong.status, 0);
+      assert.match(wrong.error, /ks_asm: \(no such instruction\) ./, arch);
+    }
+    assert.equal(read, 1);
+    // a text as long as a file.
+    use('x86', 64);
+    rz.fs.writeFile('/long.s', 'mov rax, 0x1122334455667788\n'.repeat(2000));
+    rz.text('e io.cache=true');
+    rz.text('waf /long.s @ 0x1000');
+    assert.equal(rz.text('p8 20000 @ 0x1000').trim(), '48b88877665544332211'.repeat(2000));
+  },
+  'goresym/goresym'(rz) {
+    const reading = (answer) => rz.later((digest) => answer(join(directory, 'data', digest)), () => {});
+    const failed = (reason) => {
+      for (const command of ['goresym', 'goresymj', 'goresym*']) {
+        const { status, text, error } = rz.run(command);
+        assert.notEqual(status, 0, command);
+        assert.equal(text, '', command);
+        assert.match(error, reason);
+        assert.equal(error.trim().split('\n').length, 1, error);
+      }
+      assert.equal(rz.text('afl'), '');
+    };
+    const { bytes, lines, links, fields } = goProgram(
+      ['main.main', 'main.(*point).area', 'main.twin', 'main.twin', 'main.a\nf pwned 1 @ 0'],
+      [['point', 32, [['x', 'int8', 0], ['name', 'string', 4], ['next', '*point', 12], ['ints', 'ints', 16], ['int', 'int8', 28]]],
+        ['evil";f pwned 1 @ 0\nf pwned 1 @ 0', 8, [['a\nf pwned 1 @ 0', 'int32', 0], ['b;c', 'int32', 4]]]]);
+    const changed = (place, value) => { const other = Buffer.from(bytes); other.writeUInt32LE(value, place); return other; };
+    reading(() => { throw new Error('no connection'); });
+    rz.open('/go', bytes);
+    failed(/goresym: the file cannot be read/);
+    reading(readFileSync);
+    // no go program, no functions, and a stop.
+    rz.open('/library', library);
+    failed(/goresym: failed to read|goresym: no valid pclntab/);
+    rz.open('/go', bytes);
+    rz.stop(() => 1);
+    failed(/goresym: stopped/);
+    rz.stop(() => 0);
+    assert.equal(rz.text('goresym'), 'go 1.12.17 for 386, 5 functions, 2 structs\n');
+    const applied = () => {
+      assert.deepEqual(JSON.parse(rz.text('aflj')).map(({ offset, name }) => [offset, name]), [
+        [0x10080, 'sym.go.main.main'], [0x10090, 'sym.go.main.__point_.area'], [0x100a0, 'sym.go.main.twin'],
+        [0x100b0, 'sym.go.main.twin_1'], [0x100c0, 'sym.go.main.a_f_pwned_1___0']]);
+      assert.equal(rz.text('tsc main_point').replace(/\s+/g, ' '), 'struct main_point { int8_t x; uint8_t gap_1[3]; struct go_string name; struct main_point *next; int32_t ints[3]; int8_t _4_int; uint8_t gap_1d[3]; }; ');
+      assert.ok(!JSON.parse(rz.text('flj')).some(({ name }) => name === 'pwned'));
+    };
+    applied();
+    // a second time it changes nothing.
+    const { status, error } = rz.run('goresym');
+    assert.equal(status, 0);
+    assert.equal(error, '');
+    applied();
+    // the commands do the same by themselves, one of them in each line.
+    const commands = rz.text('goresym*');
+    assert.ok(!commands.split('\n').some((line) => /^f pwned/.test(line)));
+    assert.equal(JSON.parse(rz.text('goresymj')).UserFunctions.length, 5);
+    rz.fs.writeFile('/commands.rz', commands);
+    rz.open('/go', bytes);
+    rz.text('. /commands.rz');
+    applied();
+    // a count that is wrong ends with the file.
+    for (const [place, found] of [[lines + 8, /, 0 functions, 2 structs$/m], [links + 4, /, 5 functions, /], [fields + 4, /, 5 functions, /]]) {
+      rz.open('/go', changed(place, 0x7fffffff));
+      assert.match(rz.text('goresym'), found);
+    }
+  },
+  'own-plugin'(rz) {
+    if (!manifest.kit) return;
+    const plugin = unzip(readFileSync(join(directory, 'plugin-kit.zip')), 'hello.so');
+    rz.fs.writeFile('/hello.so', plugin);
+    rz.raw('/code', [0x31, 0xc0, 0xc3], 'x86', 64, '0x10');
+    assert.notEqual(rz.run('hello you').status, 0);
+    rz.text('L /hello.so');
+    rz.text('af @ 0x10');
+    assert.equal(rz.text('hello you @ 0x10'), 'hello you, 0x00000010, 1 functions\n');
+    assert.match(rz.text('Lc~hello'), /^hello: An example/);
+    assert.match(rz.text('hello?'), /Say hello/);
+    // a mistake in its arguments is one of the person who types.
+    assert.notEqual(rz.run('hello').status, 0);
+    const failed = (name, bytes, reason) => {
+      rz.fs.writeFile(name, Uint8Array.from(bytes));
+      const { status, error } = rz.run('L ' + name);
+      assert.notEqual(status, 0, name);
+      assert.match(error, reason);
+    };
+    failed('/hello.so', plugin, /already been loaded/);
+    failed('/half.so', plugin.subarray(0, plugin.length / 2), /half\.so/);
+    failed('/native.so', [0x7f, 0x45, 0x4c, 0x46, 2, 1, 1], /operating system/);
+    const version = plugin.indexOf(Buffer.from(manifest.version + '\0'));
+    const older = Buffer.from(plugin);
+    older[version] = 0x39;
+    failed('/older.so', older, /different Rizin version/);
+    // c++ with its library, in the same session.
+    rz.fs.writeFile('/letters.so', unzip(readFileSync(join(directory, 'plugin-kit.zip')), 'letters.so'));
+    rz.text('L /letters.so');
+    assert.equal(rz.text('letters hello'), 'e 1\nh 1\nl 2\no 1\n');
+    // it stays usable after a refused one, and another session begins without it.
+    assert.match(rz.text('hello again'), /hello again/);
+    let own = rz.next();
+    own.raw('/code', [0xc3], 'x86', 64, '0');
+    assert.notEqual(own.run('hello you').status, 0);
+    own.text('L /hello.so');
+    assert.match(own.text('hello you'), /hello you, 0x00000000, 0 functions/);
+    // rizin looks for plugins in a folder of the person too.
+    const folder = '/home/web_user/.local/lib/rizin/plugins';
+    rz.fs.mkdirTree(folder);
+    for (const [name, bytes] of [['hello.so', plugin], ['half.so', plugin.subarray(0, 100)], ['older.so', older], ['readme.txt', plugin]]) rz.fs.writeFile(`${folder}/${name}`, bytes);
+    for (let start = 0; start < 3; start++) {
+      own = own.next();
+      own.raw('/code', [0xc3], 'x86', 64, '0');
+      assert.match(own.text('hello you'), /hello you, 0x00000000, 0 functions/);
+      own.run('oc /code');
+      assert.match(own.text('hello again'), /hello again/);
+    }
+    const { 'hello.so': good, 'half.so': half, 'older.so': old, ...rest } = rz.own();
+    assert.equal(good, '');
+    assert.match(half, /half\.so/);
+    assert.match(old, /different Rizin version/);
+    assert.deepEqual(rest, {});
+  },
+  'later-plugins'(rz) {
+    const files = Object.keys(manifest.later).filter(name => name.startsWith('plugins/'));
+    const read = [];
+    const reading = answer => rz.later((digest, name) => {
+      if (name.startsWith('plugins/')) read.push(name);
+      return answer(join(directory, 'data', digest));
+    }, () => {});
+    // lists and settings know the plugin before its file is there.
+    reading(readFileSync);
+    rz.raw('/code', [0x31, 0xc0, 0xc3], 'x86', 64, '0');
+    rz.text('af @ 0');
+    for (const { name, commands, settings } of manifest.plugins) {
+      assert.match(rz.text('Lc') + rz.text('La'), new RegExp(name));
+      if (commands.length) rz.text(`${commands[0]}?`);
+      for (const setting of Object.keys(settings)) rz.text(`e ${setting}`);
+    }
+    assert.deepEqual(read, []);
+    if (!files.includes('plugins/jsdec.so')) return;
+    // without its file the command fails and says why. it works as soon as the file can be read.
+    reading(() => { throw new Error('no connection'); });
+    const { status, error } = rz.run('pdd @ 0');
+    assert.notEqual(status, 0);
+    assert.match(error, /jsdec cannot be used/);
+    reading(readFileSync);
+    assert.match(rz.text('pdd @ 0'), /return/);
+    rz.text('pdd @ 0');
+    assert.deepEqual(read, ['plugins/jsdec.so', 'plugins/jsdec.so']);
+  },
 };
 
 // rizin does this by itself now.
 const fixed = ['hint-bits', 'emulation-hooks'];
-const session = ['later-files', 'settings', 'out-of-memory', 'refused-memory', 'large-memory'];
+const session = ['later-files', 'later-plugins', 'own-plugin', 'settings', 'out-of-memory', 'refused-memory', 'large-memory'];
 
 async function check(name) {
   const mod = require(resolve(directory, 'rizin.js'));
