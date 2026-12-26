@@ -1,4 +1,4 @@
-"""Build an optional data pack for RzWeb from signature and format files."""
+"""Build a data pack for RzWeb from signature and format files."""
 import argparse
 import hashlib
 import json
