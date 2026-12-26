@@ -1,0 +1,35 @@
+arm.ks 32 0x1000 mov r99, r0
+arm.ks 32 0x1000 vadd.f32 d0, d1, d2
+arm.ks 32 0x1000 vmov.f32 q0, #1.0
+arm.ks 16 0x1000 vadd.f32 d0, d1, d2
+arm.ks 64 0x1000 mov x99, x0
+arm.ks 64 0x1000 fmla v0.4s, v1.4s, v2.4s
+hexagon.ks 32 0x1000 nop
+hexagon.ks 32 0x1000 { r0 = add(r1, r2) }
+hexagon.ks 32 0x1000 jump 0x1100
+hexagon.ks 32 0x1000 memw(r0) = r1
+hexagon.ks 32 0x1000 r0 = #1
+hexagon.ks 32 0x1000 {r0=add(r1,r2); r3=#1}
+sparc.ks 64 0x1000 ldx [%g1], %g2
+mips.ks 32 0x1000 add.s $f0, $f1, $f2
+ppc.ks 64 0x1000 vaddfp 1, 2, 3
+sysz.ks 32 0x1000 ar %r1, %r2
+sysz.ks 64 0x1000 lgr %r1, %r2
+x86.ks 64 0x1000 mov eax, 1
+x86.ks 64 0x1000 jmp 0x1100
+x86.ks 32 0x1000 push ebp; mov ebp, esp
+x86.ks 16 0x100 mov ax, 1
+x86.ks 64 0 vaddps ymm0, ymm1, ymm2
+arm.ks 64 0x1000 add x0, x1, x2
+arm.ks 64 0x1000 b 0x1100
+arm.ks 32 0x1000 mov r0, r1
+arm.ks 16 0x1000 movs r0, 1
+mips.ks 32 0x1000 addiu $a0, $zero, 1
+mips.ks 64 0x1000 daddu $a0, $a1, $a2
+ppc.ks 32 0x1000 addi 3, 3, 1
+ppc.ks 64 0x1000 mr. 1, 2
+ppc.ks 64 0x1000 bl 0x1100
+sparc.ks 32 0x1000 add %g1, %g2, %g3
+sparc.ks 64 0x1000 nop
+hexagon.ks 32 0x1000 r0 = add(r1, r2)
+x86.ks 64 0 not an instruction

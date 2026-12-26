@@ -79,3 +79,6 @@ open-and-write.patch
 damaged-commands.patch
 signature-memory.patch
 plugin-file.patch
+python-constants.patch
+chosen-assembler.patch
+hexagon-assembler.patch

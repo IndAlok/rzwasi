@@ -32,7 +32,7 @@ LATER_FOLDER = 'data'
 LATER_START = 384
 LICENSES = 'LICENSES.txt'
 LIBRARIES = ('compiler-rt', 'libcxx', 'libcxxabi', 'libunwind')
-LICENSE_NAME = re.compile(r'(copying|copyright|licen[cs]e|notice)(?!.*\.(sh|jinja2)$)', re.I)
+LICENSE_NAME = re.compile(r'(copying|copyright|licen[cs]e|notice|exceptions-client)(?!.*\.(sh|jinja2)$)', re.I)
 # the data travels in a section of the module: the names and sizes as json, then the files. a file for later has its digest and whole size too.
 DATA_SECTION = 'rizin-data'
 # emscripten reads preRun in both node and the browser worker.
