@@ -62,6 +62,8 @@ jobs:
           name: fuzz-${{ strategy.job-index }}
           path: |
             out
-            !out/bin
+            !out/bin/fuzz
+            !out/bin/covered
+            !out/bin/*.so*
             !out/*/corpus
           retention-days: 30
