@@ -193,13 +193,14 @@ if [ -n "$NATIVE" ]; then
     ninja -C build -j"$BUILD_JOBS" install
     # the same programs once more with the plugins, below full/. those of bin/ stay what rizin itself builds.
     if [ "$VARIANT" = full ]; then
-        CC="${CC:-musl-gcc}" python3 "${SCRIPT_DIR}/build_plugins.py" compile build "$BUILD_JOBS"
+        CC="${CC:-musl-gcc}" CXX="${CXX:-${SCRIPT_DIR}/musl-c++.sh}" python3 "${SCRIPT_DIR}/build_plugins.py" compile build "$BUILD_JOBS"
         python3 "${SCRIPT_DIR}/build_plugins.py" link "$RIZIN_DIR" "$RIZIN_DIR/build"
         ninja -C build -j"$BUILD_JOBS"
         mkdir -p "$OUTPUT_DIR/full/bin"
         ln -sfn ../share "$OUTPUT_DIR/full/share"
         for tool in rizin rz-bin rz-asm rz-hash rz-diff rz-find rz-ax; do cp "build/binrz/$tool/$tool" "$OUTPUT_DIR/full/bin/"; done
         cp build/plugins/{librz_plugins.a,rizin.o} "$OUTPUT_DIR/full/"
+        if [ -d build/plugins/programs ]; then mkdir -p "$OUTPUT_DIR/share/rizin/plugins" && cp build/plugins/programs/* "$OUTPUT_DIR/share/rizin/plugins/"; fi
     fi
     print_success "Native programs: ${OUTPUT_DIR}"
     exit 0

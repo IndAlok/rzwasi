@@ -85,12 +85,14 @@ Use one live core per module. A separate worker or module instance isolates each
 
 ### Plugins
 
-the package has the plugins of Rizin's catalog that can run in a browser, linked into the programs that use them. each has a file in `plugins/` with its repository, the exact commit, its license, the files to compile and its commands. the manifest names the same.
+the package has the plugins of Rizin's catalog that can run in a browser. each has a file in `plugins/` with its repository, the exact commit, its license, the files to compile and its commands. the manifest names the same. small plugins are linked into the programs that use them. the code of large ones lies in `data/` like the signatures and is read at its first use: `jsdec.so` is linked to the running engine then, keystone and GoReSym are programs of their own with their own memory.
 
 | plugin | what it adds | license | compared with the same plugin in the native reference |
 |---|---|---|---|
 | jsdec, commit f10b8c1 | the decompiler `pdd` | BSD-3-Clause, quickjs-ng MIT | 86 of 88 samples with functions are equal. two WebAssembly samples differ, because their functions have other bounds or operands here |
+| goresym, rz-goresym 19d4623 with GoReSym c12751d | `goresym` names the functions of a go program and adds its structs, `goresymj` prints what it found | MIT, go and its modules BSD-3-Clause | GORESYM |
 | jaguar-gpu, rizin-extras b758e6b | the processor `jaguar-gpu` of the Atari Jaguar | LGPL-3.0-only | equal in `pi pd pdj aoj af afbj pdfj agf`, on random bytes and on code, with both byte orders |
+| keystone, rizin-extras b758e6b with keystone dc7932e | a second assembler for x86, arm and mips, the first one for ppc, sparc, sysz and hexagon: `e asm.assembler=x86.ks`, `rz-asm -a x86.ks` | GPL, the engine of keystone GPL-2.0-only with an exception | KEYSTONE |
 | kvx, rizin-extras b758e6b | the processor `kvx` of Kalray, long instruction words | LGPL-3.0-only, its instruction table GPL-2.0-or-later | equal in `pi pd pdj aoj af afbj pdfj agf`, on random bytes and on code, with 32 and 64 bits. big endian is refused alike |
 | mc7, rz-libmc7 111b189 | the processor `mc7` and block files of Siemens S7-300 and S7-400 | LGPL-3.0-only | equal in `pi pd pdj aoj af afbj pdfj agf`, on random bytes and on code, with both byte orders. a block as an open file is equal in the lists of `i` and after `aa` |
 | svd, rizin-extras b758e6b with yxml | `svd <file>` gives the registers of a microcontroller their names, from its CMSIS-SVD file | LGPL-3.0-only, yxml MIT | equal flags, comments and errors for a whole file and eleven unusual or damaged ones |
@@ -101,6 +103,17 @@ two plugins of the catalog cannot run in a browser: rz-frida attaches to running
 `build_plugins.py` fetches each commit, applies `patches/plugins/<name>/`, runs what a plugin generates on this computer, and compiles it with the flags of rizin's own core. `rz_lib` opens the linked plugins where it looks for the ones on disk, so `-N` and `L` treat them alike.
 
 `./build.sh --stock` leaves them out and writes `dist-stock`. that package is only there to compare with the official program, nothing of it is published. `./build.sh --native` builds the reference twice from one source: `reference/bin` is the official program, `reference/full/bin` has the plugins too.
+
+#### Licenses
+
+`LICENSES.txt` in the package has every text. for each license: what it asks when the package is passed on, and how the package does it.
+
+| license | what has it | what it asks | here |
+|---|---|---|---|
+| LGPL-3.0-only | Rizin, jaguar-gpu, kvx, mc7, svd, zpu | the text, the source, and that a person can build the program with a changed library | the manifest names every commit, `patches/` every change, `build.sh` builds the same bytes from them |
+| BSD-3-Clause, MIT | jsdec, quickjs-ng, yxml, rz-goresym, GoReSym, go | the notice and the text | `LICENSES.txt` |
+| GPL-2.0-or-later, GPL | the instruction table of kvx, the part of keystone that is linked into the engine | the whole program that has it is passed on under the GPL, with its source | the programs of the package are passed on under GPL-3.0, which LGPL-3.0 allows. nothing of the package without plugins needs that |
+| GPL-2.0-only | the engine of keystone | the same, and no code under GPL-3.0 in one program with it. its exception for free software allows LGPL-3.0, but no other work under the GPL | a program of its own, `keystone.wasm`. it has its own memory, takes a line of text and returns bytes |
 
 ### A plugin of your own
 
@@ -238,18 +251,17 @@ Each build works in its own folder, `.rizin-build-<version>-<variant>-<digest>`.
 python3 follow.py             # --builds 5: try up to five states, three without it
 ```
 
-moves both to the newest state that passes everything. the patches are carried over with a three-way merge. then the package and the native reference are built and compared in `.follow/tree`, like in [Profile verification](#profile-verification), and after that the package without plugins. only when all of it passes, `COMMIT`, `VERSION` and `patches/` change here, in one commit, and `.follow/passed` holds the package. it pushes and publishes nothing.
+moves both to the newest state that passes everything. the patches are carried over with a three-way merge. then the package and the native reference are built and compared in `.follow/tree`, like in [Profile verification](#profile-verification), and after that the package without plugins. only when all of it passes, `COMMIT`, `VERSION` and `patches/` change here, in one commit. it pushes and publishes nothing.
 
 when the newest state fails, the newest passing one between it and the present one is searched. `.follow/report.md` names each commit that failed, the step, what it said and the change in rizin that touched the file. a patch that clashes needs a person. if it can be written so that it fits both states, change it, commit and start again. if not, port the series to the new commit, write that into `COMMIT` and `VERSION`, and check it like any change of a patch. a second start goes on where the first one ended and doesn't build again what failed.
 
 | ends with | means |
 |---|---|
-| 0 | the newest state that passes was looked for. the report says whether `COMMIT` moved |
+| 0 | `COMMIT` names the newest state |
+| 1 | the newest state doesn't pass, read the report. `COMMIT` may still have moved to an older one |
 | 2 | nothing was tried, for example without network |
 
-it needs what a build and the comparison need, and 4.7 gb below `.follow`. one state takes 20 to 35 minutes on a machine of github, that depends on the machine. with `--rows <rzweb>/mcp/test/commands.json` the report names the commands that the tests of rzweb do not type yet.
-
-the workflow `Follow Rizin dev` runs it once a week. on main it pushes the new commit and publishes the package as `engine/<id>/`, with `engine/newest.json` beside it. the root and `nightly/` stay. engines that a release of rzweb pins and the last three others are kept. everybody uses the engine that `engine.json` of rzweb names, and rzweb takes the newest one only when its own tests pass with it. when nothing passes, nothing changes. on another branch the workflow only keeps artifacts. to stop it, disable it in the actions of this repository.
+it needs what a build and the comparison need, and 4.7 gb below `.follow`. one state takes 20 to 35 minutes on a machine of github, that depends on the machine. the workflow `Follow Rizin dev` runs the same command by hand on github and keeps the report and the new commit as an artifact, apply it with `git am`. with `--rows <rzweb>/mcp/test/commands.json` the report names the commands that the tests of rzweb do not type yet, the workflow does that too.
 
 ## When something fails
 
