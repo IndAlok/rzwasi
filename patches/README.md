@@ -93,6 +93,9 @@ done
 | `absurd-arguments.patch` | `p8 1 @i:0x7fffffff` and `so 0x7fffffff` go over every instruction up to that one, and ctrl-c does not end them | open |
 | `damaged-input.patch` | damaged input ends the program or never comes back: patterns of `/m` without a length or a name, android xml with parts of size 0 or wrong counts, omf records, pdb names without a valid letter, pascal and old c++ symbols, `/z` with an empty match | open |
 | `print-answers.patch` | `pi`, `pI`, `pds` and `pf.` refuse to run without the argument that their help calls optional, `pp1` without a number does too and prints three digits above 255, `ppd/` counts the whole pattern for each letter, so a value that is not there takes half a minute. `pFa`, `pFx`, `pFp`, `pF8`, `pFA`, `pxF`, `p6d`, `plF` and `Cs` fail without naming the size, the values or the setting that they need. `pxtj` prints text instead of json, `pxt` says nothing where no table is, and `gr` resets nothing | open |
+| `search-answers.patch` | `/mb` goes on behind the end of the file and never ends, `/p` writes to the error output only, `/+j`, `/+q`, `/+t`, `/afj`, `/amj`, `/atj` print nothing, `/al` runs a command that is gone, `/g` and `/gg` refuse names, `f.l*j` and `fsslj` are no valid json, `fzl` prints a wrong start address | open |
+| `search-answers.patch` | `/mb` goes on behind the end of the file and never ends, `/p` writes to the error output only, `/+j`, `/+q`, `/+t`, `/afj`, `/amj`, `/atj` print nothing, `/al` runs a command that is gone, `/g` and `/gg` refuse names, `f.l*j` and `fsslj` are no valid json, `fzl` prints a wrong start address, `fs *` reports a failure, `fs- <name>` removes the selected flag space instead of the named one | open |
+| `pdb-load-status.patch` | `idp` loads the types and names of a pdb file and reports a failure | open |
 
 ## other inputs
 

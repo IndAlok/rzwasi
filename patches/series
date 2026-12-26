@@ -64,3 +64,5 @@ search-windows.patch
 absurd-arguments.patch
 damaged-input.patch
 print-answers.patch
+search-answers.patch
+pdb-load-status.patch
