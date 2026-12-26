@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory
 from unittest import mock
 from zipfile import ZipFile
 
+from build_plugins import pins, plugins
 from verify_runtime import (
     ASSETS, FILES, INVENTORY, PACK_START, PINS, WASM_TYPES, add_inventory, archive, compare_builds, exported_functions, read_section, verify,
     verify_archive)
@@ -184,7 +185,7 @@ class RuntimePackageTest(unittest.TestCase):
                 (('provenance', 'tree'), None, 'source identity'),
                 (('provenance', 'dependencies'), {'zlib': 'main'}, 'source identity'),
                 (('provenance', 'plugins'), {'jsdec': 'b' * 40}, 'plugin'),
-                (('variant',), 'jsdec', 'plugin'),
+                (('variant',), 'full', 'plugin'),
                 (('licenses',), None, 'licenses'),
                 (('toolData', 'rz-find'), [], 'tool data'),
                 (('dataSection',), None, 'data section'),
@@ -198,7 +199,7 @@ class RuntimePackageTest(unittest.TestCase):
                 target[path[-1]] = value
                 with self.assertRaisesRegex(ValueError, reason):
                     self.check(manifest)
-        self.manifest['variant'] = 'jsdec'
+        self.manifest['variant'] = 'full'
         self.manifest['provenance']['plugins'] = jsdec
         self.check()
         jsdec['jsdec'] = 'b' * 40
@@ -295,10 +296,10 @@ class RuntimePackageTest(unittest.TestCase):
         with TemporaryDirectory() as folder:
             root = Path(folder)
             for name in build_inputs():
-                (root / name).parent.mkdir(exist_ok=True)
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / name, root / name)
             with mock.patch('package_runtime.ROOT', root):
-                names = [build_folder('0.10.0', variant, tool) for variant in ('stock', 'jsdec') for tool in ('3.1.50', '4.0.0')]
+                names = [build_folder('0.10.0', variant, tool) for variant in ('stock', 'full') for tool in ('3.1.50', '4.0.0')]
                 self.assertEqual(names[0], build_folder('0.10.0', 'stock', '3.1.50'))
                 with (root / 'patches/wasm32.patch').open('a') as patch:
                     patch.write('\n')
@@ -323,7 +324,7 @@ class RuntimePackageTest(unittest.TestCase):
         sdk = re.search(r'EMSDK_VERSION:-([\d.]+)', build)[1]
         self.assertIn(f'Emscripten SDK {sdk}, exactly', readme)
         self.assertIn(f'Emscripten SDK **{sdk}**', guide)
-        self.assertIn('jsdec, commit ' + re.search(r'JSDEC_PIN=(\w{7})', build)[1], readme)
+        self.assertIn('jsdec, commit ' + pins()['jsdec'][:7], readme)
         for page, text in (('README.md', readme), ('CONTRIBUTING.md', guide), ('patches/README.md', (ROOT / 'patches/README.md').read_text())):
             for link in re.findall(r'\]\((?!https?:|#)([^)#\s]+)', text):
                 self.assertTrue((ROOT / page).parent.joinpath(link).exists(), f'{page}: {link}')
@@ -360,6 +361,10 @@ class RuntimePackageTest(unittest.TestCase):
                 if path.name.endswith('.patch'):
                     self.assertIn(path.name, listed)
                     self.assertRegex(notes, rf'\| `{re.escape(path.name)}` \|.*\| (open|fixed by [^|]+) \|')
+        for plugin in plugins():
+            for patch in plugin.get('patches', []):
+                self.assertTrue((ROOT / 'patches/plugins' / plugin['name'] / patch).is_file(), patch)
+                self.assertRegex(notes, rf"\| `{plugin['name']}/{re.escape(patch)}` \|.*\| (open|fixed by [^|]+) \|")
         edits = re.findall(r'^\| `([a-z0-9-]+)` \|', notes.split('## edits')[1], re.M)
         self.assertEqual(edits, [*edit_sources.EDITS, *edit_sources.GENERATED])
         self.assertNotIn("sed -i 's", (ROOT / 'build.sh').read_text())
@@ -437,7 +442,7 @@ class RuntimePackageTest(unittest.TestCase):
             report = dict(schema=1, version='1', source='a' * 40, variant='stock', build=digest(root / 'manifest.json'),
                           items={'command/ij': dict(status='verified')})
             path = Path(folder, 'inventory.json')
-            for change in (dict(build='b' * 64), dict(variant='jsdec'), dict(items={'command/ij': dict(status='regression')})):
+            for change in (dict(build='b' * 64), dict(variant='full'), dict(items={'command/ij': dict(status='regression')})):
                 path.write_text(json.dumps({**report, **change}))
                 with self.assertRaisesRegex(ValueError, 'native comparison'):
                     add_inventory(root, path)
