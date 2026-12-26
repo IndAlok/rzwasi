@@ -1,0 +1,16 @@
+diff --git a/librz/core/cmd/cmd_flag.c b/librz/core/cmd/cmd_flag.c
+index f5c3f25..fb361c4 100644
+--- a/librz/core/cmd/cmd_flag.c
++++ b/librz/core/cmd/cmd_flag.c
+@@ -946,9 +946,8 @@ RZ_IPI RzCmdStatus rz_flag_hexdump_handler(RzCore *core, int argc, const char **
+ 	}
+ 	rz_cons_printf(core->cons, "0x%08" PFMT64x "\n", item->offset);
+ 	// FIXME: Use the API directly instead of calling the command
+-	snprintf(cmd, sizeof(cmd), "px@%" PFMT64d ":%" PFMT64d, item->offset, item->size);
+-	rz_core_cmd0(core, cmd);
+-	return RZ_CMD_STATUS_OK;
++	snprintf(cmd, sizeof(cmd), "px %" PFMT64u " @ 0x%" PFMT64x, item->size, item->offset);
++	return rz_core_cmd_rzshell(core, cmd, 0);
+ }
+ 
+ RZ_IPI RzCmdStatus rz_flag_range_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state) {

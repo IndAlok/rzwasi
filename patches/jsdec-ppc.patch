@@ -1,0 +1,70 @@
+diff --git a/js/libdec/arch/ppc.js b/js/libdec/arch/ppc.js
+index 58aabbf..cae36fb 100644
+--- a/js/libdec/arch/ppc.js
++++ b/js/libdec/arch/ppc.js
+@@ -486,6 +486,44 @@ var _conditional_inline = function(instr, context, instructions, type) {
+ 	instr.jump = instructions[instructions.indexOf(instr) + 1].location;
+ };
+ 
++// bt and bf name a bit of the condition register: eq, 4*cr7+lt
++var _branch_on_bit = function(types) {
++	return function(instr, context, instructions) {
++		var bit = instr.parsed.opd[0].match(/^(?:4\*(cr\d)\+)?(lt|gt|eq)$/);
++		var compared = bit && context.cond[bit[1] || 'cr0'];
++		for (var i = instructions.indexOf(instr) - 1; bit && !bit[1] && i >= 0; i--) {
++			var e = instructions[i].parsed;
++			if (e.record) {
++				// stwcx. leaves there whether it wrote.
++				compared = e.mnem.startsWith('st') ? null : {
++					a: Variable.local(e.opd[0]),
++					b: '0'
++				};
++			} else if (!e.mnem.startsWith('cmp') || /^cr[1-7]$/.test(e.opd[0])) {
++				continue;
++			}
++			break;
++		}
++		if (!compared || !compared.a) {
++			return Base.unknown(instr.assembly);
++		}
++		instr.conditional(compared.a, compared.b, types[bit[2]]);
++		return Base.nop();
++	};
++};
++
++var _branch_if = _branch_on_bit({
++	lt: 'LT',
++	gt: 'GT',
++	eq: 'EQ'
++});
++
++var _branch_if_not = _branch_on_bit({
++	lt: 'GE',
++	gt: 'LE',
++	eq: 'NE'
++});
++
+ var _ppc_return = function(instr, context, instructions) {
+ 	var start = instructions.indexOf(instr);
+ 	var reg = '';
+@@ -753,6 +791,12 @@ export default {
+ 			}
+ 			return Base.nop();
+ 		},
++		bt: _branch_if,
++		'bt-': _branch_if,
++		'bt+': _branch_if,
++		bf: _branch_if_not,
++		'bf-': _branch_if_not,
++		'bf+': _branch_if_not,
+ 		'bne': function(instr, context) {
+ 			return _conditional(instr, context, 'NE');
+ 		},
+@@ -1796,6 +1840,7 @@ export default {
+ 	parse: function(asm) {
+ 		asm = asm.replace(/,/g, ' ').replace(/\s+/g, ' ').trim().split(' ');
+ 		return {
++			record: /^[^fvx].*\.$/.test(asm[0]),
+ 			mnem: asm.shift().replace(/\./, ''),
+ 			opd: asm
+ 		};
