@@ -741,10 +741,10 @@ index f9492ac..16d1bb0 100644
  	node->options = rz_str_split_dupset(list_comma_sep, ",", true);
  }
 diff --git a/librz/core/core_private.h b/librz/core/core_private.h
-index f721aa9..60fcd86 100644
+index 5bf00e1..69d6a0a 100644
 --- a/librz/core/core_private.h
 +++ b/librz/core/core_private.h
-@@ -187,6 +187,7 @@ RZ_IPI void rz_core_flag_range_print(RzFlag *f, RzCmdStateOutput *state, ut64 ra
+@@ -191,6 +191,7 @@ RZ_IPI void rz_core_flag_range_print(RzFlag *f, RzCmdStateOutput *state, ut64 ra
  /* cdisasm.c */
  RZ_IPI bool rz_disasm_check_end(st64 nb_opcodes, st64 i_opcodes, st64 nb_bytes, st64 i_bytes);
  RZ_IPI void rz_core_asm_bb_middle(RZ_NONNULL RzCore *core, ut64 at, RZ_INOUT RZ_NONNULL int *oplen, RZ_NONNULL int *ret);

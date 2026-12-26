@@ -1,5 +1,5 @@
 diff --git a/librz/arch/asm.c b/librz/arch/asm.c
-index 680ad83..a367945 100644
+index b8b1054..4cc3c64 100644
 --- a/librz/arch/asm.c
 +++ b/librz/arch/asm.c
 @@ -11,6 +11,7 @@
@@ -141,10 +141,10 @@ index 81662fc..64f6f1a 100644
  	}
  	return ctx->cspr;
 diff --git a/librz/cons/cons.c b/librz/cons/cons.c
-index e290bd3..f64d657 100644
+index 443b4a6..39ab184 100644
 --- a/librz/cons/cons.c
 +++ b/librz/cons/cons.c
-@@ -841,7 +841,7 @@ RZ_API void rz_cons_push(RZ_NONNULL RZ_BORROW RzCons *cons) {
+@@ -842,7 +842,7 @@ RZ_API void rz_cons_push(RZ_NONNULL RZ_BORROW RzCons *cons) {
  	rz_stack_push(cons->context->cons_stack, data);
  	cons->context->buffer_len = 0;
  	if (cons->context->buffer) {

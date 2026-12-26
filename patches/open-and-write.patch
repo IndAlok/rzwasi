@@ -1,5 +1,5 @@
 diff --git a/librz/core/cfile.c b/librz/core/cfile.c
-index 32456e7..9e79e80 100644
+index 538601e..bf3ff3d 100644
 --- a/librz/core/cfile.c
 +++ b/librz/core/cfile.c
 @@ -477,6 +477,7 @@ RZ_API bool rz_core_file_reopen(RzCore *core, const char *args, int perm, int lo
@@ -304,10 +304,10 @@ index 62bd645..2dc9e69 100644
  
  RZ_IPI RzCmdStatus rz_yank_print_handler(RzCore *core, int argc, const char **argv) {
 diff --git a/librz/core/core_private.h b/librz/core/core_private.h
-index bfb53ad..437191c 100644
+index 338aff6..e109aa6 100644
 --- a/librz/core/core_private.h
 +++ b/librz/core/core_private.h
-@@ -177,6 +177,7 @@ RZ_IPI void rz_core_io_map_info_free(RzCoreIOMapInfo *info);
+@@ -181,6 +181,7 @@ RZ_IPI void rz_core_io_map_info_free(RzCoreIOMapInfo *info);
  
  /* cio.c */
  RZ_IPI bool rz_core_io_can_move(RZ_NONNULL RzCore *core, ut64 size);

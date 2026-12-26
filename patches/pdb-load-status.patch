@@ -1,8 +1,8 @@
 diff --git a/librz/core/cbin.c b/librz/core/cbin.c
-index baeda60..3243e7c 100644
+index 7ea5d9c..08d4eb3 100644
 --- a/librz/core/cbin.c
 +++ b/librz/core/cbin.c
-@@ -5980,23 +5980,10 @@ RZ_API bool rz_core_bin_archs_print(RZ_NONNULL RzCore *core, RZ_NONNULL RzBin *b
+@@ -5981,23 +5981,10 @@ RZ_API bool rz_core_bin_archs_print(RZ_NONNULL RzCore *core, RZ_NONNULL RzBin *b
  }
  
  RZ_API bool rz_core_bin_pdb_load(RZ_NONNULL RzCore *core, RZ_NONNULL const char *filename) {

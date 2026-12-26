@@ -241,17 +241,18 @@ Each build works in its own folder, `.rizin-build-<version>-<variant>-<digest>`.
 python3 follow.py             # --builds 5: try up to five states, three without it
 ```
 
-moves both to the newest state that passes everything. the patches are carried over with a three-way merge. then the package and the native reference are built and compared in `.follow/tree`, like in [Profile verification](#profile-verification), and after that the package without plugins. only when all of it passes, `COMMIT`, `VERSION` and `patches/` change here, in one commit. it pushes and publishes nothing.
+moves both to the newest state that passes everything. the patches are carried over with a three-way merge. then the package and the native reference are built and compared in `.follow/tree`, like in [Profile verification](#profile-verification), and after that the package without plugins. only when all of it passes, `COMMIT`, `VERSION` and `patches/` change here, in one commit, and `.follow/passed` holds the package. it pushes and publishes nothing.
 
 when the newest state fails, the newest passing one between it and the present one is searched. `.follow/report.md` names each commit that failed, the step, what it said and the change in rizin that touched the file. a patch that clashes needs a person. if it can be written so that it fits both states, change it, commit and start again. if not, port the series to the new commit, write that into `COMMIT` and `VERSION`, and check it like any change of a patch. a second start goes on where the first one ended and doesn't build again what failed.
 
 | ends with | means |
 |---|---|
-| 0 | `COMMIT` names the newest state |
-| 1 | the newest state doesn't pass, read the report. `COMMIT` may still have moved to an older one |
+| 0 | the newest state that passes was looked for. the report says whether `COMMIT` moved |
 | 2 | nothing was tried, for example without network |
 
-it needs what a build and the comparison need, and 4.7 gb below `.follow`. one state takes 20 to 35 minutes on a machine of github, that depends on the machine. the workflow `Follow Rizin dev` runs the same command by hand on github and keeps the report and the new commit as an artifact, apply it with `git am`. with `--rows <rzweb>/mcp/test/commands.json` the report names the commands that the tests of rzweb do not type yet, the workflow does that too.
+it needs what a build and the comparison need, and 4.7 gb below `.follow`. one state takes 20 to 35 minutes on a machine of github, that depends on the machine. with `--rows <rzweb>/mcp/test/commands.json` the report names the commands that the tests of rzweb do not type yet.
+
+the workflow `Follow Rizin dev` runs it once a week. on main it pushes the new commit and publishes the package as `engine/<id>/`, with `engine/newest.json` beside it. the root and `nightly/` stay. engines that a release of rzweb pins and the last three others are kept. everybody uses the engine that `engine.json` of rzweb names, and rzweb takes the newest one only when its own tests pass with it. when nothing passes, nothing changes. on another branch the workflow only keeps artifacts. to stop it, disable it in the actions of this repository.
 
 ## When something fails
 

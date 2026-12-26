@@ -21,10 +21,10 @@ index 284688a..59a6b1b 100644
  	}
  	return start_addr;
 diff --git a/librz/core/cmd/cmd.c b/librz/core/cmd/cmd.c
-index 8f430c0..55c8b1e 100644
+index e0299eb..7485302 100644
 --- a/librz/core/cmd/cmd.c
 +++ b/librz/core/cmd/cmd.c
-@@ -1811,8 +1811,12 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(tmp_reli_op) {
+@@ -1835,8 +1835,12 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(tmp_reli_op) {
  	if (addr) {
  		rz_core_seek_opcode(core, addr, false);
  	}

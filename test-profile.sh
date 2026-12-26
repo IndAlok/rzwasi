@@ -62,7 +62,7 @@ part commands python3 "$port/commands.py" "$RZWEB_NATIVE" "$RZWEB_WASM_DIR" \
     "$RZWEB_FIXTURES"/{functions.elf,tiny,pe64.exe} > "$reports/commands.jsonl" || failed=1
 # the decompiler of ghidra on the small programs, and each description of a processor on bytes without a meaning.
 if [[ $driver == */full/bin/* ]]; then
-    export DRIVER=$driver RZWEB_WASM_DIR
+    export DRIVER=$driver
     part decompiler python3 "$port/test-ghidra.py" "$reports/ghidra" "$RZWEB_FIXTURES"/* > "$reports/ghidra.log" || failed=1
     part descriptions python3 "$port/test-ghidra.py" "$reports/ghidra" languages >> "$reports/ghidra.log" || failed=1
 fi

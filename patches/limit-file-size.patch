@@ -95,7 +95,7 @@ index 7069a24..c5997ac 100644
  		pj_ks(state->d.pj, "arch", arch);
  		pj_ki(state->d.pj, "bits", bits);
 diff --git a/librz/core/cfile.c b/librz/core/cfile.c
-index abe4266..32456e7 100644
+index 4aa5f19..538601e 100644
 --- a/librz/core/cfile.c
 +++ b/librz/core/cfile.c
 @@ -556,6 +556,9 @@ static bool file_resize(RzCore *core, ut64 newsize, st64 delta) {
@@ -108,7 +108,7 @@ index abe4266..32456e7 100644
  	if (grow) {
  		ret = rz_io_resize(core->io, newsize);
  		if (ret < 1) {
-@@ -1759,6 +1762,10 @@ static bool reopen_in_malloc_cb(void *user, void *data, ut32 id) {
+@@ -1765,6 +1768,10 @@ static bool reopen_in_malloc_cb(void *user, void *data, ut32 id) {
  	}
  
  	ut64 size = rz_io_desc_size(desc);
@@ -293,10 +293,10 @@ index d6aa503..f40206b 100644
  
  RZ_IPI RzCmdStatus rz_write_extend_shift_handler(RzCore *core, int argc, const char **argv) {
 diff --git a/librz/core/core_private.h b/librz/core/core_private.h
-index 60fcd86..bfb53ad 100644
+index 69d6a0a..338aff6 100644
 --- a/librz/core/core_private.h
 +++ b/librz/core/core_private.h
-@@ -175,6 +175,9 @@ RZ_IPI void rz_core_debug_listinfo_to_table(RZ_NONNULL RzTable *table, RZ_NULLAB
+@@ -179,6 +179,9 @@ RZ_IPI void rz_core_debug_listinfo_to_table(RZ_NONNULL RzTable *table, RZ_NULLAB
  RZ_IPI RzCoreIOMapInfo *rz_core_io_map_info_new(RzCoreFile *cf, int perm_orig);
  RZ_IPI void rz_core_io_map_info_free(RzCoreIOMapInfo *info);
  

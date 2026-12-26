@@ -54,7 +54,7 @@ index 8bb894b..01c1517 100644
  }
  
 diff --git a/librz/core/cmd/cmd.c b/librz/core/cmd/cmd.c
-index 55c8b1e..af2330d 100644
+index 7485302..4872836 100644
 --- a/librz/core/cmd/cmd.c
 +++ b/librz/core/cmd/cmd.c
 @@ -363,7 +363,9 @@ static RzCmdStatus pointer_read(RzCore *core, const char *expr) {
@@ -78,7 +78,7 @@ index 55c8b1e..af2330d 100644
  		// write a byte sequence
  		ok = rz_core_write_hexpair(core, addr, value_arg) > 0;
  	} else {
-@@ -1834,6 +1837,10 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(tmp_kuery_op) {
+@@ -1858,6 +1861,10 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(tmp_kuery_op) {
  	if (out) {
  		rz_core_seek(core, rz_num_math(core->num, out), true);
  		free(out);
@@ -89,7 +89,7 @@ index 55c8b1e..af2330d 100644
  	}
  	TSNode next = tmp_get_next_node(node);
  	RzCmdStatus res = handle_ts_stmt_tmpseek(state, next);
-@@ -1850,7 +1857,11 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(tmp_fd_op) {
+@@ -1874,7 +1881,11 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(tmp_fd_op) {
  		return RZ_CMD_STATUS_INVALID;
  	}
  	int tmpfd = core->io->desc ? core->io->desc->fd : -1;
@@ -102,7 +102,7 @@ index 55c8b1e..af2330d 100644
  	TSNode next = tmp_get_next_node(node);
  	RzCmdStatus res = handle_ts_stmt(state, next);
  	rz_io_use_fd(core->io, tmpfd);
-@@ -1867,8 +1878,17 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(tmp_reg_op) {
+@@ -1891,8 +1902,17 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(tmp_reg_op) {
  	}
  	ut64 orig_offset = state->core->offset;
  	// TODO: add support for operations (e.g. @r:PC+10)
@@ -122,7 +122,7 @@ index 55c8b1e..af2330d 100644
  	TSNode next = tmp_get_next_node(node);
  	RzCmdStatus res = handle_ts_stmt_tmpseek(state, next);
  	rz_core_seek(core, orig_offset, true);
-@@ -2116,6 +2136,7 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_file_lines_stmt) {
+@@ -2140,6 +2160,7 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_file_lines_stmt) {
  	ut64 orig_offset = core->offset;
  	FILE *fd = rz_sys_fopen(arg_str, "r");
  	if (!fd) {
@@ -130,7 +130,7 @@ index 55c8b1e..af2330d 100644
  		res = RZ_CMD_STATUS_INVALID;
  		goto arg_out;
  	}
-@@ -2294,6 +2315,7 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_bbs_stmt) {
+@@ -2318,6 +2339,7 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_bbs_stmt) {
  	ut64 offorig = core->offset;
  	ut64 obs = core->blocksize;
  	if (!fcn) {
@@ -138,7 +138,7 @@ index 55c8b1e..af2330d 100644
  		return RZ_CMD_STATUS_INVALID;
  	}
  
-@@ -2613,6 +2635,8 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_iomap_stmt) {
+@@ -2637,6 +2659,8 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_iomap_stmt) {
  	RzList *maps = rz_io_map_get_for_fd(core->io, fd);
  	RzIOMap *map;
  	RzCmdStatus res = RZ_CMD_STATUS_OK;
@@ -147,7 +147,7 @@ index 55c8b1e..af2330d 100644
  	if (maps) {
  		RzListIter *iter;
  		rz_list_foreach (maps, iter, map) {
-@@ -2622,6 +2646,8 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_iomap_stmt) {
+@@ -2646,6 +2670,8 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_iomap_stmt) {
  			UPDATE_CMD_STATUS_RES(res, cmd_res, err);
  		}
  	err:
@@ -156,7 +156,7 @@ index 55c8b1e..af2330d 100644
  		rz_list_free(maps);
  	}
  	return res;
-@@ -2799,7 +2825,22 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(html_enable_stmt) {
+@@ -2823,7 +2849,22 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(html_enable_stmt) {
  	TSNode command = ts_node_child_by_field_name(node, "command", strlen("command"));
  	int scr_html = rz_config_get_i(state->core->config, "scr.html");
  	rz_config_set_i(state->core->config, "scr.html", true);
@@ -179,7 +179,7 @@ index 55c8b1e..af2330d 100644
  	if (scr_html != -1) {
  		rz_cons_flush(state->core->cons);
  		rz_config_set_i(state->core->config, "scr.html", scr_html);
-@@ -3361,9 +3402,14 @@ RZ_IPI RzCmdStatus rz_help_handler(RzCore *core, int argc, const char **argv) {
+@@ -3385,9 +3426,14 @@ RZ_IPI RzCmdStatus rz_help_handler(RzCore *core, int argc, const char **argv) {
  	const char *reset = use_color ? core->cons->context->pal.reset : "";
  	rz_cons_printf(core->cons, "Welcome to Rizin!\n\n");
  	rz_cons_printf(core->cons, "%sFastest way to help yourself%s\n", cmd_bold, reset);

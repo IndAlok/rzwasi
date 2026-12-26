@@ -1,10 +1,12 @@
 diff --git a/librz/include/rz_lib.h b/librz/include/rz_lib.h
+index f652ba8..96bad44 100644
 --- a/librz/include/rz_lib.h
 +++ b/librz/include/rz_lib.h
-@@ -96,6 +96,14 @@
+@@ -95,6 +95,14 @@ typedef struct rz_lib_struct_t {
+ 
  typedef RzLibStruct *(*RzLibStructFunc)(void);
  
- /**
++/**
 + * \brief A plugin that is linked into the program
 + */
 +typedef struct rz_linked_plugin_t {
@@ -12,11 +14,10 @@ diff --git a/librz/include/rz_lib.h b/librz/include/rz_lib.h
 +	RzLibStruct *plugin;
 +} RzLinkedPlugin;
 +
-+/**
+ /**
   * \brief Handle all the opened plugins, the plugin-types handlers, etc.
   */
- typedef struct rz_lib_t {
-@@ -109,6 +117,7 @@
+@@ -109,6 +117,7 @@ typedef struct rz_lib_t {
  #ifdef RZ_API
  RZ_API RzLib *rz_lib_new(RZ_NULLABLE const char *symname, RZ_NULLABLE const char *symnamefunc);
  RZ_API void rz_lib_free(RzLib *lib);
@@ -25,9 +26,10 @@ diff --git a/librz/include/rz_lib.h b/librz/include/rz_lib.h
  RZ_API bool rz_lib_opendir(RzLib *lib, const char *path, bool force);
  RZ_API bool rz_lib_add_handler(RzLib *lib, RzLibType type, RZ_NONNULL const char *desc, RzLibCallback ct, RzLibCallback dt, void *user);
 diff --git a/librz/util/lib.c b/librz/util/lib.c
+index cb75ed6..cb88191 100644
 --- a/librz/util/lib.c
 +++ b/librz/util/lib.c
-@@ -229,6 +229,22 @@
+@@ -229,6 +229,22 @@ RZ_API bool rz_lib_open(RzLib *lib, RZ_NONNULL const char *file) {
  	return res;
  }
  
@@ -50,7 +52,7 @@ diff --git a/librz/util/lib.c b/librz/util/lib.c
  /**
   * \brief Open all the libraries in the given directory, if it wasn't already
   * opened.
-@@ -245,6 +261,7 @@
+@@ -245,6 +261,7 @@ RZ_API bool rz_lib_open(RzLib *lib, RZ_NONNULL const char *file) {
  RZ_API bool rz_lib_opendir(RzLib *lib, const char *path, bool force) {
  	rz_return_val_if_fail(lib && path, false);
  

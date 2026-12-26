@@ -1,5 +1,5 @@
 diff --git a/librz/arch/analysis.c b/librz/arch/analysis.c
-index 3b5afdf..3efdee0 100644
+index b51a8bb..a4dc14b 100644
 --- a/librz/arch/analysis.c
 +++ b/librz/arch/analysis.c
 @@ -1232,16 +1232,17 @@ RZ_API bool rz_analysis_noreturn_at_addr(RzAnalysis *analysis, ut64 addr) {
@@ -828,7 +828,7 @@ index adee148..459a201 100644
  
  /**
 diff --git a/librz/core/cmd/cmd.c b/librz/core/cmd/cmd.c
-index dd4b952..0da3e9d 100644
+index 34ae220..a23e45b 100644
 --- a/librz/core/cmd/cmd.c
 +++ b/librz/core/cmd/cmd.c
 @@ -7,6 +7,7 @@
@@ -857,7 +857,7 @@ index dd4b952..0da3e9d 100644
  };
  
  struct tsr2cmd_edit {
-@@ -1282,7 +1287,7 @@ RZ_IPI bool rz_core_cmd_has_push(const char *cstr) {
+@@ -1301,7 +1306,7 @@ RZ_IPI bool rz_core_cmd_has_push(const char *cstr) {
  		return false;
  	}
  	TSNode root = ts_tree_root_node(tree);
@@ -866,7 +866,7 @@ index dd4b952..0da3e9d 100644
  	ts_tree_delete(tree);
  	ts_parser_delete(parser);
  	return ret;
-@@ -1557,6 +1562,11 @@ static uint32_t tmp_get_idx(TSNode node) {
+@@ -1581,6 +1586,11 @@ static uint32_t tmp_get_idx(TSNode node) {
  }
  
  DEFINE_HANDLE_TS_FCN_AND_SYMBOL(tmp_stmt) {
@@ -878,7 +878,7 @@ index dd4b952..0da3e9d 100644
  	TSNode first_tmp = ts_node_named_child(node, 1);
  	return handle_ts_stmt(state, first_tmp);
  }
-@@ -2846,8 +2856,12 @@ static RzCmdStatus handle_ts_stmt(struct tsr2cmd_state *state, TSNode node) {
+@@ -2870,8 +2880,12 @@ static RzCmdStatus handle_ts_stmt(struct tsr2cmd_state *state, TSNode node) {
  	if (held) {
  		rz_cons_push(core->cons);
  	}
@@ -892,7 +892,7 @@ index dd4b952..0da3e9d 100644
  	} else {
  		RZ_LOG_WARN("No handler for this kind of command `%s`\n", type);
  	}
-@@ -3018,18 +3032,24 @@ static RzCmdStatus core_cmd_tsrzcmd(RzCore *core, const char *cstr, bool split_l
+@@ -3042,18 +3056,24 @@ static RzCmdStatus core_cmd_tsrzcmd(RzCore *core, const char *cstr, bool split_l
  	state.split_lines = split_lines;
  	state.failed = RZ_CMD_STATUS_OK;
  	state.in_loop = false;

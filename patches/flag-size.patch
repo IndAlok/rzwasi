@@ -21,7 +21,7 @@ index 3667053..baa8622 100644
  		break;
  	default:
 diff --git a/librz/core/cmd/cmd_flag.c b/librz/core/cmd/cmd_flag.c
-index 7e92dd1..5840e67 100644
+index ade0c40..ff3c42e 100644
 --- a/librz/core/cmd/cmd_flag.c
 +++ b/librz/core/cmd/cmd_flag.c
 @@ -350,7 +350,7 @@ RZ_IPI void rz_core_flag_describe(RzCore *core, ut64 addr, bool strict_offset, R
@@ -60,7 +60,7 @@ index 7e92dd1..5840e67 100644
  				flag->offset, paddr, flag->size, flag->comment);
  			break;
  		}
-@@ -943,7 +943,7 @@
+@@ -943,7 +943,7 @@ RZ_IPI RzCmdStatus rz_flag_hexdump_handler(RzCore *core, int argc, const char **
  	}
  	rz_cons_printf(core->cons, "0x%08" PFMT64x "\n", item->offset);
  	// FIXME: Use the API directly instead of calling the command
