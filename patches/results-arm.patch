@@ -1,0 +1,354 @@
+diff --git a/librz/arch/isa/arm/arm_il32.c b/librz/arch/isa/arm/arm_il32.c
+index adf00cb..051a827 100644
+--- a/librz/arch/isa/arm/arm_il32.c
++++ b/librz/arch/isa/arm/arm_il32.c
+@@ -420,11 +420,11 @@ static RzILOpEffect *write_reg(arm_reg reg, RZ_OWN RZ_NONNULL RzILOpBitVector *v
+ 	if (reg >= ARM_REG_Q0 && reg <= ARM_REG_Q15) {
+ 		arm_reg low_reg = ARM_REG_D0 + ((reg - ARM_REG_Q0) << 1);
+ 		arm_reg high_reg = low_reg + 1;
+-		RzILOpBitVector *low_val = UNSIGNED(64, v);
+-		RzILOpBitVector *high_val = UNSIGNED(64, SHIFTR0(DUP(v), UN(8, 64)));
+-		return SEQ2(
+-			SETG(reg_var_name(low_reg), low_val),
+-			SETG(reg_var_name(high_reg), high_val));
++		// The value can depend on the half that is written first.
++		return SEQ3(
++			SETL("_q", v),
++			SETG(reg_var_name(low_reg), UNSIGNED(64, VARL("_q"))),
++			SETG(reg_var_name(high_reg), UNSIGNED(64, SHIFTR0(VARL("_q"), UN(8, 64)))));
+ 	}
+ 	const char *var = reg_var_name(reg);
+ 	if (!var) {
+@@ -528,12 +528,16 @@ shift(RzILOpBitVector *val, RZ_NULLABLE RzILOpBool **carry_out, arm_shifter type
+ 		if (!dist) {
+ 			return val;
+ 		}
++		if (carry_out) {
++			// all 8 bits of a register count here, 32 places set the flag too
++			*carry_out = IS_ZERO(DUP(dist));
++		}
+ 		if (dist->code == RZ_IL_OP_CAST) {
+ 			// this takes care of the mod 32 for register-based shifts which originally have 8 bits:
+ 			dist->op.cast.length = 5;
+ 		}
+ 		if (carry_out) {
+-			*carry_out = ITE(IS_ZERO(DUP(dist)), VARG("cf"), MSB(SHIFTL0(DUP(val), NEG(DUP(dist)))));
++			*carry_out = ITE(*carry_out, VARG("cf"), MSB(SHIFTL0(DUP(val), NEG(DUP(dist)))));
+ 		}
+ 		return LOGOR(
+ 			SHIFTR0(val, dist),
+@@ -553,12 +557,22 @@ shift(RzILOpBitVector *val, RZ_NULLABLE RzILOpBool **carry_out, arm_shifter type
+ 	}
+ }
+ 
++/// constant distance, asr and lsr reach 32
++static RzILOpBitVector *shift_imm(cs_arm_op *op) {
++	return UN(op->shift.type == ARM_SFT_ASR || op->shift.type == ARM_SFT_LSR ? 6 : 5, op->shift.value);
++}
++
+ static RzILOpBitVector *arg_mem(RzILOpBitVector *base_plus_disp, cs_arm_op *op, RZ_NULLABLE RzILOpBool **carry_out) {
+-	if (op->mem.index != ARM_REG_INVALID && op->mem.index != ARM_REG_PC) {
+-		RzILOpBitVector *index = read_reg(0, op->mem.index);
+-		return ADD(base_plus_disp, shift(index, carry_out, op->shift.type, UN(5, op->shift.value)));
++	if (op->mem.index == ARM_REG_INVALID) {
++		return base_plus_disp;
++	}
++	if (op->mem.index == ARM_REG_PC) {
++		// unpredictable
++		rz_il_op_pure_free(base_plus_disp);
++		return NULL;
+ 	}
+-	return base_plus_disp;
++	RzILOpBitVector *index = shift(read_reg(0, op->mem.index), carry_out, op->shift.type, shift_imm(op));
++	return op->subtracted || op->mem.scale < 0 ? SUB(base_plus_disp, index) : ADD(base_plus_disp, index);
+ }
+ 
+ /**
+@@ -575,7 +589,7 @@ static RzILOpBitVector *replicated_val(ut32 val_width, ut32 dreg_width, RZ_OWN R
+ 
+ 	RzILOpBitVector *ext_val = UNSIGNED(dreg_width, val);
+ 	RzILOpBitVector *rep_val = ext_val;
+-	for (int i = 0; i < repeat_times - 1; ++i) {
++	for (int i = 1; i < repeat_times; ++i) {
+ 		rep_val = LOGOR(rep_val, SHIFTL0(DUP(ext_val), UN(8, val_width * i)));
+ 	}
+ 
+@@ -588,32 +602,11 @@ static RzILOpBitVector *replicated_val(ut32 val_width, ut32 dreg_width, RZ_OWN R
+  * This constant is replicated enough times to fill the destination register.
+  */
+ static RzILOpBitVector *repeated_imm(ut32 imm_width, ut32 dreg_width, ut32 imm) {
+-	ut64 final_imm = 0;
+-	ut32 repeat_times = dreg_width / imm_width;
+-	ut64 tmp = imm;
+-
+-	if (dreg_width == 128) {
+-		// for <Qd> registers
+-		ut64 imm_low = tmp;
+-		ut64 imm_high = tmp;
+-
+-		for (int i = 0; i < repeat_times / 2 - 1; ++i) {
+-			imm_low += tmp;
+-			imm_high += tmp;
+-			tmp <<= imm_width;
+-		}
+-
+-		return (APPEND(UN(64, imm_high), UN(64, imm_low)));
+-	}
+-
+-	// for <Dd> and <Sd>
+-	final_imm = tmp;
+-	for (int i = 0; i < repeat_times - 1; ++i) {
+-		final_imm += tmp;
+-		tmp <<= imm_width;
++	ut64 all = 0;
++	for (ut32 at = 0; at < 64; at += imm_width) {
++		all |= (ut64)imm << at;
+ 	}
+-
+-	return UN(dreg_width, final_imm);
++	return dreg_width == 128 ? APPEND(U64(all), U64(all)) : UN(dreg_width, all);
+ }
+ 
+ /**
+@@ -680,7 +673,7 @@ static RzILOpBitVector *arg(cs_insn *insn, bool is_thumb, int n, RZ_NULLABLE RzI
+ 				dist = UNSIGNED(8, dist);
+ 			}
+ 		} else if (op->shift.type != ARM_SFT_INVALID) {
+-			dist = UN(5, op->shift.value);
++			dist = shift_imm(op);
+ 		}
+ 		return r ? shift(r, carry_out, op->shift.type, dist) : NULL;
+ 	}
+@@ -1167,9 +1160,14 @@ static RzILOpEffect *bitwise(cs_insn *insn, bool is_thumb) {
+ 		return NULL;
+ 	}
+ 	bool update_flags = insn->detail->arm.update_flags;
+-	RzILOpBitVector *a = ARG(OPCOUNT() - 2);
++	int last = OPCOUNT() - 1;
++	if (last > 1 && ISIMM(last) && ISIMM(last - 1)) {
++		// the rotation of the constant, see get_imm()
++		last--;
++	}
++	RzILOpBitVector *a = ARG(last - 1);
+ 	RzILOpBool *carry = NULL;
+-	RzILOpBitVector *b = ARG_C(OPCOUNT() - 1, update_flags ? &carry : NULL);
++	RzILOpBitVector *b = ARG_C(last, update_flags ? &carry : NULL);
+ 	if (!a || !b) {
+ 		rz_il_op_pure_free(a);
+ 		rz_il_op_pure_free(b);
+@@ -1212,9 +1210,11 @@ static RzILOpEffect *bitwise(cs_insn *insn, bool is_thumb) {
+ 	RzILOpEffect *eff = write_reg(REGID(0), res);
+ 	if (update_flags) {
+ 		if (carry) {
+-			return SEQ3(
++			// the result can be written to the register that is shifted
++			return SEQ4(
++				SETL("carry", carry),
+ 				eff,
+-				SETG("cf", carry),
++				SETG("cf", VARL("carry")),
+ 				update_flags_zn(REG(0)));
+ 		} else {
+ 			return SEQ2(eff, update_flags_zn(REG(0)));
+@@ -1237,7 +1237,7 @@ static RzILOpEffect *tst(cs_insn *insn, bool is_thumb) {
+ 		rz_il_op_pure_free(carry);
+ 		return NULL;
+ 	}
+-	RzILOpBitVector *res = insn->id == ARM_INS_TST ? LOGAND(a, b) : LOGOR(a, b);
++	RzILOpBitVector *res = insn->id == ARM_INS_TST ? LOGAND(a, b) : LOGXOR(a, b);
+ 	if (carry) {
+ 		return SEQ2(
+ 			SETG("cf", carry),
+@@ -1555,10 +1555,6 @@ static RzILOpEffect *svc(cs_insn *insn, bool is_thumb) {
+ 	return GOTO("svc");
+ }
+ 
+-static void label_svc(RzILVM *vm, RzILOpEffect *op) {
+-	// stub, nothing to do here
+-}
+-
+ /**
+  * Capstone: ARM_INS_HVC
+  * ARM: hvc
+@@ -1567,10 +1563,6 @@ static RzILOpEffect *hvc(cs_insn *insn, bool is_thumb) {
+ 	return GOTO("hvc");
+ }
+ 
+-static void label_hvc(RzILVM *vm, RzILOpEffect *op) {
+-	// stub, nothing to do here
+-}
+-
+ /**
+  * Capstone: ARM_INS_BFC
+  * ARM: bfc
+@@ -2050,17 +2042,17 @@ static RzILOpEffect *pkhbt(cs_insn *insn, bool is_thumb) {
+ 	if (!ISREG(0)) {
+ 		return NULL;
+ 	}
+-	RzILOpBitVector *hv = ARG(1);
+-	RzILOpBitVector *lv = ARG(2);
+-	if (!hv || !lv) {
+-		rz_il_op_pure_free(hv);
+-		rz_il_op_pure_free(lv);
++	RzILOpBitVector *n = ARG(1);
++	RzILOpBitVector *m = ARG(2);
++	if (!n || !m) {
++		rz_il_op_pure_free(n);
++		rz_il_op_pure_free(m);
+ 		return NULL;
+ 	}
+-	hv = UNSIGNED(16, SHIFTR0(hv, UN(5, 16)));
+-	lv = UNSIGNED(16, lv);
+-	bool tbform = insn->id == ARM_INS_PKHTB;
+-	return write_reg(REGID(0), tbform ? APPEND(hv, lv) : APPEND(lv, hv));
++	const bool tbform = insn->id == ARM_INS_PKHTB;
++	RzILOpBitVector *top = UNSIGNED(16, SHIFTR0(tbform ? n : m, UN(5, 16)));
++	RzILOpBitVector *bottom = UNSIGNED(16, tbform ? m : n);
++	return write_reg(REGID(0), APPEND(top, bottom));
+ }
+ 
+ /**
+@@ -3099,8 +3091,10 @@ static RzILOpEffect *write_reg_lane(arm_reg reg, ut32 lane, ut32 vec_size, RzILO
+ 		return NULL;
+ 	}
+ 
++	// The other lanes stay.
++	RzILOpBitVector *lane_mask = SHIFTL0(UNSIGNED(reg_size, UN(vec_size, UT64_MAX)), UN(8, offset));
+ 	RzILOpBitVector *sft_val = SHIFTL0(UNSIGNED(reg_size, v), UN(8, offset));
+-	return write_reg(reg, sft_val);
++	return write_reg(reg, LOGOR(LOGAND(read_reg(0, reg), LOGNOT(lane_mask)), sft_val));
+ }
+ 
+ /**
+@@ -4239,9 +4233,8 @@ static RzILOpEffect *vzip(cs_insn *insn, bool is_thumb) {
+ 	}
+ 
+ 	if (REGID(0) == REGID(1)) {
+-		// UNKNOWN behavior
+-		rz_warn_if_reached();
+-		return EMPTY();
++		// The result is UNKNOWN
++		return NULL;
+ 	}
+ 
+ 	ut32 reg_sz = REG_WIDTH(0);
+@@ -4264,11 +4257,12 @@ static RzILOpEffect *vzip(cs_insn *insn, bool is_thumb) {
+ 		RzILOpBitVector *m = UNSIGNED(tmp_bits, read_reg_lane(REGID(1), i, vec_bits));
+ 		interleaved_val = LOGOR(interleaved_val,
+ 			SHIFTL0(LOGOR(SHIFTL0(m, UN(8, vec_bits)), d),
+-				UN(32, vec_bits * 2)));
++				UN(8, vec_bits * 2 * i)));
+ 	}
+ 
+-	return SEQ2(write_reg(REGID(0), UNSIGNED(reg_sz, DUP(interleaved_val))),
+-		write_reg(REGID(1), UNSIGNED(reg_sz, SHIFTR0(interleaved_val, UN(8, vec_bits)))));
++	return SEQ3(SETL("_pairs", interleaved_val),
++		write_reg(REGID(0), UNSIGNED(reg_sz, VARL("_pairs"))),
++		write_reg(REGID(1), UNSIGNED(reg_sz, SHIFTR0(VARL("_pairs"), UN(8, reg_sz)))));
+ }
+ 
+ static RzILOpEffect *vunzip(cs_insn *insn, bool is_thumb) {
+@@ -4278,9 +4272,8 @@ static RzILOpEffect *vunzip(cs_insn *insn, bool is_thumb) {
+ 	}
+ 
+ 	if (REGID(0) == REGID(1)) {
+-		// UNKNOWN behavior
+-		rz_warn_if_reached();
+-		return EMPTY();
++		// The result is UNKNOWN
++		return NULL;
+ 	}
+ 
+ 	ut32 reg_sz = REG_WIDTH(0);
+@@ -4316,8 +4309,9 @@ static RzILOpEffect *vunzip(cs_insn *insn, bool is_thumb) {
+ 		}
+ 	}
+ 
+-	return SEQ2(write_reg(REGID(0), deinterleave_d),
+-		write_reg(REGID(1), deinterleave_m));
++	return SEQ3(SETL("_odd", deinterleave_m),
++		write_reg(REGID(0), deinterleave_d),
++		write_reg(REGID(1), VARL("_odd")));
+ }
+ 
+ static RzILOpEffect *vswp(cs_insn *insn, bool is_thumb) {
+@@ -4327,15 +4321,15 @@ static RzILOpEffect *vswp(cs_insn *insn, bool is_thumb) {
+ 	}
+ 
+ 	if (REGID(0) == REGID(1)) {
+-		// UNKNOWN
+-		rz_warn_if_reached();
+-		return EMPTY();
++		// The result is UNKNOWN
++		return NULL;
+ 	}
+ 
+ 	RzILOpBitVector *d_val = REG(0);
+ 	RzILOpBitVector *m_val = REG(1);
+-	return SEQ2(write_reg(REGID(0), m_val),
+-		write_reg(REGID(1), d_val));
++	return SEQ3(SETL("_old", d_val),
++		write_reg(REGID(0), m_val),
++		write_reg(REGID(1), VARL("_old")));
+ }
+ 
+ static RzILOpEffect *vadd(cs_insn *insn, bool is_thumb) {
+@@ -4463,7 +4457,7 @@ static RzILOpEffect *vmul(cs_insn *insn, bool is_thumb) {
+ 	}
+ 
+ 	// not implemented
+-	return EMPTY();
++	return NULL;
+ }
+ 
+ static RzILOpEffect *vldr(cs_insn *insn, bool is_thumb) {
+@@ -5004,11 +4998,5 @@ RZ_IPI RzILOpEffect *rz_arm_cs_32_il(csh *handle, cs_insn *insn, bool thumb, boo
+ RZ_IPI RzAnalysisILConfig *rz_arm_cs_32_il_config(bool big_endian, bool mclass) {
+ 	RzAnalysisILConfig *r = rz_analysis_il_config_new(32, big_endian, 32);
+ 	r->reg_bindings = mclass ? regs_bound_32_mclass : regs_bound_32;
+-	RzILEffectLabel *svc_label = rz_il_effect_label_new("svc", EFFECT_LABEL_SYSCALL);
+-	svc_label->hook = label_svc;
+-	rz_analysis_il_config_add_label(r, svc_label);
+-	RzILEffectLabel *hvc_label = rz_il_effect_label_new("hvc", EFFECT_LABEL_SYSCALL);
+-	hvc_label->hook = label_hvc;
+-	rz_analysis_il_config_add_label(r, hvc_label);
+ 	return r;
+ }
+diff --git a/librz/arch/isa/arm/arm_il64.c b/librz/arch/isa/arm/arm_il64.c
+index 95de59a..2b140d4 100644
+--- a/librz/arch/isa/arm/arm_il64.c
++++ b/librz/arch/isa/arm/arm_il64.c
+@@ -1107,10 +1107,6 @@ static RzILOpEffect *svc(cs_insn *insn) {
+ 	return GOTO("svc");
+ }
+ 
+-static void label_svc(RzILVM *vm, RzILOpEffect *op) {
+-	// stub, nothing to do here
+-}
+-
+ /**
+  * Capstone: ARM64_INS_HVC
+  * ARM: hvc
+@@ -1119,10 +1115,6 @@ static RzILOpEffect *hvc(cs_insn *insn) {
+ 	return GOTO("hvc");
+ }
+ 
+-static void label_hvc(RzILVM *vm, RzILOpEffect *op) {
+-	// stub, nothing to do here
+-}
+-
+ static RzILOpEffect *load_effect(ut32 bits, bool is_signed, arm64_reg dst_reg, RZ_OWN RzILOpBitVector *addr) {
+ 	RzILOpBitVector *val = bits == 8 ? LOAD(addr) : LOADW(bits, addr);
+ 	if (bits != 64) {
+@@ -3142,11 +3134,5 @@ RZ_IPI RzILOpEffect *rz_arm_cs_64_il(csh *handle, cs_insn *insn) {
+ RZ_IPI RzAnalysisILConfig *rz_arm_cs_64_il_config(bool big_endian) {
+ 	RzAnalysisILConfig *r = rz_analysis_il_config_new(64, big_endian, 64);
+ 	r->reg_bindings = regs_bound;
+-	RzILEffectLabel *svc_label = rz_il_effect_label_new("svc", EFFECT_LABEL_SYSCALL);
+-	svc_label->hook = label_svc;
+-	rz_analysis_il_config_add_label(r, svc_label);
+-	RzILEffectLabel *hvc_label = rz_il_effect_label_new("hvc", EFFECT_LABEL_SYSCALL);
+-	hvc_label->hook = label_hvc;
+-	rz_analysis_il_config_add_label(r, hvc_label);
+ 	return r;
+ }

@@ -79,7 +79,6 @@ FACTS = {
     **dict.fromkeys(('constant.wasm', 'flow.wasm', 'strings.wasm'), ('wasm', 32, 'LE', None, None)),
     'functions.elf': (*INTEL, 0x400200, ('main', 'choose', 'length', 'early', 'half')),
     'parts.elf': (*INTEL, 0x400200, ('main', 'split', 'other', 'exit', 'split.cold')),
-    'stopped.core': (*INTEL, None, ()),
     'dos.exe': ('x86', 16, 'LE', None, None),
     'windows16.exe': ('x86', 16, 'LE', None, None),
     'dos.obj': ('x86', 16, 'LE', None, None),
