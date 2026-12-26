@@ -21,8 +21,7 @@ case "$0 $*" in
   *--sources) [ ! -e "$UPSTREAM/offline" ] || { echo "fatal: unable to access github"; exit 1; } ;;
   *build.sh*"-o dist") [[ $source != *BROKEN* ]] || { echo "../librz/a.c:3:1: error: unknown type name"; exit 1; }
     [[ $source != *PLUGIN* ]] || { echo "jsdec/c/jsdec.c:9:1: error: too few arguments"; exit 1; } ;;
-  *test-profile*) [[ $source != *WRONG* ]] || { echo '{"cmd": "aflj", "status": "different"}'; exit 1; }
-    mkdir -p "$3"; echo '{"items": {"command/pd": {}, "command/new ": {}, "setting/other": {}}}' > "$3/inventory.json" ;;
+  *test-profile*) [[ $source != *WRONG* ]] || { echo '{"cmd": "aflj", "status": "different"}'; exit 1; } ;;
 esac
 '''
 
@@ -110,17 +109,6 @@ class FollowTest(unittest.TestCase):
         self.git(self.upstream, 'apply', '--check', str(self.root / 'patches/early.patch'))
         said = self.git(self.root, 'log', '-1', '--format=%an %ae|%B')
         self.assertRegex(said, r'^Owner owner@example.org\|engine: rizin dev \w+ of [\d-]+\n+$')
-
-    def test_untried_commands(self):
-        rows = self.root.parent / 'commands.json'
-        self.upstreams('more in front', at_0_5='new')
-        code, report, _ = self.follow('--rows', str(rows))
-        self.assertEqual(code, 0, report)
-        self.assertIn('commands.json is missing', report)
-        rows.write_text('[{"command": "pd", "verdict": "works"}]')
-        self.upstreams('more behind', at_38_5='new')
-        code, report, _ = self.follow('--rows', str(rows))
-        self.assertEqual((code, report.splitlines()[-1]), (0, 'these commands have no row in `mcp/test/commands.json` of rzweb: `new`'), report)
 
     def test_clash(self):
         good = self.upstreams('harmless', at_20='x')

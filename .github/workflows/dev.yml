@@ -45,20 +45,13 @@ jobs:
           key: follow-${{ github.run_id }}
           restore-keys: follow-
 
-      - uses: actions/checkout@v7
-        with:
-          repository: ${{ github.repository_owner }}/rzweb
-          path: .rzweb
-          sparse-checkout: mcp/test
-          persist-credentials: false
-
       - name: Follow
         env:
           BUILDS: ${{ inputs.builds }}
         run: |
           git config user.name "$GITHUB_REPOSITORY_OWNER"
           git config user.email "$GITHUB_REPOSITORY_OWNER@users.noreply.github.com"
-          python3 follow.py --builds "$BUILDS" --rows .rzweb/mcp/test/commands.json
+          python3 follow.py --builds "$BUILDS"
 
       - name: Report
         if: always()
