@@ -12,7 +12,7 @@
       "folder": "subprojects/libquickjs"
     }
   ],
-  "patches": ["x86.patch", "ppc.patch", "reads.patch", "names.patch", "stop.patch", "data-names.patch"],
+  "patches": ["x86.patch", "ppc.patch", "reads.patch", "names.patch", "stop.patch"],
   "generate": [
     "cp subprojects/packagefiles/libquickjs/meson.build subprojects/libquickjs/",
     "meson setup .tools -Dbuild_type=standalone",
