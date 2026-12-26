@@ -161,16 +161,39 @@ def split(plugin, build, objects):
         return
     first, *files = (sorted(folder.glob(f"{plugin['name']}-*.o")) for folder in (objects, *(build / f'plugins/later/{kind}' for kind in kinds(plugin))))
     later = files[0]
+    libraries = sorted((build / 'plugins/later').glob(f"{plugin['name']}-*.a"))
     calls, source = crossing(first, later), objects.parent / f"{plugin['name']}-later.c"
+    # longjmp comes back through the program.
+    jumps = ['setThrew'] * any('saveSetjmp' in Module(path.read_bytes()).needs for path in later)
     source.write_text(forwarders(plugin['name'], calls))
     subprocess.run([os.environ['CC'], '-O2', '-c', str(source), '-o', str(objects / f"{plugin['name']}-later.o")], check=True)
     for kind, later in zip(kinds(plugin), files):
-        link_module(later, calls, build / 'plugins/later' / f"{plugin['name']}{'-js' * (kind == 'js')}.so", kind)
+        link_module([*later, *libraries], [*calls, *jumps], build / 'plugins/later' / f"{plugin['name']}{'-js' * (kind == 'js')}.so", kind)
+
+
+def make_library(library, top, jobs, later):
+    """an archive that comes out of the own build of a source, with the compiler of rizin."""
+    folder, compiler = top / library['folder'], os.environ.get('CC', 'cc')
+    env = {**os.environ, 'CC': compiler + ' -fPIC' * bool(later), 'MAKEFLAGS': f'-j{jobs}', 'SOURCE_DATE_EPOCH': '0'}
+    for line in library['build']:
+        subprocess.run(['bash', '-ec', line], cwd=folder, env=env, stdout=sys.stderr, check=True)
+    return (folder / library['file']).resolve()
+
+
+def unpacked(archive):
+    """its objects, for an archive that takes them in."""
+    ar, objects = os.environ.get('AR', 'ar'), archive.parent / 'objects-of-the-archive'
+    objects.mkdir()
+    subprocess.run([ar, 'x', str(archive)], cwd=objects, check=True)
+    names = subprocess.run([ar, 't', str(archive)], stdout=subprocess.PIPE, text=True, check=True).stdout.split()
+    if sorted(names) != sorted(path.name for path in objects.iterdir()):
+        raise SystemExit(f'{archive.name} has two objects of one name.')
+    return [objects / name for name in names]
 
 
 def compile_all(build, jobs):
     build = Path(build).resolve()
-    (source, flags), objects, work = rizin_flags(build), build / 'plugins/objects', []
+    (source, flags), objects, made, work = rizin_flags(build), build / 'plugins/objects', [], []
     # the ones of the caller, which the fuzzer needs. those of the package are fixed.
     if not in_browser():
         flags += shlex.split(os.environ.get('CFLAGS', ''))
@@ -181,6 +204,13 @@ def compile_all(build, jobs):
     for plugin in plugins():
         top = build / 'plugins' / plugin['name']
         prepare(plugin, top)
+        for library in plugin.get('libraries', []):
+            later = in_browser() and library.get('later')
+            made_library = make_library(library, top, jobs, later)
+            if later:
+                shutil.copy(made_library, build / 'plugins/later' / f"{plugin['name']}-{made_library.name}")
+            else:
+                made += unpacked(made_library)
         for group in plugin['sources']:
             own = [f"-Drizin_plugin=rizin_plugin_{group['library']}"] if 'library' in group else []
             more = [flag.replace('{rizin}', source) for flag in group.get('flags', [])]
@@ -210,7 +240,7 @@ def compile_all(build, jobs):
             split(plugin, build, objects)
     archive = build / 'plugins' / ARCHIVE
     archive.unlink(missing_ok=True)
-    subprocess.run([os.environ.get('AR', 'ar'), 'rcs', str(archive), *map(str, sorted(objects.iterdir()))], check=True)
+    subprocess.run([os.environ.get('AR', 'ar'), 'rcs', str(archive), *map(str, [*sorted(objects.iterdir()), *made])], check=True)
     if has_cxx() and not in_browser():
         add_runtime(archive)
     print(f"Plugins: {', '.join(plugin['name'] for plugin in plugins())}")

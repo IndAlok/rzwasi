@@ -1,0 +1,250 @@
+diff --git a/librz/bin/format/dex/dex.c b/librz/bin/format/dex/dex.c
+index f6bdbc0b..56235ce2 100644
+--- a/librz/bin/format/dex/dex.c
++++ b/librz/bin/format/dex/dex.c
+@@ -76,23 +76,81 @@ static void dex_string_free(DexString *string) {
+ 	free(string);
+ }
+ 
++/**
++ * \brief Reads on behind the first \p units bytes of a text until it has \p units units of utf-16.
++ *
++ * A unit has one to three bytes, only its first one is not 10xxxxxx.
++ */
++static char *dex_string_read_rest(RzBuffer *buf, char *data, ut64 units, ut64 *size) {
++	ut64 found = 0, checked = 0;
++	while (true) {
++		for (; checked < *size; checked++) {
++			if ((data[checked] & 0xc0) != 0x80 && (!data[checked] || found++ == units)) {
++				*size = checked;
++				return data;
++			}
++		}
++		// the byte behind the last unit tells that it is complete.
++		ut64 more = RZ_MIN(units - found + 1, 3 * units - *size);
++		if (!more) {
++			return data;
++		}
++		char *longer = realloc(data, *size + more + 1);
++		if (!longer) {
++			free(data);
++			return NULL;
++		}
++		data = longer;
++		st64 read = rz_buf_read(buf, (ut8 *)data + *size, more);
++		if (read < 1) {
++			return data;
++		}
++		*size += read;
++	}
++}
++
++/**
++ * \brief Writes the signs beyond the first plane, two surrogates in mutf-8, as utf-8.
++ */
++static void dex_string_to_utf8(char *data, ut64 size) {
++	ut64 to = 0;
++	for (ut64 from = 0; from < size;) {
++		RzCodePoint sign;
++		if (data[from] == '\xed' && rz_mutf8_decode((ut8 *)data + from, RZ_MIN(size - from, 6), &sign) == 6) {
++			to += rz_utf8_encode((ut8 *)data + to, sign);
++			from += 6;
++		} else {
++			data[to++] = data[from++];
++		}
++	}
++	data[to] = 0;
++}
++
+ static DexString *dex_string_new(RzBuffer *buf, ut64 offset, st64 *pread) {
+-	ut64 size = 0;
++	ut64 units = 0;
+ 	char *data = NULL;
+ 	st64 read;
+ 	DexString *string = NULL;
+ 
+-	read = rz_buf_uleb128(buf, &size);
+-	if (UT64_ADD_OVFCHK(size, 1)) {
++	read = rz_buf_uleb128(buf, &units);
++	if (units > ST64_MAX / 3 - 1) {
+ 		return NULL;
+ 	}
+ 
+-	data = malloc(size + 1);
+-	if (!data || rz_buf_read(buf, (ut8 *)data, size) != size) {
++	data = malloc(units + 1);
++	if (!data || rz_buf_read(buf, (ut8 *)data, units) != units) {
+ 		free(data);
+ 		return NULL;
+ 	}
+-	data[size] = 0;
++	data[units] = 0;
++	ut64 size = units;
++	if (!rz_str_is_ascii(data)) {
++		data = dex_string_read_rest(buf, data, units, &size);
++		if (!data) {
++			return NULL;
++		}
++		dex_string_to_utf8(data, size);
++	}
+ 
+ 	string = RZ_NEW0(DexString);
+ 	if (!string) {
+@@ -756,7 +814,7 @@ RZ_API RZ_OWN RzPVector /*<RzBinString *>*/ *rz_bin_dex_strings(RZ_NONNULL RzBin
+ 		}
+ 		bstr->paddr = string->offset;
+ 		bstr->vaddr = RZ_DEX_VIRT_ADDRESS + string->offset;
+-		bstr->length = string->size;
++		bstr->length = rz_str_utf8_num_ucp(string->data) - 1;
+ 		bstr->size = string->size;
+ 		bstr->string = rz_str_ndup(string->data, string->size);
+ 		bstr->type = RZ_STRING_ENC_UTF8;
+@@ -832,10 +890,10 @@ static char *dex_resolve_proto_id(RzBinDex *dex, const char *name, ut32 proto_id
+ 		if (varargs && (i + 1) >= proto_id->type_list_size) {
+ 			rz_strbuf_append(sb, "...");
+ 		}
+-		rz_strbuf_append_n(sb, param->data, param->size);
++		rz_strbuf_append(sb, param->data);
+ 	}
+ 	rz_strbuf_append(sb, ")");
+-	rz_strbuf_append_n(sb, return_type->data, return_type->size);
++	rz_strbuf_append(sb, return_type->data);
+ 	return rz_strbuf_drain(sb);
+ }
+ 
+diff --git a/librz/bin/format/java/class_bin.c b/librz/bin/format/java/class_bin.c
+index b4b276af..647bf7b7 100644
+--- a/librz/bin/format/java/class_bin.c
++++ b/librz/bin/format/java/class_bin.c
+@@ -992,6 +992,14 @@ RZ_API RZ_OWN RzPVector /*<RzBinAddr *>*/ *rz_bin_java_class_entrypoints(RZ_NONN
+ 	return vec;
+ }
+ 
++static ut32 count_signs(const ConstPool *cpool) {
++	ut32 signs = 0;
++	for (ut32 i = 0; i < cpool->size; signs++) {
++		i += RZ_MAX(rz_mutf8_decode(cpool->buffer + i, cpool->size - i, NULL), 1);
++	}
++	return signs;
++}
++
+ /**
+  * \brief Returns a RzList<RzBinString*> containing the strings
+  */
+@@ -1022,7 +1030,7 @@ RZ_API RZ_OWN RzPVector /*<RzBinString *>*/ *rz_bin_java_class_strings(RZ_NONNUL
+ 				continue;
+ 			}
+ 			bstr->paddr = cpool->offset;
+-			bstr->length = cpool->size;
++			bstr->length = count_signs(cpool);
+ 			bstr->size = cpool->size;
+ 			bstr->string = string;
+ 			bstr->type = RZ_STRING_ENC_MUTF8;
+diff --git a/librz/core/golang.c b/librz/core/golang.c
+index e25237df..d6b2cb86 100644
+--- a/librz/core/golang.c
++++ b/librz/core/golang.c
+@@ -993,7 +993,8 @@ static bool add_new_bin_string(RzCore *core, const char *string, ut64 vaddr, ut3
+ 	}
+ 	bstr->paddr = paddr;
+ 	bstr->vaddr = vaddr;
+-	bstr->length = bstr->size = size;
++	bstr->length = rz_str_utf8_num_ucp(dup_str) - 1;
++	bstr->size = size;
+ 	bstr->string = dup_str;
+ 	bstr->type = RZ_STRING_ENC_UTF8;
+ 	if (!rz_bin_string_database_add(bf->o->strings, bstr)) {
+@@ -1004,6 +1005,19 @@ static bool add_new_bin_string(RzCore *core, const char *string, ut64 vaddr, ut3
+ 	return true;
+ }
+ 
++// every byte belongs to a sign, and none of them is a zero.
++static bool is_go_text(const char *raw, ut64 size) {
++	size_t bytes;
++	for (ut64 i = 0; i < size; i += bytes) {
++		RzCodePoint sign;
++		bytes = rz_utf8_decode((const ut8 *)raw + i, size - i, &sign, true);
++		if (!bytes || !sign || (bytes > 1 && rz_unicode_code_point_is_control(sign))) {
++			return false;
++		}
++	}
++	return true;
++}
++
+ static bool recover_string_at(GoStrRecover *ctx, ut64 str_addr, ut64 str_size) {
+ 	// check that the values are acceptable.
+ 	if (str_size < 2 || str_size > GO_MAX_STRING_SIZE || str_addr < 1 || str_addr == UT64_MAX) {
+@@ -1049,7 +1063,7 @@ static bool recover_string_at(GoStrRecover *ctx, ut64 str_addr, ut64 str_size) {
+ 		return false;
+ 	}
+ 	raw[str_size] = 0;
+-	if (rz_str_utf8_ansi_cols(raw) != str_size) {
++	if (!is_go_text(raw, str_size)) {
+ 		return false;
+ 	}
+ 
+@@ -1075,9 +1089,13 @@ static bool recover_string_at(GoStrRecover *ctx, ut64 str_addr, ut64 str_size) {
+ 	rz_flag_unset_all_off(ctx->core->flags, str_addr);
+ 
+ 	// add string to string flag space.
+-	rz_flag_space_push(ctx->core->flags, RZ_FLAGS_FS_STRINGS);
+-	rz_flag_set(ctx->core->flags, flag, str_addr, str_size);
+-	rz_flag_space_pop(ctx->core->flags);
++	if (!rz_str_is_ascii(raw)) {
++		(void)rz_core_bin_set_string_flag(ctx->core, raw, str_addr, str_size);
++	} else {
++		rz_flag_space_push(ctx->core->flags, RZ_FLAGS_FS_STRINGS);
++		rz_flag_set(ctx->core->flags, flag, str_addr, str_size);
++		rz_flag_space_pop(ctx->core->flags);
++	}
+ 	ctx->n_recovered++;
+ 
+ 	return true;
+diff --git a/librz/util/str.c b/librz/util/str.c
+index c75bea9c..1b30b8a7 100644
+--- a/librz/util/str.c
++++ b/librz/util/str.c
+@@ -2124,12 +2124,9 @@ static char *escape_utf8_for_json(const char *buf, int buf_size, bool mutf8) {
+ 					*q++ = *p;
+ 				}
+ 			}
+-		} else if (ch_bytes == 4) {
++		} else if (ch_bytes == 4 || ch_bytes == 6) {
+ 			if (rz_unicode_code_point_is_printable(ch)) {
+-				// Assumes buf is UTF8-encoded
+-				for (i = 0; i < ch_bytes; i++) {
+-					*q++ = *(p + i);
+-				}
++				q += rz_utf8_encode((ut8 *)q, ch);
+ 			} else {
+ 				RzCodePoint high, low;
+ 				ch -= 0x10000;
+diff --git a/librz/util/utf8.c b/librz/util/utf8.c
+index 1081aed6..6c45e78e 100644
+--- a/librz/util/utf8.c
++++ b/librz/util/utf8.c
+@@ -425,7 +425,7 @@ RZ_API size_t rz_utf8_decode(RZ_NONNULL const ut8 *buf, size_t buf_len, RZ_NULLA
+ 	return bytes_used;
+ }
+ 
+-/* Convert an MUTF-8 buf into a unicode RzCodePoint */
++/* Convert an MUTF-8 buf into a unicode RzCodePoint. A sign beyond the first plane is two surrogates of three bytes each. */
+ RZ_API int rz_mutf8_decode(const ut8 *ptr, int ptrlen, RzCodePoint *ch) {
+ 	if (ptrlen > 1 && ptr[0] == 0xc0 && ptr[1] == 0x80) {
+ 		if (ch) {
+@@ -433,6 +433,15 @@ RZ_API int rz_mutf8_decode(const ut8 *ptr, int ptrlen, RzCodePoint *ch) {
+ 		}
+ 		return 2;
+ 	}
++	if (ptrlen > 5 && ptr[0] == 0xed && (ptr[1] & 0xf0) == 0xa0 && ptr[3] == 0xed && (ptr[4] & 0xf0) == 0xb0) {
++		RzCodePoint high, low;
++		if (rz_utf8_decode(ptr, 3, &high, false) == 3 && rz_utf8_decode(ptr + 3, 3, &low, false) == 3) {
++			if (ch) {
++				*ch = 0x10000 + ((high & 0x3ff) << 10) + (low & 0x3ff);
++			}
++			return 6;
++		}
++	}
+ 	return rz_utf8_decode(ptr, ptrlen, ch, false);
+ }
+ 
