@@ -1062,6 +1062,165 @@ dmhga @ 0x1020000
 dmhg 0x1030020 @ 0x1020000
 dmhgmj @ 0x1020000
     '''),
+    ('functions.elf', '''
+/R
+/Rj
+/Rq
+/Rt
+/R/ r[ad][xi]
+/R/j r[ad][xi]
+/R/q r[ad][xi]
+/R/t r[ad][xi]
+/C
+/Cj
+/Cq
+/Ct
+/C/ r[ad][xi]
+/C/j r[ad][xi]
+/C/q r[ad][xi]
+/C/t r[ad][xi]
+/J
+/Jj
+/Jq
+/Jt
+/J/ r[ad][xi]
+/J/j r[ad][xi]
+/J/q r[ad][xi]
+/J/t r[ad][xi]
+    '''),
+    ('functions.elf', '''
++ wc-*
+/Rk rax=10
++ wc-*
+/Rkj rax=10
++ wc-*
+/Rkq rax=10
++ wc-*
+/Rkt rax=10
++ wc-*
+/Rg
++ wc-*
+/Rgj
++ wc-*
+/Rgl
++ wc-*
+/Rs 8
++ wc-*
+/Rsj 8
++ wc-*
+/Rl 2
++ wc-*
+/Rlj 2
+    '''),
+    ('functions.elf', '''
++ wc-*
+/Jk rax=rdi
++ wc-*
+/Jkj rax=rdi
++ wc-*
+/Jkq rax=rdi
++ wc-*
+/Jkt rax=rdi
++ wc-*
+/Jg
++ wc-*
+/Jgj
++ wc-*
+/Jgl
++ wc-*
+/Js 0
++ wc-*
+/Jsj 0
++ wc-*
+/Jl 7
++ wc-*
+/Jlj 7
+    '''),
+    ('functions.elf', '''
++ wc-*
+/Ck rsp=rsp-8
++ wc-*
+/Ckj rsp=rsp-8
++ wc-*
+/Ckq rsp=rsp-8
++ wc-*
+/Ckt rsp=rsp-8
++ wc-*
+/Cg
++ wc-*
+/Cgj
++ wc-*
+/Cgl
++ wc-*
+/Cs -8
++ wc-*
+/Csj -8
++ wc-*
+/Cl 2
++ wc-*
+/Clj 2
+    '''),
+    ('tiny', '''
+/R
+/Rj
+/Rq
+/Rt
+/R/ r[ad][xi]
+/R/j r[ad][xi]
+/R/q r[ad][xi]
+/R/t r[ad][xi]
+/C
+/Cj
+/Cq
+/Ct
+/C/ r[ad][xi]
+/C/j r[ad][xi]
+/C/q r[ad][xi]
+/C/t r[ad][xi]
+/J
+/Jj
+/Jq
+/Jt
+/J/ r[ad][xi]
+/J/j r[ad][xi]
+/J/q r[ad][xi]
+/J/t r[ad][xi]
+    '''),
+    ('functions.elf', '''
++ e io.cache=true
++ /Rq cld
++ wx 90 @ 0x40023d
+/R- => /Rq cld
+    '''),
+    ('functions.elf', '''
++ e io.cache=true
++ /Cq call
++ wx 90 @ 0x401357
+/C- => /Cq call
+    '''),
+    ('functions.elf', '''
++ e io.cache=true
++ /Jq jmp
++ wx 90 @ 0x400255
+/J- => /Jq jmp
+    '''),
+    ('tiny', '''
++ on certificate.der 0x500000
++ e search.in=range
++ e search.from=0x500000
++ e search.to=0x5000f5
+/cm x509
+/cmq x509
+    '''),
+    ('functions.elf', '''
++ ar rax=5
++ ar rbx=5
++ ar r8=2
++ e search.in=range
++ e search.from=0x400238
++ e search.to=0x400250
+/Rg 0x400238
+    '''),
 ]
 
 # commands that no session can show, and why.
@@ -1072,7 +1231,6 @@ SILENT = {
     'Only empties the output buffer': 'flush',
     'Says why a process stopped, and a file has none': 'di',
     'Shows the registers and the stack of a running process': 'pCD',
-    'Searches for keys, which is out of scope': '/cm /cmq',
     'Rizin stores the number of the tab and never reads it': '%0 %1',
     'Asks for statistics of the emulator, which rizin never keeps': 'aek aek-',
     'Only frees the emulator, and the next command that needs one makes it again': 'aei-',

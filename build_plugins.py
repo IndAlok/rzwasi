@@ -23,6 +23,8 @@ CACHE = ROOT / '.plugins-src'
 ARCHIVE = 'librz_plugins.a'
 # links files of plugins into a running program.
 LOADER = 'rzweb_plugins'
+# starts programs that lie beside the engine.
+RUNNER = 'rzweb_programs'
 CODE = {'asm', 'analysis', 'parse', 'arch'}
 FILES = {'bin', 'bin_xtr', 'demangler'}
 OTHERS = {'io', 'crypto', 'hash', 'egg', 'lang'}
@@ -43,8 +45,9 @@ def plugins():
 
 def inputs():
     """files of this repository that shape the plugins."""
-    return ['build_plugins.py', 'plugin_modules.py', f'patches/{LOADER}.js', f'patches/{LOADER}.c', *(f"plugins/{plugin['name']}.json" for plugin in plugins()),
-            *(f"patches/plugins/{plugin['name']}/{patch}" for plugin in plugins() for patch in plugin.get('patches', []))]
+    return ['build_plugins.py', 'plugin_modules.py', *(f'patches/{name}' for name in (f'{LOADER}.js', f'{LOADER}.c', f'{RUNNER}.js', f'{RUNNER}.h', f'{RUNNER}.c')), *(f"plugins/{plugin['name']}.json" for plugin in plugins()),
+            *(f"patches/plugins/{plugin['name']}/{patch}" for plugin in plugins() for patch in plugin.get('patches', [])),
+            *(path.relative_to(ROOT).as_posix() for path in sorted((ROOT / 'patches/plugins').glob('*/*.sh')))]
 
 
 def repositories(plugin, top):
@@ -85,6 +88,9 @@ def fetch():
             git(folder, 'init', '--quiet')
             git(folder, 'fetch', '--quiet', '--depth', '1', source['url'], source['commit'])
             git(folder, 'checkout', '--quiet', 'FETCH_HEAD')
+        for source, _ in repositories(plugin, ROOT):
+            for line in source.get('fetch', []):
+                subprocess.run(['bash', '-ec', line], cwd=cached(source), check=True)
 
 
 def prepare(plugin, top):
@@ -132,9 +138,9 @@ def has_cxx():
     return any(not name.endswith('.c') for plugin in plugins() for group in plugin['sources'] for name in group['files'])
 
 
-def add_runtime(archive):
-    """the c++ library goes into the archive, so that a linker for c takes it."""
-    script = [f'open {archive.name}']
+def add_libraries(archive, more):
+    """the c++ library and those of plugins go into the archive, so that a linker for c takes them."""
+    script = [f'open {archive.name}', *(f'addlib {path}' for path in more)]
     for name in ('libstdc++.a', 'libgcc_eh.a'):
         library = subprocess.check_output([os.environ.get('CXX', 'c++'), f'-print-file-name={name}'], cwd=archive.parent, text=True).strip()
         # a compiler in a container copies it to here.
@@ -146,7 +152,18 @@ def add_runtime(archive):
 
 def modules(build):
     """the files of plugins by their name below share/rizin."""
-    return {f'plugins/{path.name}': path for path in sorted((Path(build) / 'plugins/later').glob('*.so'))}
+    later = Path(build) / 'plugins/later'
+    return {f'plugins/{path.name}': path for path in sorted([*later.glob('*.so'), *later.glob('*.wasm')])}
+
+
+def run_lines(build, what, top):
+    """the lines of a program or library that is built by its own build, in its folder."""
+    env = {**os.environ, 'PATCHES': str(ROOT / 'patches')}
+    if not in_browser():
+        # the flags of the fuzzer are for what it calls itself.
+        env = {name: value for name, value in env.items() if name not in ('CFLAGS', 'LDFLAGS')}
+    for line in what['build']:
+        subprocess.run(['bash', '-ec', line], cwd=top / what.get('folder', '.'), env=env, stdout=sys.stderr, check=True)
 
 
 def kinds(plugin):
@@ -161,16 +178,39 @@ def split(plugin, build, objects):
         return
     first, *files = (sorted(folder.glob(f"{plugin['name']}-*.o")) for folder in (objects, *(build / f'plugins/later/{kind}' for kind in kinds(plugin))))
     later = files[0]
+    libraries = sorted((build / 'plugins/later').glob(f"{plugin['name']}-*.a"))
     calls, source = crossing(first, later), objects.parent / f"{plugin['name']}-later.c"
+    # longjmp comes back through the program.
+    jumps = ['setThrew'] * any('saveSetjmp' in Module(path.read_bytes()).needs for path in later)
     source.write_text(forwarders(plugin['name'], calls))
     subprocess.run([os.environ['CC'], '-O2', '-c', str(source), '-o', str(objects / f"{plugin['name']}-later.o")], check=True)
     for kind, later in zip(kinds(plugin), files):
-        link_module(later, calls, build / 'plugins/later' / f"{plugin['name']}{'-js' * (kind == 'js')}.so", kind)
+        link_module([*later, *libraries], [*calls, *jumps], build / 'plugins/later' / f"{plugin['name']}{'-js' * (kind == 'js')}.so", kind)
+
+
+def make_library(library, top, jobs, later):
+    """an archive that comes out of the own build of a source, with the compiler of rizin."""
+    folder, compiler = top / library['folder'], os.environ.get('CC', 'cc')
+    env = {**os.environ, 'CC': compiler + ' -fPIC' * bool(later), 'MAKEFLAGS': f'-j{jobs}', 'SOURCE_DATE_EPOCH': '0'}
+    for line in library['build']:
+        subprocess.run(['bash', '-ec', line], cwd=folder, env=env, stdout=sys.stderr, check=True)
+    return (folder / library['file']).resolve()
+
+
+def unpacked(archive):
+    """its objects, for an archive that takes them in."""
+    ar, objects = os.environ.get('AR', 'ar'), archive.parent / 'objects-of-the-archive'
+    objects.mkdir()
+    subprocess.run([ar, 'x', str(archive)], cwd=objects, check=True)
+    names = subprocess.run([ar, 't', str(archive)], stdout=subprocess.PIPE, text=True, check=True).stdout.split()
+    if sorted(names) != sorted(path.name for path in objects.iterdir()):
+        raise SystemExit(f'{archive.name} has two objects of one name.')
+    return [objects / name for name in names]
 
 
 def compile_all(build, jobs):
     build = Path(build).resolve()
-    (source, flags), objects, work = rizin_flags(build), build / 'plugins/objects', []
+    (source, flags), objects, made, work = rizin_flags(build), build / 'plugins/objects', [], []
     # the ones of the caller, which the fuzzer needs. those of the package are fixed.
     if not in_browser():
         flags += shlex.split(os.environ.get('CFLAGS', ''))
@@ -181,6 +221,13 @@ def compile_all(build, jobs):
     for plugin in plugins():
         top = build / 'plugins' / plugin['name']
         prepare(plugin, top)
+        for library in plugin.get('libraries', []):
+            later = in_browser() and library.get('later')
+            made_library = make_library(library, top, jobs, later)
+            if later:
+                shutil.copy(made_library, build / 'plugins/later' / f"{plugin['name']}-{made_library.name}")
+            else:
+                made += unpacked(made_library)
         for group in plugin['sources']:
             own = [f"-Drizin_plugin=rizin_plugin_{group['library']}"] if 'library' in group else []
             more = [flag.replace('{rizin}', source) for flag in group.get('flags', [])]
@@ -191,7 +238,7 @@ def compile_all(build, jobs):
                 for kind in kinds(plugin) if later else [None]:
                     target = (build / f'plugins/later/{kind}' if later else objects) / (f"{plugin['name']}-{file}".replace('/', '-') + '.o')
                     linked_later = ['-fPIC', *EXCEPTIONS.get(None if file.endswith('.c') else kind, ())[:1]] if later else []
-                    work.append((top, [compiler, '-O2', f'-ffile-prefix-map={top}={plugin["name"]}', *own, *linked_later, *more, *flags,
+                    work.append((top, [compiler, '-O2', f'-ffile-prefix-map={top}={plugin["name"]}', *own, *linked_later, *more, *flags, f"-I{ROOT / 'patches'}",
                                        '-c', file, '-o', str(target)]))
     for program, libraries in linked().items():
         table = build / 'plugins' / f'{program}.c'
@@ -201,18 +248,35 @@ def compile_all(build, jobs):
         work.append((build / 'plugins', [os.environ.get('CC', 'cc'), '-O2', *flags, '-c', table.name, '-o', f'{program}.o']))
     if in_browser():
         work.append((build / 'plugins', [os.environ['CC'], '-O2', *flags, '-c', str(ROOT / 'patches' / f'{LOADER}.c'), '-o', f'{LOADER}.o']))
+    else:
+        work.append((build / 'plugins', [os.environ.get('CC', 'cc'), '-O2', *flags, '-c', str(ROOT / 'patches' / f'{RUNNER}.c'), '-o', str(objects / f'{RUNNER}.o')]))
     with ThreadPoolExecutor(jobs) as pool:
         for done, (_, command) in zip(pool.map(lambda job: subprocess.run(job[1], cwd=job[0]), work), work):
             if done.returncode:
                 raise SystemExit(f'{command[-3]} does not compile')
-    if in_browser():
-        for plugin in plugins():
+    libraries = []
+    for plugin in plugins():
+        top = build / 'plugins' / plugin['name']
+        if in_browser():
             split(plugin, build, objects)
+        for one in plugin.get('programs' if in_browser() else 'libraries', []):
+            run_lines(build, one, top)
+            result = top / one.get('folder', '.') / one['file']
+            if in_browser():
+                shutil.copy(result, build / 'plugins/later' / f"{one['name']}.wasm")
+            else:
+                libraries.append(result)
+        # the native rizin starts these as processes, build.sh puts them into its share/rizin/plugins.
+        for one in [] if in_browser() else plugin.get('programs', []):
+            if 'native' in one:
+                run_lines(build, {**one, 'build': one['native']}, top)
+                (build / 'plugins/programs').mkdir(exist_ok=True)
+                shutil.copy(top / one['folder'] / one['name'], build / 'plugins/programs')
     archive = build / 'plugins' / ARCHIVE
     archive.unlink(missing_ok=True)
-    subprocess.run([os.environ.get('AR', 'ar'), 'rcs', str(archive), *map(str, sorted(objects.iterdir()))], check=True)
+    subprocess.run([os.environ.get('AR', 'ar'), 'rcs', str(archive), *map(str, [*sorted(objects.iterdir()), *made])], check=True)
     if has_cxx() and not in_browser():
-        add_runtime(archive)
+        add_libraries(archive, libraries)
     print(f"Plugins: {', '.join(plugin['name'] for plugin in plugins())}")
 
 
@@ -253,16 +317,17 @@ def linked():
 
 
 def link(source, build):
+    loader = [f'{build}/plugins/{LOADER}.o', '-sALLOW_TABLE_GROWTH=1', '-Wl,--export=__stack_pointer',
+              *(f"--js-library={ROOT / 'patches' / name}.js" for name in (LOADER, RUNNER))]
     # musl-gcc leaves out the table that finds the handlers of a static program.
-    handlers = ['-Wl,--eh-frame-hdr'] * (has_cxx() and not in_browser())
-    loader = [f'{build}/plugins/{LOADER}.o', '-sALLOW_TABLE_GROWTH=1', '-Wl,--export=__stack_pointer', f"--js-library={ROOT / 'patches' / LOADER}.js"]
+    extra = loader if in_browser() else ['-Wl,--eh-frame-hdr'] * has_cxx()
     for program in linked():
         path = Path(source) / 'binrz' / program / 'meson.build'
         text = path.read_text()
         start = text.index(f"executable('{program}'")
         end = text.index('\n)', start)
         block, items = text[start:end], ', '.join(f"'{item}'" for item in [
-            f'{build}/plugins/{program}.o', f'{build}/plugins/{ARCHIVE}', *[f'{build}/plugins/{program}-offers.o', *loader] * in_browser(), *handlers])
+            f'{build}/plugins/{program}.o', f'{build}/plugins/{ARCHIVE}', *[f'{build}/plugins/{program}-offers.o'] * in_browser(), *extra])
         changed, count = re.subn(r'link_args: \[(.+)\]', lambda found: f'link_args: [{found[1]}, {items}]', block)
         if not count:
             changed, count = re.subn(r'\n  install: true,', f'\n  link_args: [{items}],\n  install: true,', block)

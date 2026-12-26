@@ -9,8 +9,12 @@ static RzCmdStatus hello(RzCore *core, int argc, const char **argv) {
 static const RzCmdDescArg args[] = { { .name = "name", .type = RZ_CMD_ARG_TYPE_STRING }, { 0 } };
 static const RzCmdDescHelp help = { .summary = "Say hello", .args = args };
 
-static bool start(RzCore *core, void **data) {
-	return rz_cmd_desc_argv_new(core->rcmd, rz_cmd_get_root(core->rcmd), "hello", hello, &help);
+static bool start(RzCore *core, void **command) {
+	return (*command = rz_core_plugin_cmd_desc_argv_new(core, "hello", hello, &help));
+}
+
+static bool stop(RzCore *core, void *command) {
+	return rz_core_plugin_cmd_desc_remove(core, command);
 }
 
 static RzCorePlugin plugin = {
@@ -20,6 +24,7 @@ static RzCorePlugin plugin = {
 	.author = "you",
 	.version = "1.0",
 	.init = start,
+	.fini = stop,
 };
 
 RZ_API RzLibStruct rizin_plugin = { .type = RZ_LIB_TYPE_CORE, .data = &plugin, .version = RZ_VERSION };

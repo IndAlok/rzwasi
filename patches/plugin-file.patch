@@ -1,7 +1,17 @@
 diff --git a/librz/util/lib.c b/librz/util/lib.c
 --- a/librz/util/lib.c
 +++ b/librz/util/lib.c
-@@ -140,7 +140,7 @@ static bool lib_open_ptr(RzLib *lib, const char *file, void *handler, RzLibStruc
+@@ -101,6 +101,9 @@ RZ_API bool rz_lib_close(RzLib *lib, const char *file) {
+ 			}
+ 		}
+ 	}
++	if (file) {
++		RZ_LOG_ERROR("rz_lib_close: no plugin was loaded from %s\n", file);
++	}
+ 	return file == NULL;
+ }
+ 
+@@ -140,7 +143,7 @@ static bool lib_open_ptr(RzLib *lib, const char *file, void *handler, RzLibStruc
  		free(mm0);
  		free(mm1);
  		if (mismatch) {
@@ -10,7 +20,15 @@ diff --git a/librz/util/lib.c b/librz/util/lib.c
  				file, stru->version, RZ_VERSION);
  			return false;
  		}
-@@ -194,14 +194,14 @@ RZ_API bool rz_lib_open(RzLib *lib, RZ_NONNULL const char *file) {
+@@ -169,6 +172,7 @@ static bool lib_open_ptr(RzLib *lib, const char *file, void *handler, RzLibStruc
+ 
+ 	bool ret = lib_run_handler(lib, p, stru);
+ 	if (!ret) {
++		RZ_LOG_ERROR("rz_lib_open: the plugin %s did not start\n", file);
+ 		free(p->file);
+ 		free(p);
+ 		return false;
+@@ -194,14 +198,14 @@ RZ_API bool rz_lib_open(RzLib *lib, RZ_NONNULL const char *file) {
  	}
  
  	if (lib_already_loaded(lib, file)) {
@@ -27,7 +45,7 @@ diff --git a/librz/util/lib.c b/librz/util/lib.c
  	}
  
  	RzLibStructFunc strf = (RzLibStructFunc)rz_sys_dlsym(handler, lib->symnamefunc);
-@@ -213,7 +213,7 @@ RZ_API bool rz_lib_open(RzLib *lib, RZ_NONNULL const char *file) {
+@@ -213,7 +217,7 @@ RZ_API bool rz_lib_open(RzLib *lib, RZ_NONNULL const char *file) {
  		stru = (RzLibStruct *)rz_sys_dlsym(handler, lib->symname);
  	}
  	if (!stru) {

@@ -85,23 +85,40 @@ Use one live core per module. A separate worker or module instance isolates each
 
 ### Plugins
 
-the package has the plugins of Rizin's catalog that can run in a browser, linked into the programs that use them. each has a file in `plugins/` with its repository, the exact commit, its license, the files to compile and its commands. the manifest names the same.
+the package has the plugins of Rizin's catalog that can run in a browser. each has a file in `plugins/` with its repository, the exact commit, its license, the files to compile and its commands. the manifest names the same. small plugins are linked into the programs that use them. the code of large ones lies in `data/` like the signatures and is read at its first use: `jsdec.so` is linked to the running engine then, keystone, GoReSym and retdec are programs of their own with their own memory. ghidra and retdec are there twice, the second file (`-js`) is for browsers whose WebAssembly has no exceptions.
 
 | plugin | what it adds | license | compared with the same plugin in the native reference |
 |---|---|---|---|
 | ghidra, rz-ghidra 2f54271 with ghidra 3e5d774 | the decompiler `pdg`, and the processor `ghidra` that disassembles and analyzes with its 195 descriptions | LGPL-3.0-or-later, ghidra Apache-2.0, pugixml MIT | equal in `pdg pdgo pdgj pdg* pdgx pdgd pdgs pdgsd pdga` and in the lists of the processor, on 87 samples, on random bytes with each description, and in the 63 tests of the plugin itself |
 | jsdec, commit f10b8c1 | the decompiler `pdd` | BSD-3-Clause, quickjs-ng MIT | 86 of 88 samples with functions are equal. two WebAssembly samples differ, because their functions have other bounds or operands here |
+| goresym, rz-goresym 19d4623 with GoReSym c12751d | `goresym` names the functions of a go program and adds its structs, `goresymj` prints what it found | MIT, go and its modules BSD-3-Clause | equal in `goresym* goresymj` and, after `goresym`, in `afl tsl` and the flags except those of strings, on 21 programs of go 1.12 to 1.26 for x86, x86-64 and arm64 on linux, windows and macos, the largest with 15 MB. 600 damaged copies end with an answer or a reason |
 | jaguar-gpu, rizin-extras b758e6b | the processor `jaguar-gpu` of the Atari Jaguar | LGPL-3.0-only | equal in `pi pd pdj aoj af afbj pdfj agf`, on random bytes and on code, with both byte orders |
+| keystone, rizin-extras b758e6b with keystone dc7932e | a second assembler for x86, arm and mips, the first one for ppc, sparc, sysz and hexagon: `e asm.assembler=x86.ks`, `rz-asm -a x86.ks` | GPL, the engine of keystone GPL-2.0-only with an exception | equal through `rz-asm` on 682 lines for the seven processors, most of them what rizin prints for random bytes: status, bytes and messages. hexagon lines with `=` or a packet are the exception, `hexagon-assembler.patch` lets rizin read them. in a session natively `asm.assembler` is ignored for arm and mips, `chosen-assembler.patch` ends that |
 | kvx, rizin-extras b758e6b | the processor `kvx` of Kalray, long instruction words | LGPL-3.0-only, its instruction table GPL-2.0-or-later | equal in `pi pd pdj aoj af afbj pdfj agf`, on random bytes and on code, with 32 and 64 bits. big endian is refused alike |
 | mc7, rz-libmc7 111b189 | the processor `mc7` and block files of Siemens S7-300 and S7-400 | LGPL-3.0-only | equal in `pi pd pdj aoj af afbj pdfj agf`, on random bytes and on code, with both byte orders. a block as an open file is equal in the lists of `i` and after `aa` |
+| retdec, rz-retdec 4ac6b29 with retdec 8272d03 and its own llvm, capstone, yara and openssl | the decompiler `pdz` for x86, arm, mips and powerpc. it reads the file as it was opened, not what a session wrote into it | LGPL-3.0-only, retdec MIT, llvm NCSA, capstone and yara BSD-3-Clause, openssl Apache-2.0 | RETDEC |
 | svd, rizin-extras b758e6b with yxml | `svd <file>` gives the registers of a microcontroller their names, from its CMSIS-SVD file | LGPL-3.0-only, yxml MIT | equal flags, comments and errors for a whole file and eleven unusual or damaged ones |
+| yara, rz-libyara a4c4ead with yara a7f351a and openssl 3.5.10 | `yaral` and `yarad` search a file with rules, `yaraM` lists the matches, `yaras`, `yaram` and `yarac` make a rule out of the open file | LGPL-3.0-only, yara BSD-3-Clause, openssl Apache-2.0 | equal matches, flags, values of the modules `pe`, `elf`, `macho`, `dex`, `dotnet`, `hash`, `math` and `string`, made rules and errors on twelve files, and equal values of all modules on the 37 test files of yara itself |
 | zpu, rizin-extras b758e6b | the processor `zpu` | LGPL-3.0-only | equal in `pi pd pdj aoj af afbj pdfj agf`, on random bytes and on code, with both byte orders |
 
 two plugins of the catalog cannot run in a browser: rz-frida attaches to running programs (`plugin/rizin` opens a device of Frida), and rz-silhouette asks a server over a connection of its own (`src/sil_client.c`). their commands say so.
 
-`build_plugins.py` fetches each commit, applies `patches/plugins/<name>/`, runs what a plugin generates on this computer, and compiles it with the flags of rizin's own core. `rz_lib` opens the linked plugins where it looks for the ones on disk, so `-N` and `L` treat them alike.
+rz-libswift is left out for its answers. Rizin has a Swift demangler of its own now, and a loaded plugin takes its place. of 22,933 names, from the tests of Apple and of both demanglers with damaged ones among them, the plugin knows none that Rizin does not know, misses 176, writes 17 differently and ends the program at one.
+
+`build_plugins.py` fetches each commit, applies `patches/plugins/<name>/`, runs what a plugin generates on this computer, and compiles it with the flags of rizin's own core. `rz_lib` opens the linked plugins where it looks for the ones on disk, so `-N` and `L` treat them alike. `libraries` of a plugin come out of their own build with the same compiler. what is marked `later` lies in `data/` as a file of its own and is linked at the first call into it: jsdec, and yara with openssl, 5.4 MB that nobody loads without using them. rizin has functions named `SHA256_Init` and the like of its own, so those of openssl get another name.
 
 `./build.sh --stock` leaves them out and writes `dist-stock`. that package is only there to compare with the official program, nothing of it is published. `./build.sh --native` builds the reference twice from one source: `reference/bin` is the official program, `reference/full/bin` has the plugins too.
+
+#### Licenses
+
+`LICENSES.txt` in the package has every text. for each license: what it asks when the package is passed on, and how the package does it.
+
+| license | what has it | what it asks | here |
+|---|---|---|---|
+| LGPL-3.0-only | Rizin, jaguar-gpu, kvx, mc7, rz-retdec, svd, zpu | the text, the source, and that a person can build the program with a changed library | the manifest names every commit, `patches/` every change, `build.sh` builds the same bytes from them |
+| BSD-3-Clause, MIT, NCSA, Apache-2.0 | jsdec, quickjs-ng, yxml, rz-goresym, GoReSym, go, retdec with llvm, capstone, yara and openssl | the notice and the text | `LICENSES.txt` |
+| GPL-2.0-or-later, GPL | the instruction table of kvx, the part of keystone that is linked into the engine | the whole program that has it is passed on under the GPL, with its source | the programs of the package are passed on under GPL-3.0, which LGPL-3.0 allows. nothing of the package without plugins needs that |
+| GPL-2.0-only | the engine of keystone | the same, and no code under GPL-3.0 in one program with it. its exception for free software allows LGPL-3.0, but no other work under the GPL | a program of its own, `keystone.wasm`. it has its own memory, takes a line of text and returns bytes |
 
 ### A plugin of your own
 
@@ -113,14 +130,17 @@ The signature database of the official release, 76 files with 49.8 MB, belongs t
 
 In Node the module reads `data/` beside its script. Everywhere else, and where the digest has to be checked, give the module the function `readLater(digest, name, bytes)`. It returns the file as a `Uint8Array` before it ends, for example from a synchronous request in a worker. When it throws, Rizin reports the file and goes on without it. On the site, a folder of `engine/` finds the files in `engine/data/`, which all engines share.
 
-An analysis of a small program takes longer with signatures, natively and here. Median of five `aaa` without and with them:
+An analysis of a small program takes longer with signatures. Natively each file is built into a whole tree. The package reads the same files but keeps only the patterns that fit a function of the program (`patches/signature-memory.patch`), so the additional time and memory are smaller. The names are the same. Median of five `aaa` without and with them, in the page from opening to the end, with the peak memory of the whole browser:
 
-| Sample | Native | Memory | Package in Node | Memory | From opening to the end in Chromium |
-|---|---|---|---|---|---|
-| `tiny` (ELF x86-64) | 0.05 s, 1.07 s | 13 MB, 239 MB | 0.47 s, 1.07 s | 251 MB, 340 MB | 0.40 s, 0.97 s |
-| `pe64.exe` | 0.16 s, 2.61 s | 18 MB, 172 MB | 0.55 s, 1.99 s | 249 MB, 320 MB | 0.71 s, 2.13 s |
+| Sample | Native | Memory | Chromium | Memory | Firefox | Memory |
+|---|---|---|---|---|---|---|
+| `tiny` (ELF x86-64) | 0.05 s, 1.07 s | 13 MB, 239 MB | 0.41 s, 0.47 s | 721 MiB, 696 MiB | 0.49 s, 0.57 s | 906 MiB, 955 MiB |
+| `pe64.exe` | 0.16 s, 2.61 s | 18 MB, 172 MB | 0.66 s, 0.90 s | 760 MiB, 745 MiB | 0.85 s, 1.15 s | 927 MiB, 1,017 MiB |
+| `pe32.exe` | | | 0.65 s, 0.94 s | 762 MiB, 767 MiB | 0.84 s, 1.16 s | 994 MiB, 1,007 MiB |
 
-In the page, the peak memory of the whole browser for these two and `pe32.exe` rises by 7 to 53 MiB in Chromium (from 736 to 789 MiB for `tiny`) and by 92 to 153 MiB in Firefox (from 890 to 1,043 MiB for `tiny`), median of five.
+In Node, median of seven, `tiny` takes 0.29 s without and 0.35 s with signatures, `pe64.exe` 0.32 s and 0.52 s, with 259 MB and 265 MB of memory at most.
+
+What remains is reading, unpacking and checking the files.
 
 `package_data.py` makes a pack of your own files. RzWeb and its MCP server apply the pack to a project on request. The license of the files is yours to check and to name.
 

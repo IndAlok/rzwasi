@@ -15,24 +15,24 @@ from plugin_kit import KIT, SOURCES as KIT_SOURCES, write_kit
 
 ROOT = Path(__file__).resolve().parent
 # gittip is the source commit that every program prints as part of its version.
-DATA = {"types", "syscall", "opcodes", "reg", "arch", "asm", "format", "flag", "cons", "magic", "fortunes", "hud", "sigdb", "ghidra", "plugins", "gittip"}
+DATA = {"types", "syscall", "opcodes", "reg", "arch", "asm", "format", "flag", "cons", "magic", "fortunes", "hud", "sigdb", "ghidra", "retdec", "plugins", "gittip"}
 # what each program reads.
 TOOL_DATA = {
     "rizin": DATA,
-    "rz-asm": DATA - {"cons", "format", "magic", "fortunes", "hud", "sigdb"},
+    "rz-asm": DATA - {"cons", "format", "magic", "fortunes", "hud", "sigdb", "retdec"},
     "rz-ax": {"gittip"},
-    "rz-bin": DATA - {"cons", "fortunes", "hud", "sigdb", "ghidra", "plugins"},
-    "rz-diff": DATA - {"cons", "fortunes", "hud"},
-    "rz-find": {"magic", "ghidra", "plugins", "gittip"},
+    "rz-bin": DATA - {"cons", "fortunes", "hud", "sigdb", "ghidra", "retdec", "plugins"},
+    "rz-diff": DATA - {"cons", "fortunes", "hud", "retdec"},
+    "rz-find": {"magic", "ghidra", "retdec", "plugins", "gittip"},
     "rz-hash": {"gittip"},
 }
 # these lie beside the programs under their digest and are read when rizin opens them. the module has the start of each, which names it in lists.
-LATER = re.compile(r'sigdb/|plugins/|ghidra/(?!.*\.ldefs$)')
+LATER = re.compile(r'sigdb/|plugins/|retdec/|ghidra/(?!.*\.ldefs$)')
 LATER_FOLDER = 'data'
 LATER_START = 384
 LICENSES = 'LICENSES.txt'
 LIBRARIES = ('compiler-rt', 'libcxx', 'libcxxabi', 'libunwind')
-LICENSE_NAME = re.compile(r'(copying|copyright|licen[cs]e|notice)(?!.*\.(sh|jinja2)$)', re.I)
+LICENSE_NAME = re.compile(r'(copying|copyright|licen[cs]e|notice|exceptions-client)(?!.*\.(sh|jinja2)$)', re.I)
 # the data travels in a section of the module: the names and sizes as json, then the files. a file for later has its digest and whole size too.
 DATA_SECTION = 'rizin-data'
 # emscripten reads preRun in both node and the browser worker.

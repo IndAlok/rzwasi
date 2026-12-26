@@ -20,10 +20,14 @@ static RzCmdStatus letters(RzCore *core, int argc, const char **argv) {
 static const RzCmdDescArg args[] = { { .name = "word", .type = RZ_CMD_ARG_TYPE_STRING }, { 0 } };
 static const RzCmdDescHelp help = { .summary = "Count letters", .args = args };
 
-static bool start(RzCore *core, void **) {
-	return rz_cmd_desc_argv_new(core->rcmd, rz_cmd_get_root(core->rcmd), "letters", letters, &help);
+static bool start(RzCore *core, void **command) {
+	return (*command = rz_core_plugin_cmd_desc_argv_new(core, "letters", letters, &help));
 }
 
-static RzCorePlugin plugin = { .name = "letters", .desc = "An example in c++", .license = "MIT", .author = "you", .version = "1.0", .init = start };
+static bool stop(RzCore *core, void *command) {
+	return rz_core_plugin_cmd_desc_remove(core, static_cast<RzCmdDesc *>(command));
+}
+
+static RzCorePlugin plugin = { .name = "letters", .desc = "An example in c++", .license = "MIT", .author = "you", .version = "1.0", .init = start, .fini = stop };
 
 extern "C" RZ_API RzLibStruct rizin_plugin = { .type = RZ_LIB_TYPE_CORE, .data = &plugin, .version = RZ_VERSION };

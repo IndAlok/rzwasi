@@ -6,7 +6,7 @@ this folder has the headers of the rizin beside it, the options for the compiler
 2. in this folder: `emcc @options hello.c -o hello.so`
 3. add `hello.so` in the settings of the page, or start the local server with `--plugin hello.so`. then every file opens with it. `hello you` answers.
 
-for one session only: attach the file to the project and type `L hello.so`.
+for one session only: attach the file to the project and type `L hello.so`. `L- hello.so` unloads it: `fini` in the source has to remove what `init` added.
 
 a plugin with several files names all of them, `emcc @options one.c two.c -o name.so`. c++ needs its libraries in the form for plugins, once: `embuilder build --pic libcompiler_rt libc++-except libc++abi-except libunwind-except`. then the options of `options-cxx` come along: `em++ @options @options-cxx letters.cpp -o letters.so`, the second example.
 
