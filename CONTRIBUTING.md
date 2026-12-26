@@ -47,8 +47,6 @@ Key pieces:
 ./setup.sh install           # one-time: fetch + activate emsdk 3.1.50
 source ~/.emsdk/emsdk_env.sh  # put emcc on PATH
 ./build.sh                   # build the pinned Rizin commit
-# Optional experimental decompiler:
-ENABLE_JSDEC=1 ./build.sh
 ```
 
 Then point RzWeb at your local `dist/rizin.js` to test end-to-end.
@@ -60,7 +58,7 @@ Then point RzWeb at your local `dist/rizin.js` to test end-to-end.
 - A full `./build.sh` completes and the artifact loads in RzWeb.
 - New C exports are in `session-abi.json`, and `python3 package_runtime.py --abi-table` gives the table in the README.
 
-CI builds the stock and the jsdec package on every PR, checks both and compares every answer with a native
+CI builds the package and one without plugins on every PR, checks both and compares every answer with a native
 build of the same commit. The reports of a run are in its artifacts for 14 days. Only a push to `main` or a tag publishes.
 
 ## Reporting security issues

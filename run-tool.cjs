@@ -39,7 +39,13 @@ async function run([directory, tool, ...args]) {
   }
   const mod = require(path.join(root, tool + '.js'));
   const { flush, ...streams } = output();
-  Object.assign(mod, streams);
+  Object.assign(mod, streams, {
+    readLater(digest) {
+      const bytes = fs.readFileSync(path.join(root, 'data', digest));
+      if (createHash('sha256').update(bytes).digest('hex') !== digest) throw new Error('Asset mismatch: data/' + digest);
+      return bytes;
+    },
+  });
   if (!mod.calledRun) await new Promise(done => { mod.onRuntimeInitialized = done; });
   mod.FS.mkdir('/input');
   const staged = [];
