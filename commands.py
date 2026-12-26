@@ -37,9 +37,9 @@ SKIPPED = {
     'can run without end or for minutes': r'B|(/mb|aaaa)$|ae(c|s[os]?u|zsu)',
 }
 # the first two leave the pinned native release with broken lists and the next ones can give a function a wrong name, so
-# commands after them would differ too. then come one that leaves little of a function, an empty map over the program, and
-# a mask for all writes.
-ALONE = re.compile('(fa|afbet|afs.*|afu|om|wm)$')
+# commands after them would differ too, as they would after those that only the package carries out. then come one that
+# leaves little of a function, an empty map over the program, and a mask for all writes.
+ALONE = re.compile('(fa|afbet|afs.*|aad|aafe|aef|afbe|afu|om|wm)$')
 # these take away or move what the others show.
 LATE = ('afva', 'avgd', 'avgm', 'fR', 'oma', 'omm')
 SKIP = re.compile('|'.join(f'(?:{pattern})' for pattern in SKIPPED.values()))
@@ -50,7 +50,7 @@ MODE = re.compile(r' \((JSON|quiet|quietest|sdb|verbose|verbose JSON|table|graph
 SETUP = '; '.join([
     'aaa', 'e io.cache=true', 'CC note one @ entry0', 'f+ flag_one 4 @ entry0', 'm+ mark_one entry0+8 note', 'ahi 10 @ entry0',
     'Cd 4 @ entry0+0x40', 'Ch 4 @ entry0+0x50', 'td "struct pair_s { int a; int b; };"', 'td "enum hue_e { red = 1 };"', 'pfn point dd',
-    'fs search', 'fs extra', 'f flag_two 8 @ entry0+0x60', 'fs *', 's entry0'])
+    'fss+ search', 'fss+ extra', 'f flag_two 8 @ entry0+0x60', 'fss-', 'fss-', 's entry0'])
 WORDS = [('instr', 'nop'), ('reg', 'rax'), ('hex', '9090'), ('type', 'int'), ('enum', 'hue_e'), ('var', 'var_ch'),
          ('comment', 'hello'), ('flag', 'flag_one'), ('size', '0x10'), ('len', '0x10'), ('bits', '32'), ('addr', 'entry0'),
          ('offset', 'entry0'), ('value', '0x10'), ('regex', 'main'), ('cc', 'amd64'), ('format', 'xx'), ('struct', 'pair_s'),

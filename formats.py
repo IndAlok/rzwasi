@@ -138,29 +138,6 @@ def parts_elf():
     return elf_program(code, b'one program in several parts\0', pack('<8i', 7, 0, 0, 0, 4, 5, 6, 7), [('numbers', 0x11, 3, 0x401350, 32)])
 
 
-def core_dump():
-    """what linux writes when functions.elf is ended by a signal in choose: registers, the files in memory, the writable data and the stack."""
-    program, stack = functions_elf(), 0x7ffc00001000
-    # r15 r14 r13 r12 rbp rbx r11 r10 r9 r8 rax rcx rdx rsi rdi orig_rax rip cs eflags rsp ss fs_base gs_base ds es fs gs
-    registers = pack('<27Q', 15, 14, 13, 12, stack + 0xe0, 0, 0x246, 10, 9, 8, 0x400300, 0x400241, 2, 0x401350, 3, 2**64 - 1, 0x400258, 0x33, 0x10246,
-                     stack + 0xb8, 0x2b, 0, 0, 0, 0, 0, 0)
-    status = pack('<3IHH2Q4I', 11, 0, 0, 11, 0, 0, 0, 77, 1, 77, 77) + bytes(64) + registers + bytes(8)
-    process = pack('<4BIQ2I4I16s80s', 0, ord('R'), 0, 0, 4, 0x400600, 1000, 1000, 77, 1, 77, 77, b'functions.elf', b'./functions.elf 8')
-    mapped = pack('<8Q', 2, 0x1000, 0x400000, 0x401000, 0, 0x401000, 0x402000, 0) + b'/samples/functions.elf\0' * 2
-    notes = b''
-    for kind, body in [(1, status), (3, process), (6, pack('<4Q', 9, 0x400200, 0, 0)), (0x46494c45, mapped)]:
-        notes += pack('<3I8s', 5, len(body), kind, b'CORE') + body + bytes(-len(body) % 4)
-    frames = bytearray(0x200)
-    pack_into('<Q', frames, 0xb8, 0x400225)
-    pack_into('<4i2Q', frames, 0xd0, 0, 8, 3, 21, 0, 0x400040)
-    segments = [(4, 4, 0, notes), (1, 5, 0x400000, program[:0x350]), (1, 6, 0x401350, program[0x350:0x370]), (1, 6, stack, bytes(frames))]
-    head, at = pack('<16sHHIQQQIHHHHHH', b'\x7fELF\2\1\1', 4, 62, 1, 0, 64, 0, 0, 64, 56, len(segments), 0, 0, 0), 64 + 56 * len(segments)
-    for kind, flags, address, body in segments:
-        head += pack('<IIQQQQQQ', kind, flags, at, address, 0, len(body), len(body) if address else 0, 1)
-        at += len(body)
-    return head + b''.join(body for *_, body in segments)
-
-
 def elf_program(code, constants, data, others):
     """code holds the bytes of each function. others are the symbols of the constants at 0x400300 and of the data at 0x401350."""
     image, symbols, at = bytearray(0x370), [], 0x200
@@ -172,26 +149,80 @@ def elf_program(code, constants, data, others):
     image[0x300:0x300 + len(constants)] = constants
     image[0x350:] = data
     symbols += others
+    # name, flags, address, offset, size, alignment
+    sections = [('.text', 6, 0x400200, 0x200, 0xb0, 16), ('.rodata', 2, 0x400300, 0x300, 0x50, 16), ('.data', 3, 0x401350, 0x350, 0x20, 16)]
+    return elf_file(image, 0x400200, [(5, 0, 0x400000, 0x350), (6, 0x350, 0x401350, 0x20)], sections, symbols)
+
+
+def elf_file(image, entry, segments, sections, symbols):
+    """a 64-bit intel program from the bytes of its segments. the headers fill the start of the image, the tables follow it."""
     names = b'\0' + b''.join(name.encode() + b'\0' for name, *_ in symbols)
     table = bytes(24) + b''.join(pack('<IBBHQQ', names.index(b'\0' + name.encode() + b'\0') + 1, kind, 0, section, value, size)
                                  for name, kind, section, value, size in symbols)
-    titles = b'\0.text\0.rodata\0.data\0.symtab\0.strtab\0.shstrtab\0'
+    titles = b'\0' + b''.join(name.encode() + b'\0' for name, *_ in sections) + b'.symtab\0.strtab\0.shstrtab\0'
+    count, end = len(sections), len(image)
     # name, type, flags, address, offset, size, link, info, alignment, entry size
-    end = len(image)
-    sections = [('.text', 1, 6, 0x400200, 0x200, 0xb0, 0, 0, 16, 0), ('.rodata', 1, 2, 0x400300, 0x300, 0x50, 0, 0, 16, 0),
-                ('.data', 1, 3, 0x401350, 0x350, 0x20, 0, 0, 16, 0), ('.symtab', 2, 0, 0, end, len(table), 5, 1, 8, 24),
-                ('.strtab', 3, 0, 0, end + len(table), len(names), 0, 0, 1, 0),
-                ('.shstrtab', 3, 0, 0, end + len(table) + len(names), len(titles), 0, 0, 1, 0)]
+    sections = [(name, 1, flags, address, offset, size, 0, 0, alignment, 0) for name, flags, address, offset, size, alignment in sections]
+    sections += [('.symtab', 2, 0, 0, end, len(table), count + 2, 1, 8, 24), ('.strtab', 3, 0, 0, end + len(table), len(names), 0, 0, 1, 0),
+                 ('.shstrtab', 3, 0, 0, end + len(table) + len(names), len(titles), 0, 0, 1, 0)]
     image += table + names + titles
     image += bytes(-len(image) % 8)
-    pack_into('<16sHHIQQQIHHHHHH', image, 0, b'\x7fELF\2\1\1', 2, 62, 1, 0x400200, 64, len(image), 0, 64, 56, 2, 64, 7, 6)
-    pack_into('<IIQQQQQQ', image, 64, 1, 5, 0, 0x400000, 0x400000, 0x350, 0x350, 0x1000)
-    pack_into('<IIQQQQQQ', image, 120, 1, 6, 0x350, 0x401350, 0x401350, 0x20, 0x20, 0x1000)
+    pack_into('<16sHHIQQQIHHHHHH', image, 0, b'\x7fELF\2\1\1', 2, 62, 1, entry, 64, len(image), 0, 64, 56, len(segments), 64, count + 4, count + 3)
+    for number, (flags, offset, address, size) in enumerate(segments):
+        pack_into('<IIQQQQQQ', image, 64 + 56 * number, 1, flags, offset, address, address, size, size, 0x1000)
     image += bytes(64)
-    for name, kind, flags, address, offset, size, link, info, alignment, entry in sections:
+    for name, kind, flags, address, offset, size, link, info, alignment, entry_size in sections:
         image += pack('<IIQQQQIIQQ', titles.index(b'\0' + name.encode() + b'\0') + 1, kind, flags, address, offset, size, link, info,
-                      alignment, entry)
+                      alignment, entry_size)
     return bytes(image)
+
+
+def placed_elf(parts, symbols):
+    """a program of one segment. parts hold the name, the flags, the address and the bytes of each section, the first one starts it."""
+    image, sections = bytearray(max(address + len(data) for _, _, address, data in parts) - 0x400000), []
+    for name, flags, address, data in parts:
+        image[address - 0x400000:address - 0x400000 + len(data)] = data
+        sections.append((name, flags, address, address - 0x400000, len(data), 8))
+    return elf_file(image, parts[0][2], [(7, 0, 0x400000, len(image))], sections, symbols)
+
+
+def virtual_elf():
+    """a c++ program without a library. main makes a dog with new and calls speak through its table of virtual functions."""
+    code = bytes.fromhex(
+        '554889e548897df8b8100340005dc390554889e548897df88975f4ba08034000488b45f8488910488b45f88b55f4895008905dc3554889e548897df8488b45f8'
+        '8b40085dc390554889e54883ec1048897df88975f4488b45f88b55f489d64889c7e8aaffffffbaf0024000488b45f848891090c9c390554889e548897df8488b'
+        '45f88b500889d0c1e00329d05dc3554889e5534883ec18bf10000000e85fffffff4889c3be030000004889dfe895ffffff48895de8488b45e8488b00488b1048'
+        '8b45e84889c7ffd290488b5df8c9c3')
+    functions = [('_Znwm', 0x400200, 15), ('_ZN6AnimalC1Ei', 0x400210, 36), ('_ZN6Animal5speakEv', 0x400234, 17), ('_ZN3DogC1Ei', 0x400246, 47),
+                 ('_ZN3Dog5speakEv', 0x400276, 24), ('main', 0x40028e, 65)]
+    return placed_elf([('.text', 6, 0x400200, code), ('.rodata', 2, 0x4002e0, pack('<6Q', 0, 0, 0x400276, 0, 0, 0x400234)), ('.data', 3, 0x400310, bytes(16))],
+                      [(name, 0x12, 1, address, size) for name, address, size in functions])
+
+
+def go_elf():
+    """a program with the table of functions that go 1.16 writes, and a text that code reads with its length."""
+    code = bytes.fromhex('eb0e' + '90' * 14 + '554889e5e8070000005dc3' + '90' * 5 + '488d05d9000000bb05000000c3')
+    names = b'main.main\0strings.Second\0'
+    # the places of the names, the units, the files, the lines and the functions in the table.
+    table = pack('<IBBBB7Q', 0xfffffffa, 0, 0, 1, 8, 2, 1, 64, 92, 96, 100, 104) + names.ljust(40, b'\0')
+    table += pack('<5Q', 0x400210, 40, 0x400220, 64, 0x400240) + pack('<Q4I', 0x400210, 0, 0, 0, 0) + pack('<Q4I', 0x400220, 10, 0, 0, 0) + bytes(56)
+    return placed_elf([('.text', 6, 0x400200, code), ('.rodata', 2, 0x400300, b'helloworld'), ('.gopclntab', 2, 0x400310, table)],
+                      [('_start', 0x12, 1, 0x400200, 2)])
+
+
+def selector_elf():
+    """a class of objective-c with one method, and the stub that sends its selector, in the sections of a mac program."""
+    send = lambda at, jump: b'\x48\x8b\x35' + pack('<i', 0x400340 - at - 7) + jump + pack('<i', 0x400350 - at - 13)
+    code = send(0x400200, b'\xff\x15') + b'\xc3\x90\x90' + bytes.fromhex('b807000000c3')
+    words = b'answer:\0i16@0:8\0Oracle\0'
+    selector, types, name = 0x400300, 0x400308, 0x400310
+    methods = pack('<2I3Q', 24, 1, selector, types, 0x400210)
+    return placed_elf([('.text', 6, 0x400200, code), ('0.__DATA.__objc_stubs', 6, 0x400220, send(0x400220, b'\xff\x25')),
+                       ('0.__DATA.__objc_methname', 2, 0x400300, words), ('0.__DATA.__objc_selrefs', 3, 0x400340, pack('<2Q', selector, 0)),
+                       ('.got', 3, 0x400350, bytes(8)),
+                       ('0.__DATA.__objc_const', 3, 0x400360, methods + pack('<4I7Q', 0, 0, 0, 0, 0, name, 0x400360, 0, 0, 0, 0)),
+                       ('0.__DATA.__objc_data', 3, 0x4003d0, pack('<10Q', 0, 0, 0, 0, 0x400380, 0, 0, 0, 0, 0))],
+                      [('_start', 0x12, 1, 0x400200, 14), ('answer', 0x12, 1, 0x400210, 6)])
 
 
 def record(kind, body):
@@ -508,7 +539,6 @@ WRITTEN = {
     'strings.wasm': strings_module,
     'functions.elf': functions_elf,
     'parts.elf': parts_elf,
-    'stopped.core': core_dump,
     'dos.exe': dos_program,
     'windows16.exe': windows16_program,
     'dos.obj': dos_object,

@@ -77,7 +77,7 @@ node smoke.cjs dist "$sample"
 rm "$sample"
 ```
 
-to compare your own files with the [native reference](#native-reference), build the [session adapter](#native-session-adapter) and run `python3 compare.py /path/to/native/bin/rizin dist sample1 sample2`. it prints one JSON line for each report, then the counts of each file and every difference. a difference or an engine that stops makes it fail. a program with debug information is best compared where its sources are missing: native shows their lines, a package cannot see them. the output says when that happened.
+to compare your own files with the [native reference](#native-reference), build the [session adapter](#native-session-adapter) and run `python3 compare.py /path/to/native/bin/rizin dist sample1 sample2`. it prints one JSON line for each report, then the counts of each file and every difference. a difference or an engine that stops makes it fail.
 
 The session opens at the CLI entry point. Files without architecture metadata start with the Linux reference default of x86-64. Check the target settings for raw inputs.
 
@@ -308,7 +308,7 @@ the resource check requires the same filenames and bytes under arch, asm, cons, 
 
 `fixtures.py` makes small programs, objects and data files. some are written byte by byte and are the same everywhere. the others depend on a compiler, so the manifest records the versions that made them.
 
-`python3 programs.py DIR` builds the samples that the tests of RzWeb share: C++ classes and templates, C data layouts, variables with debug information and a Windows program with version strings. the pinned release loses types of C++ when it opens a project, and ends at `aflj` on `templates`. there each record has to be what it showed before saving or after opening, and the saved project has to come back unchanged.
+`python3 programs.py DIR` builds the samples that the tests of RzWeb share: C++ classes and templates, C data layouts, variables with debug information and a Windows program with version strings. a project of the C++ samples is not compared, because the pinned release ends or loses their types when it opens one.
 
 the manifest has the source, the license and the facts of each sample. the facts are the architecture, bits, byte order, entry and function names that the source states. they are written down in `fixtures.py` before an engine reads the file.
 
@@ -319,7 +319,7 @@ every answer is compared byte for byte with the one of the official program. `--
 | `reports` | the packaged program (`matrix`), a browser session (`session`) and the native adapter (`adapter`). they answer the same reports as text and JSON on opening, after `aa`, `aaa`, `aaaa` and another `aaa`, with searches, charts and every function. on some files also what an analysis says while it runs (`progress`), and for one WebAssembly file whether the browser finds the functions and instructions that were written into it (`known`) |
 | `facts` | the stated facts against each engine, because both can agree on something wrong. it runs with `reports` |
 | `targets` | random bytes, decoded for every architecture, width, byte order and processor. it runs with `reports` |
-| `plugins` | every hash on five ranges, every cipher and encoding with a key, both ways, known, long and broken names for every demangler, and every parser of pseudo code on random bytes and on the first functions of each sample. every assembler gets the instructions that its disassembler reads from random bytes. every way to open a source (`ihex://`, `zip://` and the others) is read, changed and read again, and the ones that need a network or a process have to refuse. it runs with `reports`. `plugins.py` has the questions, and `facts` compares each engine with the examples of the standards and with the checksums of python |
+| `plugins` | every hash on five ranges, every cipher and encoding with a key, both ways, known, long and broken names for every demangler, and every parser of pseudo code on random bytes and on the first functions of each sample. every way to open a source (`ihex://`, `zip://` and the others) is read, changed and read again, and the ones that need a network or a process have to refuse. it runs with `reports`. `plugins.py` has the questions, and `facts` compares each engine with the examples of the standards and with the checksums of python |
 | `edits` | names, comments, flags, marks, types, hints, variables and references set by hand, the reports that show them, the saved project and the same reports after loading it |
 | `resume` | a project saved after `aa`, loaded again and analyzed further |
 | `debug` | debug information with full source paths, of a file opened at another base, and after a command that crashes the pinned release |
@@ -340,7 +340,7 @@ commands whose effect only shows in a prepared session have one in `scenes.py`: 
 | `unavailable` | neither prints anything, or only that there is nothing to show |
 | `different` | anything else. the row names the first difference, and the run fails |
 
-each reason in `expected.json` has an `owner`, which is the patch behind it, the `browser` or the pinned `release`, and a `review`, the Rizin version to look at it again. `matrix.py --baseline` names the reasons that are due and the ones that no report needs any more. `matrix.py --tables` writes `differences.csv` with the place and both values of every accepted difference. add an entry with `owner`, `review` and `answers` before you record its answers with `--accept`.
+each reason in `expected.json` has an `owner`, which is the patch behind it, the `browser` or the pinned `release`, and a `review`, the Rizin version to look at it again. `matrix.py --baseline` names the reasons that are due and the ones that no report needs any more. `matrix.py --tables` writes `differences.csv` with the place and both values of every accepted difference. add an entry with `owner`, `review` and `answers` before you record its answers with `--accept`. answers under the sample `*` hold for every sample that has none of its own.
 
 `matrix.py` fails if a report that has data in `baseline.json` is missing or empty, if the browser runs a debugger command that it refused, or if a function has no listing or graph. digests of compiled samples count only if the same tools made them. after a wanted change, write the file again with `--write-baseline baseline.json`. `--accept 'the reason' 'pattern'` records the new answers of the stock package on the files that need no compiler.
 
@@ -378,18 +378,6 @@ RZWEB_PATCHED="$PWD/patched" ./test-profile.sh "$native_bin/rizin" dist reports
 
 `compare.py --patched` and `commands.py --patched` take `patched/bin/rizin` instead of the official program and expect no recorded answers. name the suites with `--suite`, as `test-profile.sh` does, because `kinds` has rows of its own file. `matrix.py --patched` reads their rows and fills the column `cause` of `differences.csv`. it fails when a cause is not the `owner` in `expected.json`, or when the patches change an answer natively that the package has like the release.
 
-### Damaged files and senseless input
-
-`fuzz/all.sh` builds the patched sources with the address sanitizer of clang and libfuzzer, then changes small files and texts for each reader of the engine: file formats, pdb, projects, signatures, magic files, certificates, packed data, names, regular expressions, databases, c types, esil, instructions of every processor, `pf` formats and command lines. it needs a linux without anything of value, because the readers get random commands.
-
-```sh
-OUT=$PWD/out RZWEB_FIXTURES=$PWD/fixtures RZWEB_CONTAINERS=$PWD/containers fuzz/all.sh 3600 bin pdb
-```
-
-`out/report.txt` has the faults by their place in the sources, each with its smallest input in `out/<reader>`. with `COVER=1`, `coverage.txt` says how much of each source file the inputs reach. the inputs of `fuzz/found` once ended an engine and run first. [this workflow](.github/workflows/fuzz.yml) does it every week and starts from the inputs of the week before.
-
-`fuzz/asked.sh` asks the package and native Rizin for the same sessions: `commands` gives senseless arguments to every command, `orders` mixes them, every other time in a file opened for writing, and `options` starts the packaged programs with random options. it reports a session that ended, a command that did not stop, a second answer that differs from the first and an answer that differs from the native one.
-
 ### The package without its databases
 
 `compare.py --bare` and `commands.py --bare` ask the packaged engine after its databases were taken out. `matrix.py --bare ROWS --tables DIR` puts both next to each other in `side-by-side.csv`: how many answers are the same as in the official release, differ on purpose or differ, for each suite and for each command that is not the same everywhere. `RZWEB_WITHOUT_DATA=1` makes `test-profile.sh` do this.
@@ -420,11 +408,7 @@ Build the matching native session adapter first. Use the optional jsdec adapter 
 python3 verify_runtime.py dist --native-data "$native_bin/../share/rizin" --check-sources
 ```
 
-the report directory has the fixtures, a log of each part, the rows of `compare.py` and `commands.py`, a CSV table for each suite and an inventory bound to the SHA-256 of the runtime manifest. it ends with an error when an item is less than in the last release: gone, no longer verified or no longer partial. `changes.txt` and `changes` in the inventory list every difference. a loss that is meant, like a command that a new Rizin renamed, needs its key under `items` of a reason in `expected.json`, and a name there that is no longer needed is an error too.
-
-`released.json` has the state of the last release of each variant. after a release, write it with `python3 released.py reports/inventory.json jsdec-reports/inventory.json`. it begins with the last packages of Rizin 0.9.1. set `RZWEB_PREVIOUS_INVENTORY` to another inventory to compare with that one.
-
-`python3 verify_runtime.py dist package.zip --inventory reports/inventory.json` puts the inventory into the package as `inventory.bin`, packed with gzip, about 200 KB. it is refused when it is about another manifest or has a regression. RzWeb and its servers read it from there. a package without it works, and they say that it has none.
+the report directory has the fixtures, a log of each part, the rows of `compare.py` and `commands.py`, a CSV table for each suite and an inventory bound to the SHA-256 of the runtime manifest. set `RZWEB_PREVIOUS_INVENTORY` to an earlier report to fail on anything that is no longer verified.
 
 the package with the decompiler is compared with the official program too. an answer that names the plug-in or its settings has to be the one of the jsdec adapter. four lists also name the user and folders of the browser, so they are in `expected.json` under `commands with jsdec`.
 

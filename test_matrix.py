@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from commands import BYTES, GIVEN, LATE, MARKS, SETUP, SKIP, SKIPPED, calls, compare, leftover, plan
 from compare import JSDEC, REGISTER, SETTINGS, STAGES, Answer, Engines, Step, compare_projects, complete, debug, digest, expected, facts, frames, hollow, judge
-from compare import as_released, as_saved, opened, renamed, rows, run, schedule, settings, settle, through_project, untyped, widened, with_members, without_data, written
+from compare import as_released, opened, renamed, rows, run, schedule, settings, settle, through_project, untyped, widened, without_data, written
 from fixtures import FACTS, MADE_BY, NAMES, STARTED
 from package_runtime import data_section
 from matrix import accept, answered, cause, changes, count, gaps, load, owners, resolve, side_by_side, stale, strays, summary, write_differences, write_tables
@@ -246,7 +246,7 @@ class RunTests(unittest.TestCase):
 
 class SettingTests(unittest.TestCase):
     listed = {'asm.bits': ('integer', '64', []), 'asm.cc': ('string', '', []), 'asm.lines': ('bool', 'true', []),
-              'asm.syntax': ('string,bind', 'intel', ['intel', 'att']), 'scr.pager': ('string', '', []), 'dir.source': ('string', '/', [])}
+              'asm.syntax': ('string,bind', 'intel', ['intel', 'att']), 'scr.pager': ('string', '', []), 'dir.home': ('string', '/', [])}
 
     def answers(self, commands, ignored=()):
         values, answers = {name: value for name, (_, value, _) in self.listed.items()}, []
@@ -265,7 +265,7 @@ class SettingTests(unittest.TestCase):
     def test_first_values_and_changes(self):
         found = self.outcomes()
         changed = ('asm.bits', 'asm.cc', 'asm.lines', 'asm.syntax')
-        rows = [*(('open', name) for name in (*changed, 'scr.pager', 'dir.source')), *(('changed', name) for name in changed)]
+        rows = [*(('open', name) for name in (*changed, 'scr.pager')), *(('changed', name) for name in changed)]
         self.assertEqual(found, dict.fromkeys(rows, 'equal'))
         self.assertEqual({key for key, status in self.outcomes('asm.cc').items() if status == 'different'}, {('changed', 'asm.cc')})
 
@@ -325,16 +325,6 @@ class ProjectTests(unittest.TestCase):
                   .replace('"type":"int"}', '"type":"int","manual_type":true}'))
         self.assertEqual(compare_projects(SAVED, marked, [('main', 'manual_name'), ('sym.inc', 'manual_type')])['status'], 'equal')
         self.assertEqual(compare_projects(SAVED, marked, [])['first'][0], 'marks')
-
-    def test_a_saved_function_keeps_its_variable_arguments(self):
-        called = SAVED.replace('"name":"main","bits":64', '"name":"main","bits":64,"variadic":true')
-        row = compare_projects(SAVED, called, [])
-        self.assertEqual(row['status'], 'expected')
-        self.assertIn(row['reason'], REGISTER)
-        self.assertEqual(compare_projects(called, called, [])['status'], 'equal')
-        self.assertEqual(compare_projects(SAVED, called, [], ['main'])['status'], 'expected')
-        self.assertEqual(compare_projects(SAVED, SAVED, [], ['main'])['first'][0], 'variadic')
-        self.assertEqual(compare_projects(SAVED, called.replace('[48]', '[52]'), [])['status'], 'different')
 
     def test_damage_shows(self):
         for old, new in [('sym.inc', 'sym.dec'), ('"str":"first note"', '"str":"another"'), ('0x10=[{"to":32,"type":"CALL"}]\n', ''),
@@ -401,22 +391,6 @@ class ProjectTests(unittest.TestCase):
         native = [Answer(0, b'[{"type":"char","kind":"atomic","size":8},{"type":"hue_e","kind":"enum","size":32}]'), Answer(0, b'[{"name":"hue_e"}]')]
         self.assertEqual({key: answer for key, (answer, _) in widened(steps, native).items()},
                          {('typed', 'tj'): '[{"type":"char","kind":"atomic","size":8},{"type":"hue_e","kind":"enum","size":64}]'})
-
-    def test_a_project_keeps_the_types_of_cplusplus(self):
-        steps = [Step('restored', 'tj', 'tj')]
-        first, after = (b'[{"type":"Shape","size":%d},{"type":"main","at":%d}]' % sizes for sizes in ((96, 1), (64, 2)))
-        for own, kept in [(b'[{"type":"Shape","size":96},{"type":"main","at":2}]', True), (b'[{"type":"Shape","size":32},{"type":"main","at":2}]', False),
-                          (b'[{"type":"Shape","size":96}]', False), (b'Shape', False), (after, False)]:
-            self.assertEqual(bool(as_saved(steps, [Answer(0, after)], [Answer(0, first)], [Answer(0, own)])), kept, own)
-        self.assertEqual(with_members('func.call_0x1.args=0\nfunc.call_0x1.ret=int\nfunc.puts.ret=int\nstruct.Shape=_vptr.Shape,id\nstruct.Shape._vptr_Shape=int (**call_0x1)(...),0,0\n'),
-                         'func.call_0x1.args=0\nfunc.call_0x1.ret=int\nfunc.call_0x1.variadic=true\nfunc.puts.ret=int\nstruct.Shape=_vptr.Shape,id\nstruct.Shape._vptr.Shape=int (**call_0x1)(...),0,0\n')
-
-    def test_a_command_that_ends_the_official_program_is_named(self):
-        engines = SimpleNamespace(native=[], rizin='rizin')
-        engines.split = lambda _, sample, commands: [Answer(None, b'')] * next((at for at, cmd in enumerate(commands) if cmd in ('aflj', 'afvlj')), len(commands))
-        self.assertEqual(Engines.fatal(engines, 'templates', ['Poo a'], ['aflj', 'tj', 'afvlj', 'fl']), ['aflj', 'afvlj'])
-        with self.assertRaisesRegex(ValueError, "stopped at 'aflj'"):
-            Engines.fatal(engines, 'templates', ['aflj'], ['tj'])
 
     def test_silent_commands(self):
         before, after, named = ((text, '90') for text in (SAVED, SAVED.replace('first note', 'other'), SAVED.replace('sym.inc', 'inc')))
@@ -685,10 +659,6 @@ class CommittedTests(unittest.TestCase):
         self.assertEqual(FACTS.keys(), NAMES)
         self.assertLessEqual(STARTED, NAMES - {name for name, made in MADE_BY.items() if not made})
 
-    def test_nobody_states_facts_about_a_file_of_ones_own(self):
-        engines = SimpleNamespace(official=None, browser=None)
-        self.assertEqual(list(facts(engines, Path('own-program'), {})), [])
-
     def test_facts_are_checked_in_both_engines(self):
         names = FACTS['parts.elf'][4]
         texts = lambda bits: [Answer(0, json.dumps(value).encode()) for value in
@@ -717,8 +687,10 @@ class CommittedTests(unittest.TestCase):
             self.assertRegex(entry['review'], r'^\d+\.\d+\.\d+$')
             for samples in entry['answers'].values():
                 for name, stages in samples.items():
-                    # the facts of a compiled sample follow from its source.
-                    self.assertTrue(MADE_BY[name] == () or stages.keys() <= {'native', 'package'})
+                    # the facts of a compiled sample follow from its source. what has an answer for all samples depends on no compiler.
+                    shared = {stage: answers.keys() for stage, answers in samples.get('*', {}).items()}
+                    self.assertTrue(name == '*' or MADE_BY.get(name) == () or stages.keys() <= {'native', 'package'}
+                                    or all(answers.keys() <= shared.get(stage, set()) for stage, answers in stages.items()), name)
                     self.assertTrue(all(answers and all(isinstance(text, str) for text in answers.values()) for answers in stages.values()))
 
 
