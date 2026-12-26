@@ -50,7 +50,7 @@ MODE = re.compile(r' \((JSON|quiet|quietest|sdb|verbose|verbose JSON|table|graph
 SETUP = '; '.join([
     'aaa', 'e io.cache=true', 'CC note one @ entry0', 'f+ flag_one 4 @ entry0', 'm+ mark_one entry0+8 note', 'ahi 10 @ entry0',
     'Cd 4 @ entry0+0x40', 'Ch 4 @ entry0+0x50', 'td "struct pair_s { int a; int b; };"', 'td "enum hue_e { red = 1 };"', 'pfn point dd',
-    'fs search', 'fs extra', 'f flag_two 8 @ entry0+0x60', 'fs *', 's entry0'])
+    'fss+ search', 'fss+ extra', 'f flag_two 8 @ entry0+0x60', 'fss-', 'fss-', 's entry0'])
 WORDS = [('instr', 'nop'), ('reg', 'rax'), ('hex', '9090'), ('type', 'int'), ('enum', 'hue_e'), ('var', 'var_ch'),
          ('comment', 'hello'), ('flag', 'flag_one'), ('size', '0x10'), ('len', '0x10'), ('bits', '32'), ('addr', 'entry0'),
          ('offset', 'entry0'), ('value', '0x10'), ('regex', 'main'), ('cc', 'amd64'), ('format', 'xx'), ('struct', 'pair_s'),
@@ -158,6 +158,12 @@ def leftover(native, browser, native_before, browser_before, patched=False):
     return dict(status='unavailable' if native == native_before else 'equal')
 
 
+def byte_lines(state):
+    """(project, bytes) with a line for each byte, so that the answer holds only what was written and none of the program around it."""
+    project, data = state
+    return project, '\n'.join(f'{at}: {pair}' for at, pair in enumerate(re.findall('..', data)))
+
+
 def compare(group, every, engines, sample, recorded):
     """one row for each call. without every, only the last project is saved and has a row of its own."""
     lines = [SETUP, *(call for call, _ in group)]
@@ -203,7 +209,7 @@ def compare(group, every, engines, sample, recorded):
                 known = written([listing[at].text]), 'The optional decompiler adds a plug-in and its settings'
             yield settle(row, *known)
         if not every:
-            yield dict(suite='commands', stage='aaa', cmd='Ps after ' + line, command='Ps', **leftover(*states[at], *states[0], engines.patched))
+            yield dict(suite='commands', stage='aaa', cmd='Ps after ' + line, command='Ps', **leftover(*map(byte_lines, (*states[at], *states[0])), engines.patched))
 
 
 REFUSALS = ('Live debugging is not available in this build.', 'Visual mode requires scr.interactive=true.',

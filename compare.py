@@ -300,6 +300,13 @@ def same_status(reference, answer):
     return None in (reference.status, answer.status) or reference.status == answer.status
 
 
+def ended(reference, answer):
+    """another status is part of the recorded answer, as in commands.py."""
+    if answer is None or same_status(reference, answer):
+        return reference, answer
+    return tuple(Answer(None, b'%d\n' % status + text) for status, text in (reference, answer))
+
+
 def fifteen_digits(text):
     """c libraries round the last digit of a logarithm differently, and rizin prints all 17 digits of a number."""
     return re.sub(rb'(?<![\w.])\d+\.\d{15,}(?:e[-+]?\d+)?', lambda number: b'%.15g' % float(number[0]), text)
@@ -974,7 +981,9 @@ def extensions(engines, sample, recorded):
         cut = lambda answers: [answer._replace(text=answer.text[:2]) if ' mod255 ' in step.command else answer
                                for step, answer in zip(steps, answers)]
         reference = engines.with_status(engines.official(sample, commands), sample, commands)
-        yield from rows('plugins', steps, cut(reference), cut(engines.browser(sample, commands)), recorded)
+        answers = cut(engines.browser(sample, commands))
+        answers += [None] * (len(steps) - len(answers))
+        yield from rows('plugins', steps, *zip(*map(ended, cut(reference), answers)), recorded)
 
 
 def sources(engines, sample, recorded):
@@ -1057,9 +1066,11 @@ def tally(counts):
 
 
 def expected(suite, sample, jsdec=False):
-    """the recorded answers for a sample, by stage and command. the package with the decompiler has some of its own."""
-    return {(stage, cmd): (answer, reason) for name in [suite, *[suite + ' with jsdec'] * jsdec] for reason, entry in REGISTER.items()
-            for stage, answers in entry['answers'].get(name, {}).get(sample.name, {}).items() for cmd, answer in answers.items()}
+    """the recorded answers for a sample, by stage and command. the ones under * hold for every sample without its own. the package
+    with the decompiler has some of its own."""
+    return {(stage, cmd): (answer, reason) for name in [suite, *[suite + ' with jsdec'] * jsdec] for owner in ('*', sample.name)
+            for reason, entry in REGISTER.items()
+            for stage, answers in entry['answers'].get(name, {}).get(owner, {}).items() for cmd, answer in answers.items()}
 
 
 def read_here(engines, sample):
