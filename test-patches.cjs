@@ -1,6 +1,6 @@
 // one check for each engine patch in patches/series, and for the session api. each fails on a runtime built without it.
 const { strict: assert } = require('node:assert');
-const { execFile, execFileSync } = require('node:child_process');
+const { execFile, execFileSync, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const { dirname, join, resolve } = require('node:path');
 const { constants, deflateRawSync, inflateRawSync } = require('node:zlib');
@@ -20,6 +20,7 @@ function engine(mod) {
   return {
     fs: mod.FS,
     own: () => mod.ownPlugins,
+    linked: () => mod.linkedPlugins,
     heap: () => mod.HEAPU8.length,
     // the memory at address 0 can be read and is zero, so reading through a null pointer goes unnoticed. 255 makes it trap.
     null(value) { mod.HEAPU8.fill(value, 0, 16); },
@@ -274,6 +275,26 @@ function lua(levels) {
   const start = [...Array(9).fill(0), 0, 2, 2, ...word(1), ...word(0x800026), ...word(0), ...word(0)];
   return Uint8Array.from([0x1b, 0x4c, 0x75, 0x61, 0x53, 0, 0x19, 0x93, 13, 10, 0x1a, 10, 4, 8, 4, 8, 8, 0x78, 0x56, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0x28, 0x77, 0x40, 1, ...times(levels, () => [...start, ...word(1)]), ...start, ...word(0), ...Array((levels + 1) * 12).fill(0)]);
+}
+
+// python 3.13: two functions with the same constants, a closure over two variables, and one more function.
+const sharedPython = Buffer.from(
+  '8w0NCgEAAACSrg9WYiwifuMAAAAAAAAAAAAAAAABAAAAAAAAAPMcAAAAlQBTABoAcgBTARoAcgFTAhoAcgJTAxoAcgNnBCkFYwEAAAAAAAAAAAAAAAQAAAADAAAA8xQAAACVAFUAUwEtBQAAUwJTA1MENAQkAKkF' +
+  'TmcAAAAAAAD4Py5sBQAAACMB3huvJjwrNBJsAwAAAAByC1QEAKkAqQHaAXhzAQAAACDaCXNoYXJlZC5wedoFc2NhbGVyCAAAAAEAAADzFgAAAIAA2AsMiHOJN5BD0BkusArQCzrQBDrzAAAAAGMBAAAAAAAAAAAA' +
+  'AAAEAAAAAwAAAPMUAAAAlQBVAFMBLQUAAFMCUwNTBDQEJAByAwAAAHIEAAAAcgUAAABzAQAAACByBwAAANoFYWdhaW5yDAAAAAUAAAByCQAAAHIKAAAAYwIAAAAAAAAAAAAAAAIAAAADAAAA8xgAAABeAF4BlQBV' +
+  'AFUBNAJTARoAaghuAlUCJAApAk5jAQAAAAAAAAAAAAAABAAAABMAAADzFgAAAD4ClQBUAVQCVQBTATsAAABTAjQEJAApA06+AgAAANoDb25l2gN0d2/5AAAAAAAAAAAAAAAAAAAEQHIEAAAAKQPaAWPaAWHaAWJz' +
+  'AwAAACCAgHIHAAAA2gVpbm5lctoUb3V0ZXIuPGxvY2Fscz4uaW5uZXIKAAAAcxcAAAD4gADYDxCQIZBRmC7RFSioJNAPLtAILnIKAAAAcgQAAAApA3IUAAAAchUAAAByFgAAAHMDAAAAYGAgcgcAAADaBW91dGVy' +
+  'chgAAAAJAAAAcw8AAAD5gAD2AgEFL/AGAAwRgExyCgAAAGMBAAAAAAAAAAAAAAAEAAAAAwAAAPMUAAAAlQBVAFMBOwAAAFMCUwNTBDQEJAApBU5yDwAAAHISAAAA9AIAAADDqXMCAAAAAAFyBAAAACkB2gFkcwEA' +
+  'AAAgcgcAAADaBGxhc3RyHAAAABAAAABzFgAAAIAA2AsMkA7RCx6gBKBkqEfQCzPQBDNyCgAAAE4pBHIIAAAAcgwAAAByGAAAAHIcAAAAcgQAAAByCgAAAHIHAAAA2gg8bW9kdWxlPnIdAAAAAQAAAHMZAAAA8AMB' +
+  'AQHyAgEBO/IIAQE78ggEARHzDgEBNHIKAAAA',
+  'base64');
+
+// python 3.8: one function for each entry of `functions`, all in the constants of the module. a number stands for the function with that index.
+function linkedPython(functions) {
+  const name = (flag) => [0x7a | flag, 1, 0x66];
+  const code = (constants, flag) => [0x63 | flag, ...Array(24).fill(0), 0x73, ...word(2), 0x53, 0, ...constants, ...times(4, () => [0x29, 0]), ...name(0), ...name(0), ...word(1), 0x73, ...word(0)];
+  const all = functions.map((constants) => code([0x28, ...word(constants.length), ...constants.flatMap((index) => [0x72, ...word(index)])], 0x80));
+  return Uint8Array.from([0x55, 13, 13, 10, ...Array(12).fill(0), ...code([0x28, ...word(all.length), ...all.flat()], 0)]);
 }
 
 // compiled python 3.8 with tuples inside each other as constant.
@@ -543,6 +564,59 @@ const powerpc = [
 ];
 
 // decompiles each piece as a function of its own. arguments that only get their names are left out.
+// a 32-bit elf for x86 with the tables that go 1.12 leaves in a program: functions, and structs with the offsets of their fields.
+function goProgram(functions, structs) {
+  const base = 0x10000, bytes = Buffer.alloc(0x2000), at = {};
+  let end = 0x80;
+  const put = (place, ...values) => values.forEach((value, i) => bytes.writeUInt32LE(value >>> 0, place + i * 4));
+  const take = (size) => { const place = end; end = (end + size + 15) & ~15; return place; };
+  const text = (words) => { const place = take(words.length + 1); bytes.write(words, place, 'latin1'); return place; };
+  const named = (words) => { const place = take(words.length + 3); bytes.set([0, words.length >> 8, words.length & 255], place); bytes.write(words, place + 3, 'latin1'); return place; };
+  bytes.write('\x7fELF\x01\x01\x01', 'latin1');
+  put(16, 0x30002, 1, base + 0x80, 52, 0x1f00, 0, 0x200034, 0x280001, 0x40005);
+  put(52, 1, 0, base, base, 0x1e00, 0x1e00, 7, 0x1000);
+  const code = take(functions.length * 16), stop = end;
+  for (let i = 0; i < functions.length; i++) bytes.set([0x31, 0xc0, 0xc3], code + i * 16);
+  text('go1.12.17');
+  const lines = take(0x400);
+  put(lines, 0xfffffffb, 0x04010000, functions.length);
+  functions.forEach((name, i) => {
+    const entry = 0x80 + i * 36, words = 0x200 + i * 64;
+    put(lines + 12 + i * 8, base + code + i * 16, entry);
+    put(lines + entry, base + code + i * 16, words);
+    bytes.write(name, lines + words, 'latin1');
+  });
+  put(lines + 12 + functions.length * 8, base + stop, 0x1f0);
+  put(lines + 0x1f0, 1);
+  const types = take(16);
+  const type = (kind, size, name, ...more) => {
+    const place = take(32 + more.length * 4);
+    put(place, size, 0, 0, (kind << 24) | 4, 0, 0, named(name) - types, 0, ...more);
+    return place;
+  };
+  Object.assign(at, { int8: type(3, 1, 'int8'), int32: type(5, 4, 'int32'), string: type(24, 8, 'string') });
+  at.ints = type(17, 12, '[3]int32', base + at.int32, 0, 3);
+  for (const [name, size] of structs) {
+    at[name] = type(25, size, 'main.' + name, 0, 0, 0, 0);
+    at['*' + name] = type(22, 4, '*main.' + name, base + at[name]);
+  }
+  for (const [name, , fields] of structs) {
+    const list = take(fields.length * 12);
+    fields.forEach(([field, kind, offset], i) => put(list + i * 12, base + named(field), base + at[kind], offset * 2));
+    put(at[name] + 36, base + list, fields.length, fields.length);
+  }
+  const links = take(structs.length * 4), data = take(144);
+  put(links, ...structs.map(([name]) => at[name] - types));
+  put(data, base + lines, 0x400, 0x400, base + lines + 12, functions.length + 1, functions.length + 1);
+  put(data + 40, base + code, base + stop, base + code, base + stop);
+  put(data + 100, base + types, base + data);
+  put(data + 120, base + links, structs.length, structs.length);
+  bytes.write('\0.text\0.gopclntab\0.data\0.shstrtab\0', 0x1e00, 'latin1');
+  [[1, 1, 6, base + code, code, stop - code], [7, 1, 2, base + lines, lines, 0x400], [18, 1, 3, base + types, types, end - types], [24, 3, 0, 0, 0x1e00, 34]]
+    .forEach((part, i) => put(0x1f28 + i * 40, ...part, 0, 0, 1));
+  return { bytes, lines, links: data + 120, fields: at[structs[0][0]] + 36 };
+}
+
 function decompile(rz, arch, big, pieces) {
   const wrong = [];
   for (const [bits, name, hex, expected] of pieces) {
@@ -1476,6 +1550,11 @@ const checks = {
     }
     rz.text('wc-*; e io.cache=false; /Rg');
     assert.equal(rz.text('e io.cache').trim(), 'false');
+    // mov byte [rdi], 77; add byte [rdi], 1; ret. the second gadget begins behind the first write.
+    rz.raw('/kept', Uint8Array.from([0xc6, 7, 77, 0x80, 7, 1, 0xc3, ...Array(57).fill(0)]), 'x86', 64, '0x1000');
+    const written = address => rz.text(`/Rg ${address}`).match(/Initial Value: \w+ New Value: \w+/g);
+    assert.deepEqual(written('0x1000'), ['Initial Value: 0xff New Value: 0x4d', 'Initial Value: 0x4d New Value: 0x4e'], 'an instruction reads what the one before it wrote');
+    assert.deepEqual(written('0x1003'), ['Initial Value: 0xff New Value: 0x0'], 'a gadget reads nothing that another one wrote');
     // struct a { virtual int f(int) { return 1; } };
     // struct b : a { int f(int x) override { return x; } };
     // int g(int n) { b m; a *p = &m; return p->f(n); }
@@ -1733,7 +1812,7 @@ const checks = {
     assert.deepEqual(places('/z "|aaaa" e'), places('/z aaaa e'));
     assert.equal(places('/z aaaa e').length, 3);
 
-    for (const name of ['pascal __$_$_', 'c++ _222222222222222222222222222222222222222', `c++ _D2st__${'3'.repeat(64)}ZN`]) {
+    for (const name of ['pascal __$_$_', 'c++ _222222222222222222222222222222222222222', `c++ _D2st__${'3'.repeat(64)}ZN`, 'c++ foo__FiiN2999999999_0']) {
       rz.run(`iD ${name}`);
       works(name);
     }
@@ -1768,12 +1847,38 @@ const checks = {
     rz.run('/m /rules');
     rz.null(0);
     works('a strength without a pattern');
+    // a number of the rules that is nothing in the size of the type, and the smallest number by -1.
+    write('/rules', '0 ubeshort/65536 x divided\n0 ubyte%256 x divided\n0 bequad/0xffffffffffffffff x turned\n');
+    rz.open('/numbers', Uint8Array.from([0x80, 0, 0, 0, 0, 0, 0, 0, 0, 1]));
+    assert.match(rz.text('/m /rules @ 0'), /turned/);
+    works('a division by nothing');
     // each argument is a function that takes the one before it eight times.
     const doubled = `?f@@YAXP6AX${'H'.repeat(8)}@Z${times(9, (level) => [`P6AX${String(level).repeat(8)}@Z`]).join('')}@Z`;
     const before = Date.now();
     assert.equal(rz.run(`iD msvc "${doubled}"`).text.trim(), doubled);
     assert.ok(Date.now() - before < 10000, 'a name that doubles takes too long');
     assert.match(rz.text('iD msvc "?f@@YAXP6AXHH@ZP6AX00@Z@Z"'), /^void __cdecl f\(void \(__cdecl \*\)\(int, int\), /);
+    // a count of drivers or pages that no file can hold.
+    for (const name of ['drivers', 'pages']) {
+      rz.open('/crash.dmp', known(`bin/crash-${name}-without-an-end`));
+      works(`${name} without an end`);
+    }
+    // each page of a dump lies at its address, the bits of the last ones do not fill a byte.
+    const crash = (kind, words, at, start) => {
+      const file = Buffer.alloc(start + 4 * 0x1000);
+      file.write('PAGEDU64');
+      file.writeUInt32LE(0x8664, 0x30);
+      file.writeUInt32LE(kind, 0xf98);
+      words.forEach((word, index) => file.writeBigUInt64LE(BigInt(word), at + 8 * index));
+      for (let page = 0; page < 4; page++) file.fill(page + 1, start + page * 0x1000, start + (page + 1) * 0x1000);
+      return file;
+    };
+    const bitmap = crash(6, [0x3000, 4, 10, 0b1100000110], 0x2020, 0x3000);
+    bitmap.write('SDMPDUMP', 0x2000);
+    for (const file of [crash(1, [2, 4, 1, 2, 8, 2], 0x88, 0x2000), bitmap]) {
+      rz.open('/whole.dmp', file);
+      assert.deepEqual(['0x1000', '0x2fff', '0x8000', '0x9fff'].map((place) => rz.text(`p8 1 @ ${place}`).trim()), ['01', '02', '03', '04']);
+    }
     // a function of a project without a name.
     rz.open('/tiny', readFileSync(sample));
     rz.text('af @ main');
@@ -1796,7 +1901,7 @@ const checks = {
     for (const command of [...lengths.map((name) => `${name} 64`), `cx ${'.'.repeat(128)}`]) {
       assert.equal(sized(16, command), sized(1024, command), command);
     }
-    for (const command of ['pc -1', 'pu 0x7fffffff', 'pxe 0x7fffffff']) assert.match(rz.log(command), /Size exceeds max size/, command);
+    for (const command of ['pc -1', 'pu 0x7fffffff', 'pxe 0x7fffffff', 'pB 3000000000', 'pB -3000000000']) assert.match(rz.log(command), /Size exceeds max size/, command);
     for (const command of ['wox 9', 'pox 9', 'wm 9', 'aex 9']) {
       assert.match(rz.log(command), /Cannot convert '9' to hex data/, command);
     }
@@ -1839,7 +1944,7 @@ const checks = {
     assert.match(sh('mov r1, r2'), /^[0-9a-f]{4}\n$/);
     assert.equal(sh(`mov r1,${' '.repeat(300)}r2`), sh('mov r1, r2'));
     // enough steps for more than five questions, few enough to end without an answer to them.
-    for (const command of ['pxe 0x100000', 'pxa 0x100000', 'pCx 0x4000', 'Cd 1 0x100000', 'Cd- 1 0x100000', '%s 0 0x100000 1', 'pDt 0x10000', 'pds 0x10000', 'pdj 0x10000', '/o 0x10000', 'sleep 5', '100000echo a', 'pf 4096xxxx']) {
+    for (const command of ['pxe 0x100000', 'pxa 0x100000', 'pCx 0x4000', 'Cd 1 0x100000', 'Cd- 1 0x100000', '%s 0 0x100000 1', 'pDt 0x10000', 'pds 0x10000', 'pdj 0x10000', '/o 0x10000', '/p 0x10 @e:search.in=range,search.from=0,search.to=0x1000000', 'ccd entry0 @!0x100000', 'pxj 0x400000', 'sleep 5', '100000echo a', 'pf 4096xxxx']) {
       const start = Date.now();
       let asked = 0;
       rz.stop(() => ++asked >= 5);
@@ -1857,7 +1962,55 @@ const checks = {
     const file = join(__dirname, 'fuzz/found/bin/omf-checksum');
     const found = execFileSync(process.execPath, [join(__dirname, 'run-tool.cjs'), directory, 'rz-find', file, '--', '-X', '-x', readFileSync(file).subarray(-4).toString('hex'), '/input/0']);
     assert.equal(found.toString().match(/^.*0x[0-9a-f]{8}/gm).length, 1);
+    // no blocks and a negative number of rounds never ended.
+    for (const [tool, args, reason] of [['rz-find', ['-n', '-b', '0', '-x', '90'], /must be above 0, not '0'/], ['rz-hash', ['-i', '-1', '-a', 'md5'], /argument must be > 0/]]) {
+      const { status, stderr } = spawnSync(process.execPath, [join(__dirname, 'run-tool.cjs'), directory, tool, file, '--', ...args, '/input/0'], { timeout: 20000 });
+      assert.equal(status, 1, tool);
+      assert.match(stderr.toString(), reason);
+    }
     assert.match(rz.text('p8 1 @ entry0').trim(), /^[0-9a-f]{2}$/);
+    // the second side was disassembled at the place of the first, and wide columns were padded behind their buffer.
+    rz.open('/jumps', Buffer.concat([Buffer.alloc(32, 0x90), Buffer.from('4889e5eb02', 'hex'), Buffer.alloc(32, 0x90)]));
+    for (const setting of ['asm.arch=x86', 'asm.bits=64', 'hex.cols=100']) rz.run(`e ${setting}`);
+    assert.match(rz.text('ccd 0x20 @ 0!0x10'), /nop {190,}! 0x0+23  jmp 0x27\n/);
+    // this pattern reads to the end of the file from each of its places.
+    rz.open('/letters', Buffer.concat([Buffer.alloc(300000, 'a'), Buffer.from('xb')]));
+    rz.text('e io.va=false; e str.encoding=utf8');
+    const begin = Date.now();
+    let asked = 0;
+    rz.stop(() => ++asked >= 5);
+    rz.run('/z "(?:|a*b)" e');
+    rz.stop();
+    assert.ok(asked >= 5 && Date.now() - begin < 4000, `a pattern asked ${asked} times in ${Date.now() - begin} ms`);
+    assert.match(rz.text('/z "ax" e'), /^0x0+493df /m);
+  },
+  'python-constants'(rz) {
+    rz.open('/shared.pyc', sharedPython);
+    const functions = () => rz.text('is~FUNC').trim().split('\n').map((line) => line.trim().split(/ +/)).map((row) => [row[1], row.at(-1)]);
+    assert.deepEqual(functions().map(([, name]) => name.replace('<module>', 'module')), ['module', 'module.scale', 'module.again', 'module.outer', 'module.outer.inner', 'module.last']);
+    // the operands python itself gives.
+    const operands = (index) => rz.text(`pi 12 @ ${functions()[index][0]}`).split('\n').filter((line) => /^LOAD_(CONST|DEREF)/.test(line)).map((line) => line.split(/ +/)[1]);
+    assert.deepEqual(operands(1).slice(0, 3), ['1.5', 'Ellipsis', '0x123456789abcdef0123']);
+    assert.deepEqual(operands(2), operands(1));
+    assert.deepEqual(operands(4), ['a', 'b', '(one,two)', '0+2.5j']);
+    assert.deepEqual(operands(5).slice(0, 3), ['(one,two)', '0+2.5j', "'\u00e9'"]);
+    assert.doesNotMatch(rz.log('o /shared.pyc'), /not implemented|Undefined type/);
+    // python 2.7: the name of a function that calls itself is a reference to the text among its names.
+    const old = (names, name, constants) => [0x63, ...Array(16).fill(0), 0x73, ...word(1), 0x53, ...constants, ...names, ...times(3, () => [0x28, ...word(0)]), 0x73, ...word(1), 0x61, ...name, ...word(1), 0x73, ...word(0)];
+    const text = (value) => [0x74, ...word(value.length), ...Buffer.from(value)];
+    rz.open('/old.pyc', Uint8Array.from([3, 0xf3, 13, 10, ...word(0), ...old([0x28, ...word(0)], text('main'), [0x28, ...word(1), ...old([0x28, ...word(1), ...text('fact')], [0x52, ...word(0)], [0x28, ...word(0)])])]));
+    assert.deepEqual(functions().map(([, name]) => name), ['main', 'main.fact']);
+    // functions that name the one before twice: each is listed once.
+    rz.open('/doubled.pyc', linkedPython([[], ...times(40, (i) => [[i, i]])]));
+    assert.equal(functions().length, 42);
+    // thousands behind each other are refused like nested ones.
+    rz.open('/linked.pyc', linkedPython([[], ...times(5000, (i) => [[i]])]));
+    assert.match(rz.log('o /linked.pyc'), /nested too deeply/);
+    // a tuple of a list that ends early is named again.
+    const nothing = [0x29, 0];
+    rz.open('/freed.pyc', Uint8Array.from([0x55, 13, 13, 10, ...Array(12).fill(0), 0x63, ...Array(24).fill(0), 0x29, 2, 0xa9, 2, 0x4e, 0x4e, 0x3f, 0x72, ...word(0),
+      ...times(4, () => nothing), 0x7a, 1, 0x61, 0x7a, 1, 0x66, ...word(1), 0x73, ...word(0)]));
+    assert.equal(functions().length, 1);
   },
   'analysis-stops'(rz) {
     const look = () => JSON.parse(rz.text('aflj')).map((fn) => [fn.offset, fn.realsz, fn.nbbs]);
@@ -2375,6 +2528,11 @@ const checks = {
     assert.match(rz.text('tsc tail'), /char rest\[\];/);
     rz.restore('/list.c166');
     assert.equal(rz.text('tsc node'), list);
+    // each piece of a long text was looked up as a type name, three thousand words took half a minute.
+    rz.open('/tiny', readFileSync(sample));
+    const start = Date.now();
+    assert.match(rz.run(`tx "${'b '.repeat(3000)}"`).error, /Cannot parse type/);
+    assert.ok(Date.now() - start < 4000, `a long type took ${Date.now() - start} ms`);
     rz.text('o--');
   },
   'heap-dumps'(rz) {
@@ -3250,6 +3408,202 @@ const checks = {
     failed('L /missing.so', /no such file/);
     failed('L /words.so', /no webassembly module/);
   },
+  'chosen-assembler'(rz) {
+    if (!manifest.plugins.some(({ name }) => name === 'keystone')) return;
+    rz.later((digest) => readFileSync(join(directory, 'data', digest)));
+    const mistake = (command, reason) => {
+      const { status, error } = rz.run(command);
+      assert.notEqual(status, 0, command);
+      assert.match(error, reason);
+    };
+    // the decoder of arm assembles too. the chosen one goes first.
+    rz.raw('/code', Buffer.alloc(16), 'arm', 32, '0');
+    rz.text('e asm.assembler=arm.ks');
+    mistake(`pa 'mov r99, r0'`, /KS_ERR/);
+    // one for another processor does not count.
+    rz.text('e asm.assembler=x86.ks');
+    mistake(`pa 'mov r99, r0'`, /^(?!.*KS_ERR)/);
+    // without a choice x86 keeps the assembler of rizin.
+    rz.text('e asm.assembler=');
+    rz.text('e asm.arch=x86');
+    mistake(`pa 'no such instruction'`, /^(?!.*ks_asm)/);
+    rz.text('e asm.syntax=att');
+    assert.equal(rz.text(`pa 'movl $1, %eax'`), 'b801000000\n');
+  },
+  'hexagon-assembler'(rz) {
+    if (!manifest.plugins.some(({ name }) => name === 'keystone')) return;
+    rz.later((digest) => readFileSync(join(directory, 'data', digest)));
+    rz.raw('/code', Buffer.alloc(16), 'hexagon', 32, '0');
+    const same = (source, bytes) => assert.equal(rz.text(`pa '${source}'`), bytes + '\n', source);
+    same('r0 = add(r1, r2)', '00c201f3');
+    same('r0 = #1', '20c00078');
+    same('memw(r0) = r1', '00c180a1');
+    same('{ r0 = add(r1, r2); r3 = #1 }', '004201f323c00078');
+    same('nop; r0 = #1', '00c0007f20c00078');
+    rz.fs.writeFile('/packet.s', 'start:\n{\n  r0 = add(r1, r2) // a comment\n\n  r3 = #1\n}\njump start\n');
+    rz.text('e io.cache=true');
+    rz.text('waf /packet.s @ 0');
+    assert.match(rz.text('p8 12 @ 0'), /^004201f323c00078fcffff59/);
+  },
+  'keystone/hexagon'(rz) {
+    rz.later((digest) => readFileSync(join(directory, 'data', digest)));
+    // rizin shows targets as addresses, so they are read as addresses too.
+    rz.raw('/code', Buffer.alloc(0x100), 'hexagon', 32, '0x1000');
+    const bytes = (text) => rz.text(`pa '${text}'`).trim();
+    assert.equal(bytes('jump 0x1008'), '04c00058');
+    assert.equal(bytes('jump 0xff8'), 'fcffff59');
+    assert.equal(bytes('jump #8'), '04c00058');
+    assert.equal(bytes('call 0x1100'), '80c0005a');
+    assert.equal(bytes('if (P0) jump:nt 0x1010'), '08c0005c');
+    assert.equal(bytes('if (R0==#0) jump:nt 0x4ffc'), 'feef8061');
+    const shown = (text, ...expected) => {
+      const hex = bytes(text);
+      rz = rz.next();
+      rz.raw('/code', Buffer.from(hex, 'hex'), 'hexagon', 32, '0x1000');
+      assert.deepEqual(rz.text(`pi ${hex.length / 8}`).trim().split('\n').map((line) => line.replace(/^[[\\/|<] +/, '')), expected, text);
+    };
+    for (const [text, reason] of [['jump 0x1002', /not a multiple of 4 bytes away/], ['if (R0==#0) jump:nt 0x5000', /too far away/], ['jump nowhere', /ks_asm: /]]) {
+      const { status, error } = rz.run(`pa '${text}'`);
+      assert.notEqual(status, 0, text);
+      assert.match(error, reason);
+    }
+    // a second word where the first one is too short, its lower bits are not scaled.
+    shown('jump 0x1001048', 'immext(##0x1000040)', 'jump 0x1001048');
+    shown('if (!P0) call 0x21004', 'immext(##0x20000)', 'if (!P0) call 0x21004');
+    shown('loop0(0x1144,R1)', 'immext(##0x140)', 'loop0(0x1144,R1)');
+    shown('{ P0 = cmp.eq(R0,R1); if (P0.new) jump:nt 0x2004 }', 'immext(##0x1000)', 'P0 = cmp.eq(R0,R1); if (P0.new) jump:nt 0x2004');
+    shown('{ R0 = #1; jump 0x2004 }', 'immext(##0x1000)', 'R0 = #0x1 ; jump 0x2004');
+    shown('R0 = memw(R1+##0x12344)', 'immext(##0x12340)', 'R0 = memw(R1+##0x12344)');
+    shown('R0 = ##0x12345', 'immext(##0x12340)', 'R0 = ##0x12345');
+  },
+  'keystone/keystone'(rz) {
+    const file = 'plugins/keystone.wasm';
+    let read = 0;
+    const reading = (answer) => rz.later((digest, name) => {
+      if (name === file) read++;
+      return answer(join(directory, 'data', digest));
+    }, () => {});
+    reading(readFileSync);
+    rz.raw('/code', Buffer.alloc(20000), 'x86', 64, '0x1000');
+    const assemblers = ['arm', 'hexagon', 'mips', 'ppc', 'sparc', 'sysz', 'x86'];
+    for (const name of assemblers) assert.match(rz.text('La'), new RegExp(`^a.* ${name}\\.ks `, 'm'));
+    assert.equal(read, 0);
+    const use = (arch, bits) => {
+      rz.text(`e asm.arch=${arch}`);
+      rz.text(`e asm.bits=${bits}`);
+      rz.text(`e asm.assembler=${arch}.ks`);
+    };
+    // without its file the command fails and says why. it works as soon as the file can be read.
+    use('x86', 64);
+    reading(() => { throw new Error('no connection'); });
+    const { status, error } = rz.run(`pa 'mov eax, 1'`);
+    assert.notEqual(status, 0);
+    assert.match(error, /keystone cannot be used: the file cannot be read/);
+    reading(readFileSync);
+    read = 0;
+    for (const [arch, bits, text, bytes] of [
+      ['x86', 64, 'mov eax, 1', 'b801000000'],
+      ['x86', 64, 'vaddps ymm0, ymm1, ymm2', 'c5f458c2'],
+      ['x86', 64, 'jmp 0x1100', 'e9fb000000'],
+      ['x86', 32, 'push ebp; mov ebp, esp', '5589e5'],
+      ['x86', 16, 'mov ax, 1', 'b80100'],
+      ['arm', 64, 'fmla v0.4s, v1.4s, v2.4s', '20cc224e'],
+      ['arm', 32, 'vadd.f32 d0, d1, d2', '020d01f2'],
+      ['arm', 16, 'movs r0, #1', '0120'],
+      ['mips', 32, 'addiu $a0, $zero, 1', '01000424'],
+      ['mips', 64, 'daddu $a0, $a1, $a2', '2d20a600'],
+      ['ppc', 64, 'mr. 1, 2', '7913417c'],
+      ['ppc', 32, 'addi 3, 3, 1', '01006338'],
+      ['sparc', 64, 'ldx [%g1], %g2', 'c4584000'],
+      ['sysz', 64, 'lgr %r1, %r2', 'b9040012'],
+      ['hexagon', 32, 'jump 0x1100', '80c00058'],
+    ]) {
+      use(arch, bits);
+      assert.equal(rz.text(`pa '${text}' @ 0x1000`), bytes + '\n', `${arch} ${bits}: ${text}`);
+      const wrong = rz.run(`pa 'no such instruction'`);
+      assert.notEqual(wrong.status, 0);
+      assert.match(wrong.error, /ks_asm: \(no such instruction\) ./, arch);
+    }
+    assert.equal(read, 1);
+    // what the assembler says about a line arrives too.
+    use('mips', 64);
+    assert.match(rz.log(`pa 'lbu $s7, 0x584a($t5)'`), /register names \$t4-\$t7 are only available in O32/);
+    // a text as long as a file.
+    use('x86', 64);
+    rz.fs.writeFile('/long.s', 'mov rax, 0x1122334455667788\n'.repeat(2000));
+    rz.text('e io.cache=true');
+    rz.text('waf /long.s @ 0x1000');
+    assert.equal(rz.text('p8 20000 @ 0x1000').trim(), '48b88877665544332211'.repeat(2000));
+  },
+  'goresym/goresym'(rz) {
+    const reading = (answer) => rz.later((digest) => answer(join(directory, 'data', digest)), () => {});
+    const failed = (reason) => {
+      for (const command of ['goresym', 'goresymj', 'goresym*']) {
+        const { status, text, error } = rz.run(command);
+        assert.notEqual(status, 0, command);
+        assert.equal(text, '', command);
+        assert.match(error, reason);
+        assert.equal(error.trim().split('\n').length, 1, error);
+      }
+      assert.equal(rz.text('afl'), '');
+    };
+    const { bytes, lines, links, fields } = goProgram(
+      ['main.main', 'main.(*point).area', 'main.twin', 'main.twin', 'main.a\nf pwned 1 @ 0'],
+      [['point', 32, [['x', 'int8', 0], ['name', 'string', 4], ['next', '*point', 12], ['ints', 'ints', 16], ['int', 'int8', 28]]],
+        ['evil";f pwned 1 @ 0\nf pwned 1 @ 0', 8, [['a\nf pwned 1 @ 0', 'int32', 0], ['b;c', 'int32', 4]]]]);
+    const changed = (place, value) => { const other = Buffer.from(bytes); other.writeUInt32LE(value, place); return other; };
+    reading(() => { throw new Error('no connection'); });
+    rz.open('/go', bytes);
+    failed(/goresym: the file cannot be read/);
+    reading(readFileSync);
+    // no go program, no functions, and a stop.
+    rz.open('/library', library);
+    failed(/goresym: failed to read|goresym: no valid pclntab/);
+    rz.open('/go', bytes);
+    rz.stop(() => 1);
+    failed(/goresym: stopped/);
+    rz.stop(() => 0);
+    assert.equal(rz.text('goresym'), 'go 1.12.17 for 386, 5 functions, 2 structs\n');
+    const applied = () => {
+      assert.deepEqual(JSON.parse(rz.text('aflj')).map(({ offset, name }) => [offset, name]), [
+        [0x10080, 'sym.go.main.main'], [0x10090, 'sym.go.main.__point_.area'], [0x100a0, 'sym.go.main.twin'],
+        [0x100b0, 'sym.go.main.twin_1'], [0x100c0, 'sym.go.main.a_f_pwned_1___0']]);
+      assert.equal(rz.text('tsc main_point').replace(/\s+/g, ' '), 'struct main_point { int8_t x; uint8_t gap_1[3]; struct go_string name; struct main_point *next; int32_t ints[3]; int8_t _4_int; uint8_t gap_1d[3]; }; ');
+      assert.ok(!JSON.parse(rz.text('flj')).some(({ name }) => name === 'pwned'));
+    };
+    applied();
+    // a second time it changes nothing.
+    const { status, error } = rz.run('goresym');
+    assert.equal(status, 0);
+    assert.equal(error, '');
+    applied();
+    // the commands do the same by themselves, one of them in each line.
+    const commands = rz.text('goresym*');
+    assert.ok(!commands.split('\n').some((line) => /^f pwned/.test(line)));
+    assert.equal(JSON.parse(rz.text('goresymj')).UserFunctions.length, 5);
+    rz.fs.writeFile('/commands.rz', commands);
+    rz.open('/go', bytes);
+    rz.text('. /commands.rz');
+    applied();
+    // a count that is wrong ends with the file.
+    for (const [place, found] of [[lines + 8, /, 0 functions, 2 structs$/m], [links + 4, /, 5 functions, /], [fields + 4, /, 5 functions, /]]) {
+      rz.open('/go', changed(place, 0x7fffffff));
+      assert.match(rz.text('goresym'), found);
+    }
+  },
+  // a program with more than 2 gb of memory: its addresses come as negative numbers.
+  'goresym/memory'(rz) {
+    const program = Buffer.from('AGFzbQEAAAABDAJgBH9/f38Bf2AAAAIjARZ3YXNpX3NuYXBzaG90X3ByZXZpZXcxCGZkX3dyaXRlAAADAgEBBQUBAIGAAgcTAgZtZW1vcnkCAAZfc3RhcnQAAQo+ATwAQYCAgIB4QZCAgIB4NgIAQYSAgIB4QQI2AgBBkICAgHhB+/oBOwEAQQFBgICAgHhBAUGIgICAeBAAGgs=', 'base64');
+    // an empty section fills it up to the size that is expected.
+    rz.later((digest, name, size) => {
+      const whole = Buffer.alloc(size), rest = size - program.length - 6;
+      program.copy(whole);
+      whole.set([0, ...[0, 7, 14, 21, 28].map((shift, i) => (rest >>> shift) & 127 | (i < 4 ? 128 : 0))], program.length);
+      return whole;
+    }, () => {});
+    rz.open('/library', library);
+    assert.equal(rz.text('goresymj').trim(), '{}');
+  },
   'own-plugin'(rz) {
     if (!manifest.kit) return;
     const plugin = unzip(readFileSync(join(directory, 'plugin-kit.zip')), 'hello.so');
@@ -3272,6 +3626,7 @@ const checks = {
     failed('/hello.so', plugin, /already been loaded/);
     failed('/half.so', plugin.subarray(0, plugin.length / 2), /half\.so/);
     failed('/native.so', [0x7f, 0x45, 0x4c, 0x46, 2, 1, 1], /operating system/);
+    assert.deepEqual(rz.linked(), ['/hello.so']);
     const version = plugin.indexOf(Buffer.from(manifest.version + '\0'));
     const older = Buffer.from(plugin);
     older[version] = 0x39;
