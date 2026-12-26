@@ -381,6 +381,17 @@ OUT=$PWD/out RZWEB_FIXTURES=$PWD/fixtures RZWEB_CONTAINERS=$PWD/containers fuzz/
 
 `fuzz/asked.sh` asks the package and native Rizin for the same sessions: `commands` gives senseless arguments to every command, `orders` mixes them, every other time in a file opened for writing, and `options` starts the packaged programs with random options. it reports a session that ended, a command that did not stop, a second answer that differs from the first and an answer that differs from the native one.
 
+### Results of single instructions
+
+`semantics/run.sh` looks for every form of an instruction that the engine has a model of, runs each with random and extreme values and compares registers, flags and memory with something that is not rizin: the processor of the machine for x86, the emulator of QEMU for arm, mips and ppc, the simulators of mspdebug and cc65 for msp430 and 6502. it needs `python3-unicorn`, `gcc-multilib`, `mspdebug` and `cc65`.
+
+```sh
+semantics/run.sh dist out mips-32-be ppc-64-be
+node semantics/report.cjs out
+```
+
+the report counts the forms that are right, that stop with a reason and that the other side cannot run, and has the smallest case of each wrong one. a wrong model is repaired in its patch, or taken away when nothing proves it: an instruction without a model stops the evaluation and says so. [this workflow](.github/workflows/semantics.yml) does it every week.
+
 ### The package without its databases
 
 `compare.py --bare` and `commands.py --bare` ask the packaged engine after its databases were taken out. `matrix.py --bare ROWS --tables DIR` puts both next to each other in `side-by-side.csv`: how many answers are the same as in the official release, differ on purpose or differ, for each suite and for each command that is not the same everywhere. `RZWEB_WITHOUT_DATA=1` makes `test-profile.sh` do this.

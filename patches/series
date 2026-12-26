@@ -79,3 +79,13 @@ open-and-write.patch
 damaged-commands.patch
 signature-memory.patch
 plugin-file.patch
+python-constants.patch
+signed-remainder.patch
+results-mips.patch
+results-x86.patch
+results-ppc.patch
+results-msp430.patch
+stop-reasons.patch
+delay-slots.patch
+results-arm.patch
+results-6502.patch
