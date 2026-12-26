@@ -698,3 +698,18 @@ index 807c6d6..a77a55b 100644
  	}
  	// workaround for debug.io.. should be generic
  	if (!strcmp(dbg->cur->name, "io")) {
+diff --git a/librz/main/rz-diff.c b/librz/main/rz-diff.c
+index 68e148c..58b4374 100644
+--- a/librz/main/rz-diff.c
++++ b/librz/main/rz-diff.c
+@@ -2987,6 +2987,10 @@ static void rz_diff_resize_buffer(DiffHexView *hview) {
+ }
+ 
+ static bool rz_diff_hex_visual(DiffContext *ctx) {
++#if __EMSCRIPTEN__
++	// it waits for keys, and none ever come
++	rz_diff_error_ret(false, "the visual mode needs a terminal. -t bytes compares without one.\n");
++#endif
+ 	RzCons *console = NULL;
+ 	DiffIO *io_a = NULL;
+ 	DiffIO *io_b = NULL;
