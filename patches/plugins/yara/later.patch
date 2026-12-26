@@ -1,0 +1,77 @@
+diff --git a/include/rz_yara.h b/include/rz_yara.h
+index 9b4d057..849b5dd 100644
+--- a/include/rz_yara.h
++++ b/include/rz_yara.h
+@@ -50,6 +50,7 @@ RZ_API void rz_yara_rules_foreach(RZ_NONNULL RzYaraRules *rules, RZ_NONNULL RzYa
+ RZ_API RZ_OWN RzYaraCompiler *rz_yara_compiler_new(RZ_NULLABLE RzYaraCompilerErrorCb callback, RZ_NULLABLE void *cb_data);
+ RZ_API bool rz_yara_compiler_parse_string(RZ_NONNULL RzYaraCompiler *compiler, RZ_NONNULL const char *string);
+ RZ_API bool rz_yara_compiler_parse_file(RZ_NONNULL RzYaraCompiler *compiler, RZ_NONNULL const char *filename);
++RZ_API void rz_yara_stop(void);
+ RZ_API void rz_yara_compiler_free(RZ_NULLABLE RzYaraCompiler *compiler);
+ RZ_API RZ_OWN RzYaraRules *rz_yara_compiler_get_rules_and_free(RZ_NONNULL RzYaraCompiler *compiler);
+ 
+diff --git a/src/yara_parser.c b/src/yara_parser.c
+index e7e7ac8..680d14a 100644
+--- a/src/yara_parser.c
++++ b/src/yara_parser.c
+@@ -33,9 +33,20 @@ RZ_API void rz_yara_rules_foreach(RZ_NONNULL RzYaraRules *rules, RZ_NONNULL RzYa
+ 	}
+ }
+ 
++static bool yara_started = false;
++
+ RZ_API RZ_OWN RzYaraCompiler *rz_yara_compiler_new(RZ_NULLABLE RzYaraCompilerErrorCb callback, RZ_NULLABLE void *cb_data) {
+ 	RzYaraCompiler *compiler = NULL;
+-	if (yr_compiler_create(&compiler) != ERROR_SUCCESS) {
++	// yara can lie in a file of its own. when that cannot be read, a call does nothing and returns 0.
++	uint32_t size = UINT32_MAX;
++	yr_get_configuration_uint32(YR_CONFIG_STACK_SIZE, &size);
++	if (size == UINT32_MAX) {
++		return NULL;
++	}
++	if (!yara_started) {
++		yara_started = yr_initialize() == ERROR_SUCCESS;
++	}
++	if (!yara_started || yr_compiler_create(&compiler) != ERROR_SUCCESS) {
+ 		YARA_ERROR("Cannot allocate yara compiler\n");
+ 		return NULL;
+ 	}
+@@ -47,6 +58,13 @@ RZ_API RZ_OWN RzYaraCompiler *rz_yara_compiler_new(RZ_NULLABLE RzYaraCompilerErr
+ 	return compiler;
+ }
+ 
++RZ_API void rz_yara_stop(void) {
++	if (yara_started) {
++		yr_finalize();
++		yara_started = false;
++	}
++}
++
+ RZ_API void rz_yara_compiler_free(RZ_NULLABLE RzYaraCompiler *compiler) {
+ 	if (!compiler) {
+ 		return;
+diff --git a/src/yara_plugin.c b/src/yara_plugin.c
+index 7c7149a..0bda718 100644
+--- a/src/yara_plugin.c
++++ b/src/yara_plugin.c
+@@ -906,11 +906,6 @@ RZ_IPI bool yara_plugin_init(RzCore *core, RZ_OUT void **user) {
+ 	RzCmdDesc *yara_flag_add_uasm_cd = rz_cmd_desc_argv_new(rcmd, yara_flag_add_cd, "yarasau", yara_command_flag_add_unmasked_asm_handler, &yara_command_flag_add_unmasked_asm_help);
+ 	rz_return_val_if_fail(yara_flag_add_uasm_cd, false);
+ 
+-	if (yr_initialize() != ERROR_SUCCESS) {
+-		rz_warn_if_reached();
+-		return false;
+-	}
+-
+ 	*user = yara_metadata;
+ 	return true;
+ }
+@@ -918,7 +913,7 @@ RZ_IPI bool yara_plugin_init(RzCore *core, RZ_OUT void **user) {
+ RZ_IPI bool yara_plugin_fini(RzCore *core, void *user) {
+ 	RzYaraMeta *yara_metadata = (RzYaraMeta *)user;
+ 
+-	yr_finalize();
++	rz_yara_stop();
+ 	ht_ss_free(yara_metadata);
+ 	RzCmd *cmd = core->rcmd;
+ 	RzCmdDesc* desc = rz_cmd_get_desc(cmd, "yara");
