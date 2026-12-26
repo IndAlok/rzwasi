@@ -127,6 +127,36 @@ static void file(const uint8_t *data, size_t size, char *text) {
 	}
 }
 
+// a file that a linked plugin reads. what it adds goes away again.
+static void with_plugin(const char *path, const uint8_t *data, size_t size, const char *command) {
+	if (runs++ % 500 == 0) {
+		restart();
+	}
+	if (write_input(path, data, size)) {
+		ask(command);
+		ask("f-*");
+		ask("CC-*");
+	}
+}
+
+static void svd(const uint8_t *data, size_t size, char *text) {
+	with_plugin("input.svd", data, size, "svd input.svd");
+}
+
+static void rules(const uint8_t *data, size_t size, char *text) {
+	with_plugin("input.yar", data, size, "yaral input.yar");
+}
+
+// what the modules of yara read in a program.
+static void modules(const uint8_t *data, size_t size, char *text) {
+	if (write_input("input", data, size)) {
+		deadline = time(NULL) + 8;
+		if (rzweb_open_file(session, "input", 0, 1)) {
+			ask("yaral modules.yar");
+		}
+	}
+}
+
 static void pdb(const uint8_t *data, size_t size, char *text) {
 	RzBuffer *buf = rz_buf_new_with_bytes(data, size);
 	RzPdb *parsed = rz_bin_pdb_parse_from_buf(buf);
@@ -254,12 +284,20 @@ static void demangle(const uint8_t *data, size_t size, char *text) {
 	free(rz_demangler_swift(text, RZ_DEMANGLER_FLAG_BASE));
 }
 
+static bool is_late(void *end) {
+	return rz_time_now_mono() > *(ut64 *)end;
+}
+
 static void regex(const uint8_t *data, size_t size, char *text) {
 	const char *subject = strchr(text, '\n') ? strchr(text, '\n') + 1 : "int main(void) { return 0; } aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 	char *pattern = rz_str_ndup(text, (int)strcspn(text, "\n"));
 	RzRegex *compiled = rz_regex_new(pattern, RZ_REGEX_EXTENDED, 0, NULL);
 	if (compiled) {
+		// a pattern may need hours, a search that is stopped must end all the same
+		ut64 end = rz_time_now_mono() + 2 * RZ_USEC_PER_SEC;
+		rz_regex_set_stop(is_late, &end);
 		rz_pvector_free(rz_regex_match_all(compiled, subject, strlen(subject), 0, 0));
+		rz_regex_set_stop(NULL, NULL);
 		rz_regex_free(compiled);
 	}
 	free(pattern);
@@ -393,6 +431,21 @@ static void decompile(const uint8_t *data, size_t size, char *text) {
 	free(code);
 }
 
+// the processors jsdec knows. the second byte is their bits and byte order.
+static void jsdec(const uint8_t *data, size_t size, char *text) {
+	static const char *names[] = { "6502", "8051", "arm", "avr", "dalvik", "m68k", "mips", "ppc", "riscv", "sh", "sparc", "v850", "wasm", "x86" };
+	static const int bits[] = { 32, 64, 16, 8 };
+	if (size < 3) {
+		return;
+	}
+	char *code = rz_hex_bin2strdup(data + 2, (int)RZ_MIN(size - 2, 512));
+	char *line = rz_str_newf("e asm.arch=%s; e asm.bits=%d; e cfg.bigendian=%s; wx %s; af; pdd; pddj; pddA; af-",
+		names[data[0] % RZ_ARRAY_SIZE(names)], bits[data[1] & 3], data[1] & 4 ? "true" : "false", code);
+	in_session(line);
+	free(line);
+	free(code);
+}
+
 static void assemble(const uint8_t *data, size_t size, char *text) {
 	if (!processor(data, size) || strstr(text + 2, "inc")) { // .include and .incbin read files
 		return;
@@ -443,6 +496,9 @@ static const struct {
 } targets[] = {
 	{ "bin", bin, false, true },
 	{ "file", file, true, true },
+	{ "svd", svd, true, false },
+	{ "rules", rules, true, false },
+	{ "modules", modules, true, true },
 	{ "pdb", pdb, true, true },
 	{ "project", project, true, false },
 	{ "signature", signature, false, true },
@@ -458,6 +514,7 @@ static const struct {
 	{ "decode", decode, false, true },
 	{ "sleigh", sleigh, false, true },
 	{ "decompile", decompile, true, true },
+	{ "jsdec", jsdec, true, true },
 	{ "assemble", assemble, false, false },
 	{ "format", format, true, false },
 	{ "line", line, true, false },
