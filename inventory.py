@@ -71,13 +71,19 @@ def subject(suite, cmd, row, sample=None):
         return 'abi/rzweb_autocomplete'
     if suite == 'targets':
         return 'architecture/' + cmd.split()[0]
-    if suite == 'plugins' and cmd.startswith('assembler '):
+    if suite == 'plugins' and cmd.startswith(('assembler ', 'processor ')):
         return 'architecture/' + cmd.split()[1]
     if suite == 'plugins':
         return 'plugin.' + '/'.join(cmd.split()[:2])
     if suite in ('program', 'opened'):
         return 'plugin.binary/' + READERS[sample]
     return 'command/' + row.get('command', cmd.split()[0])
+
+
+def subjects(suite, cmd, row, sample):
+    """a plug-in of the core also speaks for its command or setting, the third word."""
+    more = cmd.split()[2] if suite == 'plugins' and cmd.startswith('core ') else None
+    return [subject(suite, cmd, row, sample)] + ([('setting/' if '.' in more else 'command/') + more] if more else [])
 
 
 def comparisons(lines, fixtures, build):
@@ -91,8 +97,9 @@ def comparisons(lines, fixtures, build):
         if suite in ('adapter', 'known'):
             continue
         for name, row in cells.items():
-            check = merged.setdefault((subject(suite, cmd, row, name), cmd, name, row['status'], row.get('reason')), ({}, {}))
-            check[0][suite] = check[1][stage] = None
+            for key in subjects(suite, cmd, row, name):
+                check = merged.setdefault((key, cmd, name, row['status'], row.get('reason')), ({}, {}))
+                check[0][suite] = check[1][stage] = None
     proofs = defaultdict(list)
     for (key, cmd, name, status, reason), (suites, stages) in merged.items():
         proofs[key].append(dict(fixture=name, command=cmd, suite=', '.join(suites), stage=', '.join(stages), status=status,
@@ -165,7 +172,7 @@ def classify(key, wasm, native, checks):
         said = [f'Random bytes are decoded as in native in {len(read)} combinations of bits, byte order and processor: {listed(read)}'] if read else []
         said += [f'Its instructions are assembled as in native with bits and byte order {listed(written)}'] if written else []
         return 'verified', '. '.join(said)
-    if by['equal'] and kind == 'plugin.binary':
+    if by['equal'] and kind == 'plugin.binary' and by['equal'][0]['suite'] != 'plugins':
         return 'verified', f"Opens {listed(check['fixture'] for check in by['equal'])} and says the same as native: {listed(check['command'] for check in by['equal'])}"
     if by['equal']:
         forms = listed(re.sub(' @ .*', '', check['command']) for check in by['equal'])

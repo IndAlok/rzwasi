@@ -26,7 +26,8 @@ SECONDS = 5  # until a command is told to stop
 LATE = 5  # more until that counts as a fault
 DEAD = 60  # until the process is ended
 SMALL = 3 << 30  # memory of a native build
-OPTIONS = 'detect_leaks=0:allocator_may_return_null=1:max_allocation_size_mb=2048:handle_abort=1'
+PACKAGE = 4 << 30  # what a package can grow to
+OPTIONS = 'detect_leaks=0:allocator_may_return_null=1:max_allocation_size_mb=2048:hard_rss_limit_mb=3072:handle_abort=1'
 
 
 class Engine:
@@ -155,7 +156,10 @@ def examine(session, options):
     slow = lambda *all: any(took >= SECONDS * 1000 for _, took in all)
     for at in sorted(answers['package'].keys() & again.keys()):
         first, second = answers['package'][at], again[at]
-        if not slow(first, second) and not CHANGING.match(steps[at][1:]):
+        if at and slow(first, second):
+            # how far it got when it was stopped decides what follows, the place of an emulation for example.
+            break
+        if not CHANGING.match(steps[at][1:]):
             outcome, where = judge(first[0], second[0])
             if outcome == 'different':
                 # what follows it in the session differs because of it.
@@ -181,7 +185,10 @@ def main():
     sessions = [json.loads(line) for path in options.sessions for line in path.read_text().splitlines()]
     groups, asked = defaultdict(list), 0
     options.output.mkdir(parents=True, exist_ok=True)
-    with ThreadPoolExecutor(os.cpu_count()) as pool, open(options.output / 'findings.jsonl', 'w') as findings:
+    # a machine that runs out of memory is shut down, and everything found so far with it.
+    memory = os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES')
+    workers = max(1, min(os.cpu_count(), memory // (SMALL + (PACKAGE if options.package else 0))))
+    with ThreadPoolExecutor(workers) as pool, open(options.output / 'findings.jsonl', 'w') as findings:
         for session, (count, found) in zip(sessions, pool.map(lambda session: examine(session, options), sessions)):
             asked += count
             for finding in found:

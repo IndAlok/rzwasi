@@ -10,11 +10,11 @@ one() {
     cp "$seeds/sample" "$work/"
     cd "$work"
     local length words
-    # a project of a small program is longer than the program.
-    length=82000; if [ "$1" = project ]; then length=200000; fi
+    # a project of a small program is longer than the program, and decode reads no more.
+    case $1 in project) length=200000;; decode) length=2050;; *) length=82000;; esac
     words=(); if [ -f "$seeds/$1.dict" ]; then words=("-dict=$seeds/$1.dict"); fi
-    # a fault does not end the run. what the readers never free is given back with each process.
-    TARGET=$1 HISTORY=$out/faults ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1:max_allocation_size_mb=2048:handle_abort=1 \
+    # a fault does not end the run. what the readers never free is given back with each process. the frames of each fault go to a file of its own.
+    TARGET=$1 HISTORY=$out/faults ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1:max_allocation_size_mb=2048:handle_abort=1:log_path=$out/faults/report \
         "$build/bin/fuzz" -fork=1 -ignore_crashes=1 -ignore_timeouts=1 -ignore_ooms=1 -max_total_time="$seconds" -timeout=25 -rss_limit_mb=3000 -malloc_limit_mb=2048 \
         -max_len=$length -use_value_profile=1 -artifact_prefix="$out/faults/" "${words[@]}" "$out/corpus" "$seeds/$1" < /dev/null > "$out/log" 2>&1 || true
     cd /; rm -rf "$work"

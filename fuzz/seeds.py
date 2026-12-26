@@ -9,10 +9,14 @@ from zlib import compress
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent.parent)]
 import caches
 import documents
+import dumps
 import formats
+import kernels
 import kinds
+import processors
 import records
 import shapes
+import symbols
 import windows
 from sessions import ask
 
@@ -71,12 +75,16 @@ def projects(rizin, fixtures, output):
 def generate(fixtures, companions, output, rizin):
     for target, texts in TEXTS.items():
         write(output / target, {f'{number}': text.encode('latin-1') for number, text in enumerate(texts)})
+    names, code, lines, words = processors.generate(rizin)
     for path in (output / 'assemble').iterdir():
-        path.write_bytes(b'\0\1' + path.read_bytes())
+        path.write_bytes(bytes([names.index('x86'), 1]) + path.read_bytes())
+    write(output / 'assemble', lines)
+    (output / 'assemble.dict').write_text(words)
+    write(output / 'decode', code)
     with TemporaryDirectory() as made:
         made = Path(made)
         kinds.generate(made)
-        files = {**small(made, fixtures, companions), **shapes.generate(), **records.generate(), **windows.generate(), **caches.generate()}
+        files = {**small(made, fixtures, companions), **shapes.generate(), **records.generate(), **windows.generate(), **caches.generate(), **dumps.generate(), **kernels.generate(), **symbols.generate()}
     write(output / 'bin', files)
     write(output / 'file', files)
     write(output / 'pdb', {name: data for name, data in files.items() if name.endswith('.pdb')})
@@ -84,10 +92,8 @@ def generate(fixtures, companions, output, rizin):
                                 'fields': bytes.fromhex('0896011204746573741a03089601')})
     plain = b'one line of text, one line of text\n' * 20
     write(output / 'unpack', {'zlib': compress(plain), 'raw': compress(plain)[2:-4]})
-    # two bytes choose the processor, some code of the small programs follows.
+    # two bytes choose one of about 200 descriptions, some code of the small programs follows.
     code = [data[at:at + 32] for data in files.values() if len(data) > 600 for at in (64, 512)]
-    write(output / 'decode', {f'{number}': bytes([number % 256, number >> 5 & 7]) + code[number % len(code)] for number in range(1024)})
-    # there are about 200 descriptions.
     for reader in ('sleigh', 'decompile'):
         write(output / reader, {f'{number}': number.to_bytes(2, 'big') + code[number % len(code)] for number in range(1024)})
     projects(rizin, fixtures, output / 'project')

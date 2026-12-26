@@ -288,7 +288,7 @@ index 9991800..6183a36 100644
  
  typedef struct {
 diff --git a/librz/type/parser/c_cpp_parser.c b/librz/type/parser/c_cpp_parser.c
-index 41f2c1d..940b8e3 100644
+index 41f2c1d..1bc62ac 100644
 --- a/librz/type/parser/c_cpp_parser.c
 +++ b/librz/type/parser/c_cpp_parser.c
 @@ -96,6 +96,14 @@ struct rz_type_parser_t {
@@ -306,11 +306,12 @@ index 41f2c1d..940b8e3 100644
  /**
   * \brief Sets the RzTypeDB whose hashtables the parser uses
   */
-@@ -400,9 +408,160 @@ RZ_API void rz_type_parse_reset(RzTypeDB *typedb) {
+@@ -400,9 +408,202 @@ RZ_API void rz_type_parse_reset(RzTypeDB *typedb) {
  	rz_type_parser_set_typedb(typedb->parser, typedb);
  }
  
 +#define ODD_NAME "rz_odd_name_"
++#define LONG_TEXT 256
 +
 +// `anonymous struct 0` stands for a type without a name
 +static size_t nameless_length(const char *text) {
@@ -352,10 +353,10 @@ index 41f2c1d..940b8e3 100644
 +}
 +
 +// where a name ends at the latest: at a comma or bracket that belongs to the text around it
-+static size_t name_limit(const char *text) {
++static size_t name_limit(const char *text, size_t longest) {
 +	int depth = 0, angles = 0; // angle brackets only count outside of others
 +	size_t at = 0;
-+	for (; text[at]; at++) {
++	for (; text[at] && at <= longest; at++) {
 +		if (strchr("([{", text[at])) {
 +			depth++;
 +		} else if (strchr(")]}", text[at])) {
@@ -379,12 +380,48 @@ index 41f2c1d..940b8e3 100644
 +	return at;
 +}
 +
++typedef struct {
++	RzSetU *lengths;
++	size_t longest;
++} KnownNames;
++
++static void add_name_length(KnownNames *names, size_t length) {
++	rz_set_u_add(names->lengths, length);
++	names->longest = RZ_MAX(names->longest, length);
++}
++
++static bool add_type(void *user, const char *name, const void *type) {
++	add_name_length(user, strlen(name));
++	return true;
++}
++
++static bool add_name(void *user, const SdbKv *kv) {
++	add_name_length(user, sdbkv_key_len(kv));
++	return true;
++}
++
++// how long the known names are, so that not every end in a long text is looked up
++static bool known_names(CParserState *state, KnownNames *names) {
++	names->lengths = rz_set_u_new();
++	if (!names->lengths) {
++		return false;
++	}
++	ht_sp_foreach(state->types, (HtSPForeachCallback)add_type, names);
++	if (state->names) {
++		sdb_foreach(state->names, add_name, names);
++	}
++	return true;
++}
++
 +// length of the longest type name at the start of the text that the grammar can't read, like `pair<int, char>`
-+static size_t odd_name_length(CParserState *state, const char *text) {
-+	size_t length = name_limit(text);
++static size_t odd_name_length(CParserState *state, const char *text, const KnownNames *names) {
++	size_t length = name_limit(text, names->longest);
 +	char *name = rz_str_ndup(text, length);
 +	for (; length; length--) {
 +		if (text[length] && !strchr(" *[](),", text[length])) {
++			continue;
++		}
++		if (names->lengths && !rz_set_u_contains(names->lengths, length)) {
 +			continue;
 +		}
 +		name[length] = '\0';
@@ -399,8 +436,12 @@ index 41f2c1d..940b8e3 100644
 +// write such names as identifiers made of their bytes
 +static char *hide_odd_names(CParserState *state, const char *text) {
 +	RzStrBuf *sb = rz_strbuf_new(NULL);
++	KnownNames names = { 0 };
++	if (strlen(text) <= LONG_TEXT || !known_names(state, &names)) {
++		names.longest = SIZE_MAX;
++	}
 +	while (*text) {
-+		size_t length = odd_name_length(state, text);
++		size_t length = odd_name_length(state, text, &names);
 +		if (length) {
 +			rz_strbuf_append(sb, ODD_NAME);
 +			for (size_t i = 0; i < length; i++) {
@@ -414,6 +455,7 @@ index 41f2c1d..940b8e3 100644
 +		}
 +		text += length;
 +	}
++	rz_set_u_free(names.lengths);
 +	return rz_strbuf_drain(sb);
 +}
 +
@@ -469,7 +511,7 @@ index 41f2c1d..940b8e3 100644
   *
   * \param parser RzTypeParser parser instance
   * \param code The C type itself
-@@ -411,6 +570,36 @@ RZ_API void rz_type_parse_reset(RzTypeDB *typedb) {
+@@ -411,6 +612,36 @@ RZ_API void rz_type_parse_reset(RzTypeDB *typedb) {
  RZ_API RZ_OWN RzType *rz_type_parse_string_single(RzTypeParser *parser, const char *code, char **error_msg) {
  	rz_return_val_if_fail(parser && code, NULL);
  	parser_load_pending(parser);
