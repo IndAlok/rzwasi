@@ -9,7 +9,7 @@ from pathlib import Path
 from struct import pack
 
 import documents
-from compare import Step, rows
+from compare import Answer, Step, rows
 
 SCENES = [
     ('functions.elf', '''
@@ -141,7 +141,6 @@ SCENES = [
         fz one @ main => fzl
         fz-* => fzl
         ft one main => ftl
-        ftlj
         ftn one
     '''),
     ('functions.elf', '''
@@ -835,12 +834,174 @@ aecb => ar rip
 dij
 diq
     '''),
+    ('functions.elf', '''
+.echo f+ made_by_echo 4 @ 0x400308 => fl~made_by
+    '''),
+    ('functions.elf', '''
++ & pi 1 @ entry0
++ & pi 2 @ entry0
++ && 1
++ && 2
+&= 1
+&- 1 => &j
+&-* => &j
+    '''),
+    ('functions.elf', '''
++ & f+ made_in_task 4 @ entry0
+&& 1 => fl~made_in
+    '''),
+    ('functions.elf', '''
+&t f+ made_later 4 @ entry0; & pi 1; && 2 => fl~made_later
+    '''),
+    ('functions.elf', '''
++ dt+ 2 @ main
++ dt+ 3 @ main+0x90
+dtl=
+    '''),
+    ('functions.elf', '''
++ aei
++ aeim
++ aeip @ main
+aessu => ar rip
+aessue => ar rip
+    '''),
+    ('functions.elf', '''
++ o lines
++ o- 3
+oon+ => ol
+    '''),
+    ('functions.elf', '''
++ o lines
++ o- 3
+oonn+ => ol
+    '''),
+    ('functions.elf', '''
+?+~{[0]}
+?*j~{[0]}
+    '''),
+    ('functions.elf', '''
++ e basefind.search.start=0x400000
++ e basefind.search.end=0x410000
+Bq 64
+    '''),
+    ('functions.elf', '''
+idpx unpacked.cab . => cat unpacked
+    '''),
+    ('functions.elf', '''
+oc a64.elf => ol
+    '''),
+    ('functions.elf', '''
+ooc => fl~?
+    '''),
+    ('functions.elf', '''
+?* clippy
+    '''),
+    ('functions.elf', '''
++ aei
++ aeim
++ aeip @ main
++ aets+
++ dtei @ main
+dte-* => dtel @ main
+    '''),
+    ('functions.elf', '''
+?+j~?
+    '''),
+    ('tiny', '''
++ o recovered.elf
+aalg => fl
+aalos => fl~stub
+    '''),
+    ('tiny', '''
++ o messages.elf
++ aei
++ aeim
++ af @ main
++ ac Greeter
++ acm Greeter method_Greeter_greet 0x400220
+avD @ main => CCl
++ avD @ main
+avx method_Greeter_greet
+avxj method_Greeter_greet
+avxt method_Greeter_greet
+    '''),
+    ('functions.elf', '''
+_sj
++ e io.cache=true
+/ad/j push;mov
+/rj 0x400250
++ wx 1011121300 @ 0x400260
++ e search.in=range
++ e search.from=0x400250
++ e search.to=0x400280
+/dj 010101
+    '''),
+    ('functions.elf', '''
++ aaa
+afvxaj @ main
+pdej 4 @ main
+Ff @ main
+    '''),
+    ('functions.elf', '''
++ mkdir pack
++ mkdir pack/elf
++ mkdir pack/elf/x86
++ mkdir pack/elf/x86/64
++ aa
++ Fc pack/elf/x86/64/made.sig
++ af-*
++ aa
++ e flirt.sigdb.path=pack
+Flj
+Flt
+Fa => fl~flirt
+    '''),
+    ('classes', '''
++ aaa
+avraj
+avrj @ 0x403d80
+acvfj 0
+acvfj 8 Square
+    '''),
+    ('answer.class', '''
+javaij
+    '''),
+    ('tiny', '''
++ e dbg.glibc.tcache=true
++ on arena.bin 0x10000
++ omn arena @ 0x10000
++ on heap.bin 0x20000
++ omn [heap] @ 0x20000
++ on thread.bin 0x30000
+dmhg
+dmhg 0x30020
+dmhgl
+dmhgj
+dmhga
+dmhgb
+dmhgb 0
+dmhgb 9
+dmhgb 67
+dmhgbj 9
+dmhgbg 0
+dmhgc @ 0x20370
+dmhgd
+dmhgd fast
+dmhgdj
+dmhgf
+dmhgf 2
+dmhgg
+dmhgi 0x30020
+dmhgm
+dmhgmj
+dmhgt
+    '''),
 ]
 
 # commands that no session can show, and why.
 SILENT = {
-    'Asks or waits for a person at a terminal, and a session has none': '%_ %i %ie %if %ik %im %in %ip %iy CCe Cve afs!',
-    'Draws on a full screen and waits for keys, which a session has none of': ' '.join(f'p=={kind}v' for kind in ('', *'0ACFIMSaceijmpsz')),
+    'Asks or waits for a person at a terminal, and a session has none': 'ks %_ %i %ie %if %ik %im %in %ip %iy CCe Cve afs!',
+    'Draws on a full screen and waits for keys, which a session has none of': ' '.join(f'p=={kind}v' for kind in ('', *'0ACFIMSaceijmpsz')) + ' VH VHH dtgi vl vs ?** ?*** ?**e',
     'Gives another answer each time': '%r ecr',
     'Only empties the output buffer': 'flush',
     'Says why a process stopped, and a file has none': 'di',
@@ -855,20 +1016,28 @@ SILENT = {
     'Only frees the emulator, and the next command that needs one makes it again': 'aei-',
     'Only a shared object adds interrupts, which a browser cannot load': 'aeli aelir',
     'Rizin refuses it whenever the block exists': 'afbe',
-    'Neither engine has signatures for the samples': 'Fa',
-    'No sample has stubs of objective-c selectors': 'aalos',
-    'No sample is a go program': 'aalg',
-    'Only d and rust programs with virtual calls have an answer, and no sample is one': 'avx avxj avxt',
     'Prints addresses of the memory of the program itself': 'dra',
     'Needs registers that can be written, and only a running process has them': 'dra+ dra- dra0 dras draw',
     'The registers have no comments': 'drpc',
     'The x86 registers of a memory dump hold no fpu state': 'drF',
     'Shows and sets the breakpoints of the processor, and a browser has none': 'drx drx-',
-    'Reads the heap of a running program or a dump of all its memory, and no sample is one':
-        'dmhg dmhga dmhgb dmhgbg dmhgbj dmhgc dmhgd dmhgdj dmhgf dmhgg dmhgi dmhgj dmhgl dmhgm dmhgmj dmhgt dmhjei dmhw dmhwb dmhwbf dmhwbj dmhwbt dmhwj dmhwt',
+    'Reads the heap of jemalloc in a running program, and a file has none': 'dmhjei',
     'Writes its steps to the error output': 'dtei',
     'Rizin sets the tag and gives it to no trace': 'dtt',
     'Only frees the trace session': 'dts-',
+    'Lists the memory of a running process, and a file has none': 'dtsm',
+    'Needs the address of a module, and only a running process has loaded one': 'dbm',
+    'Works on microsoft windows only': 'dW dWi dmhw dmhwb dmhwbf dmhwbj dmhwbt dmhwj dmhwt',
+    'Works on what was typed at the prompt of rizin, and a session has none': '... H H+ H-',
+    'Types keys into questions and full screen views, and a session has none': '<',
+    'Prints the last output again, which is a mark of the comparison in native': '_',
+    'Stops a task that runs, and each one has ended before the next command': '&b',
+    'Ends the session, which closes the program': 'exit q q! q!! qnn qny qyn qyy',
+    'Only waits': 'sleep',
+    'Shows the time': 'date pt.',
+    'Picks a picture or a saying by chance': 'clippy fortune',
+    'Names the system that the engine was built for': 'ver verj',
+    'Names the system and the folder, which are others in a browser': 'pwd uname',
 }
 
 
@@ -900,8 +1069,10 @@ def files(samples):
                                 *(dict(arena=arena, bytes='AA==', size=0) for arena in range(1, 13))],
                   'snaps': [{'name': 'numbers', 'addr': 0x401350, 'addr_end': 0x401370, 'size': 32, 'data': b64encode(bytes(range(32))).decode(),
                              'perm': 6, 'user': 0, 'shared': False}]}
+    arena, heap, thread = documents.heap()
     return {
         'a64.elf': (samples / 'a64.o').read_bytes(),
+        'arena.bin': arena,
         'bytes.hex': b'0102 0304\n',
         'change.patch': b'- 0x00400200 5548\n+ 0x00400200 9090\n',
         'calls.sdb': documents.sdb(**{'made': 'cc', 'cc.made.arg0': 'rdi', 'cc.made.ret': 'rax'}),
@@ -909,21 +1080,30 @@ def files(samples):
         'checkpoints.sdb': documents.sdb(**{'0x0': json.dumps(checkpoint)}),
         'code.asm': b'nop\nnop\n',
         'fat': documents.fat(*((samples / name).read_bytes() for name in ('machintel.o', 'mac.o'))),
+        'heap.bin': heap,
         'key.der': documents.key(),
         'layout.xml': documents.layout(),
         'lines': b'two\none\none\n',
         'memory.sdb': documents.sdb(**{'0x401350': '[{"cnum":0,"data":0},{"cnum":1,"data":65}]'}),
         'message.der': documents.message(),
+        'messages.elf': documents.messages(),
         'point.pdb': documents.symbols(),
+        'recovered.elf': documents.recovered(),
         'registers.sdb': documents.sdb(**{'0x80': '[{"cnum":0,"data":4194816},{"cnum":1,"data":4194817}]'}),
         'regs.txt': b'# made here\n=PC\tpc\n=SP\tsp\ngpr\tpc\t.64\t0\t0\ngpr\tsp\t.64\t8\t0\n',
         'script.rz': b'f+ made_by_script 4 @ 0x400304\npi 1 @ entry0\n',
         'session.sdb': documents.sdb(maxcnum='1'),
+        'thread.bin': thread,
         'types.h': b'struct made { int first; };\n',
         'types.sdb': documents.sdb(**{'made_t': 'type', 'type.made_t': 'd', 'type.made_t.size': '32', 'type.made_t.typeclass': 'Integral'}),
+        'unpacked.cab': documents.cabinet('unpacked', b'one line\n' * 9),
         'words': b'one two three four',
         'gdb.txt': b' Name         Nr  Rel Offset    Size  Type            Groups\n rax           0    0      0       8 int64_t         general,all,save,restore\n rip          16    1      8       8 code_ptr        general,all,save,restore\n',
     }
+
+
+# they free what a captured command never had, so the release ends in its driver. its program prints directly and answers.
+DIRECT = {'oc', 'ooc'}
 
 
 def compare(at, records, engines, sample, recorded):
@@ -942,7 +1122,11 @@ def compare(at, records, engines, sample, recorded):
     fresh()
     texts = engines.official(sample, commands)
     fresh()
-    theirs, ours = iter(engines.with_status(texts, sample, commands)), iter(engines.browser(sample, commands, files=fresh()))
+    if any(named(call, records).strip() in DIRECT for call, *_ in lines):
+        texts = [Answer(0, text) for _, text in texts]
+    else:
+        texts = engines.with_status(texts, sample, commands)
+    theirs, ours = iter(texts), iter(engines.browser(sample, commands, files=fresh()))
     for call, question, prepares in lines:
         before = question and (next(theirs), next(ours, None))
         answer = next(theirs), next(ours, None)
