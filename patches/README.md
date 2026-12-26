@@ -88,6 +88,7 @@ done
 | `temporary-target.patch` | `@a:` leaves `asm.bits` at the word size of the other processor. a raw x86-64 file is read with 32 bits after `pad b5 @a:lh5801` | open |
 | `analysis-stops.patch` | an analysis stopped with ctrl-c leaves half functions that no later analysis completes, and functions whose calls are never followed. the next one goes on with them now. a stopped emulation leaves emulated values in the registers, and the next analysis finds variables that are none | open |
 | `search-windows.patch` | a search lists all its windows of 4 kib before it reads the first one. a damaged header that claims a section of a terabyte takes all memory and ends the session | open |
+| `print-answers.patch` | `pi`, `pI`, `pds` and `pf.` refuse to run without the argument that their help calls optional, `pp1` without a number does too and prints three digits above 255, `ppd/` counts the whole pattern for each letter, so a value that is not there takes half a minute. `pFa`, `pFx`, `pFp`, `pF8`, `pFA`, `pxF`, `p6d`, `plF` and `Cs` fail without naming the size, the values or the setting that they need. `pxtj` prints text instead of json, `pxt` says nothing where no table is,, `gr` resets nothing, and `pdfs` prints a color code before each jump when colors are off | open |
 
 ## other inputs
 

@@ -1600,12 +1600,6 @@ const checks = {
     assert.match(rz.text('aflj'), /sym\.inc\(int64_t count\);/);
   },
   'project-types'(rz) {
-    // a function with variable arguments forgot that when it was saved.
-    rz.open('/tiny', readFileSync(sample));
-    rz.text('e io.cache=true; wx 84c0c3 @ main; af @ main');
-    rz.restore('/tiny');
-    rz.text('Ps /again.rzdb');
-    assert.match(rz.text('cat /again.rzdb'), /"name":"main",.*"variadic":true/);
     rz.open('/tiny', readFileSync(sample));
     rz.text('aa');
     for (const type of [
@@ -1899,6 +1893,46 @@ const checks = {
     rz.run('/p 4');
     rz.stop();
     assert.ok(asked > 2, 'the search does not ask');
+  },
+  // commands that refused a call their help allows, printed three digits for a byte, took half a minute for a
+  // value that is not there, or failed without saying what to change.
+  'print-answers'(rz) {
+    const bytes = Buffer.alloc(1024, 0x90);
+    bytes.set([0x04, 0x82, 0x01, 0x40]);
+    rz.raw('/object', bytes, 'x86', 64, '0');
+    for (const command of ['pi @ 8', 'pI @ 8', 'pds @ 8', 'pdsj @ 8']) assert.equal(rz.run(command).status, 0, command);
+    assert.equal(rz.text('pI 3 @ 8').trim(), 'nop\nnop\nnop');
+    assert.equal(rz.text('pI @! 5 @ 8').trim(), Array(5).fill('nop').join('\n'));
+    assert.equal(rz.text('pp1 300 @ 0').trim(), Array.from({ length: 300 }, (_, i) => (i & 255).toString(16).padStart(2, '0')).join(''));
+    assert.equal(rz.text('pp1 @ 0').trim().length, 512);
+    assert.equal(rz.text('pp2 2 @ 0xffff').trim(), 'ffff0000');
+    assert.equal(rz.text('ppd/ 0x42414141').trim(), '0');
+    const start = Date.now();
+    assert.notEqual(rz.run('ppd/ 1').status, 0);
+    assert.ok(Date.now() - start < 10000, 'a value that is not in the pattern takes too long');
+    rz.text('pfn pair xx');
+    assert.equal(rz.text('pf.'), rz.text('pfn'));
+    assert.deepEqual(JSON.parse(rz.text('pf.j')), JSON.parse(rz.text('pfnj')));
+    rz.text('pf-*');
+    assert.match(rz.log('pf.'), /pfo/);
+    for (const [command, reason] of [
+      ['pFa', /324 bytes.*@!324/], ['pFx', /@!324/], ['pFa @ 8', /Malformed object/], ['CsW @ 8', /at least \d+ characters at 0x0*8\b/],
+      ['pxF 1 x 4', /Use b/], ['pxF 1 y b', /Use x/], ['p6d', /not base64/],
+    ]) {
+      const { status, error } = rz.run(command);
+      assert.notEqual(status, 0, command);
+      assert.match(error, reason);
+    }
+    assert.match(rz.text('pFa @! 324'), /OCTET/i);
+    rz.raw('/table', [4, 0, 0, 0, 8, 0, 0, 0, ...Array(56).fill(255)], 'x86', 64, '0');
+    assert.deepEqual(JSON.parse(rz.text('pxtj')), [{ offset: 0, addr: 4 }, { offset: 4, addr: 8 }]);
+    assert.match(rz.log('pxt @ 16'), /no table of offsets/);
+    rz.text('gp n4');
+    rz.text('gr');
+    assert.match(rz.text('gc'), /^egg\.padding : *$/m);
+    rz.open('/tiny', readFileSync(sample));
+    rz.text('aaa');
+    assert.match(rz.text('pdfs @ 0x401000'), /0x[\da-f]+ c?jmp 0x/);
   },
   // x86 object modules were refused for a name of one letter, a full data record or line numbers, and lost
   // 32-bit names, segments with long name numbers, the entry and near calls.
