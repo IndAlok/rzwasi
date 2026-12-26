@@ -99,6 +99,10 @@ the package has the plugins of Rizin's catalog that can run in a browser, linked
 
 `./build.sh --stock` leaves them out and writes `dist-stock`. that package is only there to compare with the official program, nothing of it is published. `./build.sh --native` builds the reference twice from one source: `reference/bin` is the official program, `reference/full/bin` has the plugins too.
 
+### A plugin of your own
+
+`plugin-kit.zip` in the package has the headers of that rizin, the options for emscripten and an example with its source. `emcc @options hello.c -o hello.so` compiles it, `L /hello.so` loads it. As on a computer, every session opens what lies in the plugin folder of the home folder, `/home/web_user/.local/lib/rizin/plugins`, before it opens a file. `Module.ownPlugins` then has each file with an empty text, or with the reason why it was not loaded. `plugin-kit/README.md` says what a plugin can be, what it can use and what it reaches. the package is linked as an ordinary program: `patches/rzweb_plugins.js` gives a plugin the functions that the headers name.
+
 ## Signatures
 
 The signature database of the official release, 76 files with 49.8 MB, belongs to the package. `aaa`, `Fa` and `Fl` use it as the native programs do. The files lie in `data/`, each under its SHA-256, and are read when Rizin opens them, so an engine starts without them. `manifest.json` maps their names to digest and size under `later`. The commit is `SIGDB_PIN` in `build.sh`.
@@ -354,7 +358,7 @@ RZWEB_PATCHED="$PWD/patched" ./test-profile.sh "$native_bin/rizin" dist reports
 
 ### Damaged files and senseless input
 
-`fuzz/all.sh` builds the patched sources with the address sanitizer of clang and libfuzzer, then changes small files and texts for each reader of the engine: file formats, pdb, projects, signatures, magic files, certificates, packed data, names, regular expressions, databases, c types, esil, instructions of every processor, `pf` formats and command lines. it needs a linux without anything of value, because the readers get random commands.
+`fuzz/all.sh` builds the patched sources with the address sanitizer of clang and libfuzzer, then changes small files and texts for each reader of the engine: file formats, pdb, projects, signatures, magic files, certificates, packed data, names, regular expressions, databases, c types, esil, instructions of every processor and every description of ghidra, functions for its decompiler, `pf` formats and command lines. it needs a linux without anything of value, because the readers get random commands.
 
 ```sh
 OUT=$PWD/out RZWEB_FIXTURES=$PWD/fixtures RZWEB_CONTAINERS=$PWD/containers fuzz/all.sh 3600 bin pdb
