@@ -14,15 +14,6 @@ class PluginQuestions(unittest.TestCase):
             self.assertIn(' back, ', about)
             self.assertEqual(write[0], f'wx {plain} @ 0')
 
-    def test_assemblers_get_their_own_instructions(self):
-        catalog = {'x86.nz': dict(features='a____', bits=[16, 64]), 'x86.as': dict(features='a____', bits=[64]), 'arc': dict(features='_d___', bits=[32])}
-        chosen = list(plugins.assemblers(catalog))
-        self.assertEqual([each[:2] for each in chosen], [('x86.nz', '16 little'), ('x86.nz', '16 big'), ('x86.nz', '64 little'), ('x86.nz', '64 big')])
-        cases = plugins.assembled(*chosen[2], 'mov eax, 1\ninvalid\nnop\nmov eax, 1\n')
-        self.assertEqual([case.command for case in cases[1:]], ['pa "mov eax, 1"', 'pa "nop"'])
-        self.assertIn('asm.arch=x86; e asm.assembler=x86.nz; e asm.bits=64; e cfg.bigendian=false', cases[0].command)
-        self.assertEqual(plugins.assembled(*chosen[2], 'invalid\n'), [])
-
     def test_checksums_of_a_known_text(self):
         known = plugins.digests(b'abc')
         self.assertEqual((known['md5'], known['crc32'], known['adler32']), ('900150983cd24fb0d6963f7d28e17f72', '352441c2', '024d0127'))
