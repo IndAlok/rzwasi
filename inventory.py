@@ -240,11 +240,13 @@ def records(wasm, native, proofs, manifest, build, functions):
 
 def assign(rows):
     """who looks after each item, and the Rizin version at which one that is not verified has to be looked at again."""
+    # what has no entry is looked at with the entries that come up last.
+    last = max((entry['review'] for entry in REGISTER.values()), key=number)
     for row in rows.values():
         entries = [REGISTER[reason] for reason in dict.fromkeys(check['reason'] for check in row.get('checks', []) if check.get('reason') in REGISTER)]
         row['owner'] = ', '.join(dict.fromkeys(entry['owner'] for entry in entries)) or ('browser' if row['status'] == 'unsupported' else 'rzwasi')
         if row['status'] != 'verified':
-            row['review'] = min((entry['review'] for entry in entries), key=number, default='0.10.0')
+            row['review'] = min((entry['review'] for entry in entries), key=number, default=last)
 
 
 def differences(previous, rows):
