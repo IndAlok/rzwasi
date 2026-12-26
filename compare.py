@@ -995,6 +995,7 @@ def targets(engines, sample, recorded):
 def extensions(engines, sample, recorded):
     """the plug-ins that no other report asks: each hash, cipher and demangler once, and each parser on random bytes and on programs."""
     lists = lambda commands: [answer.text.decode() for answer in engines.official(sample, commands)]
+    yield from decompiled(engines, sample, recorded)
     if sample.name != 'random.bin':
         parser, info = lists(['e asm.parser', 'iIj'])
         if (json.loads(info or '{}').get('arch') or '-') != parser.strip().split('.')[0]:
@@ -1060,16 +1061,32 @@ def linked(engines, sample, recorded):
     own = {name: about for name, about in architecture_records(catalog) if name not in official}
     block = Path(engines.folder.name, 'step7.mc7')
     block.write_bytes(plugins.BLOCK)
-    files = {name: Path(engines.folder.name, name) for name in plugins.devices()}
-    for name, data in plugins.devices().items():
+    read = {**plugins.devices(), **plugins.rules()}
+    files = {name: Path(engines.folder.name, name) for name in read}
+    for name, data in read.items():
         files[name].write_bytes(data)
     given = {name: str(path) for name, path in files.items()}
     groups = [(sample, cases) for cases in plugins.linked(own)]
-    groups += [(block, [plugins.Case('bin', 'mc7', 'an organization block', command) for command in plugins.OPENED])]
+    groups += [(block, [plugins.Case('binary', 'mc7', 'an organization block', command) for command in plugins.OPENED])]
+    groups += [(sample.parent / name, cases) for name, cases in plugins.searches() if (sample.parent / name).is_file()]
     for program, cases in groups:
         steps = [Step('open', f'{case.family} {case.name} {case.about}', case.command) for case in cases]
         commands = [step.command for step in steps]
         yield from rows('plugins', steps, engines.adapter(program, commands), engines.browser(program, commands, files=given), recorded)
+
+
+def decompiled(engines, sample, recorded):
+    """every function through the decompiler, against the same plug-in in the native reference."""
+    if 'jsdec' not in [plugin['name'] for plugin in engines.plugins] or sample.name == 'random.bin':
+        return
+    cases = [plugins.Case('core', 'jsdec', 'pdd', 'aa'), plugins.Case('core', 'jsdec', 'pdd', 'pdd @@F')]
+    cases += plugins.DECOMPILER if sample.name == 'functions.elf' else []
+    steps = [Step('changed' if case.about.startswith('jsdec.') else 'open', f'{case.family} {case.name} {case.about}', case.command) for case in cases]
+    commands = [step.command for step in steps]
+    # a listing names the file with its folder, the data for a report is named after the time.
+    plain = lambda text: re.sub(rb'"issue_\d+"', b'"issue"', text.replace(bytes(sample), sample.name.encode()))
+    answers = [[answer._replace(text=plain(answer.text)) for answer in ask(sample, commands)] for ask in (engines.adapter, engines.browser)]
+    yield from rows('plugins', steps, *answers, recorded)
 
 
 def standards(engines, sample, recorded):
