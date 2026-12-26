@@ -112,7 +112,7 @@ index 10ae23d..dd4b952 100644
  		pop_filtered(cons);
  	}
 diff --git a/librz/core/cmd/cmd_debug.c b/librz/core/cmd/cmd_debug.c
-index 5131ce6..e3c0134 100644
+index 5131ce6..0fec932 100644
 --- a/librz/core/cmd/cmd_debug.c
 +++ b/librz/core/cmd/cmd_debug.c
 @@ -18,10 +18,23 @@
@@ -180,7 +180,15 @@ index 5131ce6..e3c0134 100644
  	step_until_flag(core, argv[1]);
  	rz_core_dbg_follow_seek_register(core);
  	return RZ_CMD_STATUS_OK;
-@@ -1962,10 +1980,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_trace_interactive_handler(RzCore *core, int argc
+@@ -1895,6 +1913,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_traces_reset_handler(RzCore *core, int argc, con
+ 
+ // dtc
+ RZ_IPI RzCmdStatus rz_cmd_debug_trace_calls_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_PROCESSES();
+ 	ut64 from = argc > 1 ? rz_num_math(core->num, argv[1]) : 0;
+ 	ut64 to = argc > 2 ? rz_num_math(core->num, argv[2]) : UT64_MAX;
+ 	ut64 addr = argc > 3 ? rz_num_math(core->num, argv[3]) : UT64_MAX;
+@@ -1962,10 +1981,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_trace_interactive_handler(RzCore *core, int argc
  
  // dts+
  RZ_IPI RzCmdStatus rz_cmd_debug_start_trace_session_handler(RzCore *core, int argc, const char **argv) {
@@ -192,7 +200,88 @@ index 5131ce6..e3c0134 100644
  	if (core->dbg->session) {
  		RZ_LOG_ERROR("Session already started\n");
  		return RZ_CMD_STATUS_ERROR;
-@@ -3120,6 +3135,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_thread_list_handler(RzCore *core, int argc, cons
+@@ -2391,6 +2407,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_bp_plugin_handler(RzCore *core, int argc, const
+ 
+ // dbt
+ RZ_IPI RzCmdStatus rz_cmd_debug_display_bt_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state) {
++	CHECK_PROCESSES();
+ 	RzList *list = rz_core_debug_backtraces(core);
+ 	if (!list) {
+ 		RZ_LOG_ERROR("Unable to find debug backtrace frames\n");
+@@ -2448,6 +2465,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_display_bt_handler(RzCore *core, int argc, const
+ 
+ // dbt=
+ RZ_IPI RzCmdStatus rz_cmd_debug_display_bt_oneline_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_PROCESSES();
+ 	int mode = 0;
+ 	if (argc > 1) {
+ 		if (!strcmp(argv[1], "b")) {
+@@ -2488,6 +2506,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_display_bt_oneline_handler(RzCore *core, int arg
+ 
+ // dbtv
+ RZ_IPI RzCmdStatus rz_cmd_debug_display_bt_local_vars_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_PROCESSES();
+ 	RzList *list = rz_debug_frames(core->dbg, UT64_MAX);
+ 	if (!list) {
+ 		RZ_LOG_ERROR("Unable to find debug backtrace frames\n");
+@@ -2500,6 +2519,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_display_bt_local_vars_handler(RzCore *core, int
+ 
+ // dbta
+ RZ_IPI RzCmdStatus rz_cmd_debug_display_bt_ascii_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_PROCESSES();
+ 	RzList *list = rz_debug_frames(core->dbg, UT64_MAX);
+ 	if (!list) {
+ 		RZ_LOG_ERROR("Unable to find debug backtrace frames\n");
+@@ -2568,6 +2588,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_add_watchpoint_handler(RzCore *core, int argc, c
+ 
+ // dbW
+ RZ_IPI RzCmdStatus rz_cmd_debug_set_cond_bp_win_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_PROCESSES();
+ #if __WINDOWS__
+ 	bool res;
+ 	if (argc > 2) {
+@@ -2805,6 +2826,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_handler_set_handler(RzCore *core, int argc, cons
+ 
+ // dor
+ RZ_IPI RzCmdStatus rz_cmd_debug_process_profile_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_PROCESSES();
+ 	RzList *list = rz_list_new();
+ 	int i;
+ 	for (i = 1; i < argc; i++) {
+@@ -2838,6 +2860,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_process_profile_handler(RzCore *core, int argc,
+ 
+ // doe
+ RZ_IPI RzCmdStatus rz_cmd_debug_process_profile_edit_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_PROCESSES();
+ 	char *out = rz_core_editor(core, NULL, core->io->envprofile);
+ 	if (!out) {
+ 		return RZ_CMD_STATUS_ERROR;
+@@ -3011,6 +3034,7 @@ RZ_IPI RzCmdStatus rz_debug_drx_unset_handler(RzCore *core, int argc, const char
+ 
+ RZ_IPI RzCmdStatus rz_debug_info_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state) {
+ 	RzDebugInfo *rdi = rz_debug_info(core->dbg, NULL);
++	rz_debug_is_dead(core->dbg); // sets the reason
+ 	RzDebugReasonType stop = rz_debug_stop_reason(core->dbg);
+ 	PJ *pj = state->d.pj;
+ 	switch (state->mode) {
+@@ -3106,20 +3130,24 @@ RZ_IPI RzCmdStatus rz_debug_info_handler(RzCore *core, int argc, const char **ar
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_pid_list_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state) {
++	CHECK_PROCESSES();
+ 	int pid = argc > 1 ? rz_num_math(core->num, argv[1]) : core->dbg->pid;
+ 	return bool2status(rz_core_debug_pid_print(core->dbg, pid, state));
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_pid_attachable_list_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state) {
++	CHECK_PROCESSES();
+ 	return bool2status(rz_core_debug_pid_print(core->dbg, 0, state));
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_thread_list_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state) {
++	CHECK_PROCESSES();
+ 	int pid = argc > 1 ? rz_num_math(core->num, argv[1]) : core->dbg->pid;
+ 	return bool2status(rz_core_debug_thread_print(core->dbg, pid, state));
  }
  
  RZ_IPI RzCmdStatus rz_cmd_debug_pid_attach_handler(RzCore *core, int argc, const char **argv) {
@@ -200,7 +289,7 @@ index 5131ce6..e3c0134 100644
  	int pid = argc > 1 ? rz_num_math(core->num, argv[1]) : 0;
  	if (pid < 0) {
  		RZ_LOG_ERROR("Invalid PID %d\n", pid);
-@@ -3136,12 +3152,14 @@ RZ_IPI RzCmdStatus rz_cmd_debug_pid_attach_handler(RzCore *core, int argc, const
+@@ -3136,12 +3164,14 @@ RZ_IPI RzCmdStatus rz_cmd_debug_pid_attach_handler(RzCore *core, int argc, const
  }
  
  RZ_IPI RzCmdStatus rz_cmd_debug_pid_detach_handler(RzCore *core, int argc, const char **argv) {
@@ -215,7 +304,7 @@ index 5131ce6..e3c0134 100644
  	if (!core->file || !core->io) {
  		return RZ_CMD_STATUS_ERROR;
  	}
-@@ -3151,6 +3169,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_pid_attach_fd_handler(RzCore *core, int argc, co
+@@ -3151,6 +3181,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_pid_attach_fd_handler(RzCore *core, int argc, co
  }
  
  RZ_IPI RzCmdStatus rz_cmd_debug_pid_select_handler(RzCore *core, int argc, const char **argv) {
@@ -223,7 +312,7 @@ index 5131ce6..e3c0134 100644
  	int pid = rz_num_math(core->num, argv[1]);
  	rz_debug_select(core->dbg, pid, core->dbg->tid);
  	core->dbg->main_pid = pid;
-@@ -3158,6 +3177,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_pid_select_handler(RzCore *core, int argc, const
+@@ -3158,12 +3189,14 @@ RZ_IPI RzCmdStatus rz_cmd_debug_pid_select_handler(RzCore *core, int argc, const
  }
  
  RZ_IPI RzCmdStatus rz_cmd_debug_pid_thread_select_handler(RzCore *core, int argc, const char **argv) {
@@ -231,7 +320,30 @@ index 5131ce6..e3c0134 100644
  	int tid = rz_num_math(core->num, argv[1]);
  	rz_debug_select(core->dbg, core->dbg->pid, tid);
  	return RZ_CMD_STATUS_OK;
-@@ -3196,6 +3216,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_executable_path_handler(RzCore *core, int argc,
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_pid_select_forked_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_PROCESSES();
+ 	if (core->dbg->forked_pid == -1) {
+ 		RZ_LOG_ERROR("core: No recently forked children\n");
+ 		return RZ_CMD_STATUS_ERROR;
+@@ -3176,6 +3209,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_pid_select_forked_handler(RzCore *core, int argc
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_pid_display_forked_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_PROCESSES();
+ 	if (core->dbg->forked_pid == -1) {
+ 		RZ_LOG_ERROR("core: No recently forked children\n");
+ 		return RZ_CMD_STATUS_ERROR;
+@@ -3185,6 +3219,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_pid_display_forked_handler(RzCore *core, int arg
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_executable_path_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_PROCESSES();
+ 	int pid = argc > 1 ? rz_num_math(core->num, argv[1]) : core->dbg->pid;
+ 	char *exe = rz_sys_pid_to_path(pid);
+ 	if (!exe) {
+@@ -3196,6 +3231,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_executable_path_handler(RzCore *core, int argc,
  }
  
  RZ_IPI RzCmdStatus rz_cmd_debug_pid_signal_handler(RzCore *core, int argc, const char **argv) {
@@ -239,7 +351,7 @@ index 5131ce6..e3c0134 100644
  	int pid = rz_num_math(core->num, argv[1]);
  	int sig = argc > 2 ? rz_num_math(core->num, argv[2]) : 0;
  	RZ_LOG_WARN("core: Sending signal '%d' to pid '%d'\n", sig, pid);
-@@ -3219,10 +3240,12 @@ static bool debug_inject_opcode(RzCore *core, const char *opcode) {
+@@ -3219,10 +3255,12 @@ static bool debug_inject_opcode(RzCore *core, const char *opcode) {
  }
  
  RZ_IPI RzCmdStatus rz_cmd_debug_inject_opcode_handler(RzCore *core, int argc, const char **argv) {
@@ -252,7 +364,7 @@ index 5131ce6..e3c0134 100644
  	RzAssemblerOutput *acode;
  	rz_asm_set_pc(core->rasm, core->offset);
  	acode = rz_asm_assemble_source(core->rasm, argv[1]);
-@@ -3236,6 +3259,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_inject_assembly_handler(RzCore *core, int argc,
+@@ -3236,6 +3274,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_inject_assembly_handler(RzCore *core, int argc,
  }
  
  RZ_IPI RzCmdStatus rz_cmd_debug_inject_egg_handler(RzCore *core, int argc, const char **argv) {
@@ -260,7 +372,7 @@ index 5131ce6..e3c0134 100644
  	RzEgg *egg = core->egg;
  	RzBuffer *b;
  	const char *asm_arch = rz_config_get(core->config, "asm.arch");
-@@ -3256,6 +3280,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_inject_egg_handler(RzCore *core, int argc, const
+@@ -3256,6 +3295,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_inject_egg_handler(RzCore *core, int argc, const
  }
  
  RZ_IPI RzCmdStatus rz_cmd_debug_inject_opcode_restore_handler(RzCore *core, int argc, const char **argv) {
@@ -268,7 +380,7 @@ index 5131ce6..e3c0134 100644
  	rz_reg_arena_push(core->dbg->reg);
  	bool result = debug_inject_opcode(core, argv[1]);
  	rz_reg_arena_pop(core->dbg->reg);
-@@ -3263,6 +3288,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_inject_opcode_restore_handler(RzCore *core, int
+@@ -3263,6 +3303,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_inject_opcode_restore_handler(RzCore *core, int
  }
  
  RZ_IPI RzCmdStatus rz_cmd_debug_inject_syscall_handler(RzCore *core, int argc, const char **argv) {
@@ -276,7 +388,68 @@ index 5131ce6..e3c0134 100644
  	// TODO: Use the API instead of the command
  	char *str = rz_core_cmd_str(core, rz_str_newf("gs %s", argv[1]));
  	bool result = debug_inject_opcode(core, str);
-@@ -3363,6 +3389,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_core_dump_generate_handler(RzCore *core, int arg
+@@ -3271,6 +3312,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_inject_syscall_handler(RzCore *core, int argc, c
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_descriptor_open_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_PROCESSES();
+ 	int fd = rz_num_math(core->num, argv[1]);
+ 	RzBuffer *buf = rz_core_syscallf(core, "open", "%d, %d, %d", fd, 2, 0644);
+ 	consumeBuffer(core->cons, buf, "dx ", "Cannot open");
+@@ -3278,6 +3320,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_descriptor_open_handler(RzCore *core, int argc,
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_descriptor_close_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_PROCESSES();
+ 	int fd = rz_num_math(core->num, argv[1]);
+ 	RzBuffer *buf = rz_core_syscallf(core, "close", "%d", fd);
+ 	consumeBuffer(core->cons, buf, "dx ", "Cannot close");
+@@ -3285,10 +3328,12 @@ RZ_IPI RzCmdStatus rz_cmd_debug_descriptor_close_handler(RzCore *core, int argc,
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_descriptor_list_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state) {
++	CHECK_PROCESSES();
+ 	return bool2status(rz_core_debug_desc_print(core->dbg, state));
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_descriptor_seek_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_PROCESSES();
+ 	int fd = rz_num_math(core->num, argv[1]);
+ 	ut64 off = rz_num_math(core->num, argv[2]);
+ 	if (off == UT64_MAX || !rz_debug_desc_seek(core->dbg, fd, off)) {
+@@ -3299,6 +3344,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_descriptor_seek_handler(RzCore *core, int argc,
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_descriptor_dup_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_PROCESSES();
+ 	int fd_src = rz_num_math(core->num, argv[1]);
+ 	int fd_dst = rz_num_math(core->num, argv[2]);
+ 	if (fd_dst == UT64_MAX || !rz_debug_desc_dup(core->dbg, fd_src, fd_dst)) {
+@@ -3313,6 +3359,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_descriptor_dup_handler(RzCore *core, int argc, c
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_descriptor_read_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_PROCESSES();
+ 	int fd = rz_num_math(core->num, argv[1]);
+ 	ut64 off = rz_num_math(core->num, argv[2]);
+ 	ut64 len = rz_num_math(core->num, argv[3]);
+@@ -3326,6 +3373,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_descriptor_read_handler(RzCore *core, int argc,
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_descriptor_write_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_PROCESSES();
+ 	int fd = rz_num_math(core->num, argv[1]);
+ 	ut64 off = rz_num_math(core->num, argv[2]);
+ 	ut64 len = rz_num_math(core->num, argv[3]);
+@@ -3339,6 +3387,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_descriptor_write_handler(RzCore *core, int argc,
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_core_dump_generate_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_PROCESSES();
+ 	if (!core->dbg->cur || !core->dbg->cur->gcore || core->dbg->pid == -1) {
+ 		RZ_LOG_ERROR("core: Not debugging, can't write core file.\n");
+ 		return RZ_CMD_STATUS_ERROR;
+@@ -3363,6 +3412,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_core_dump_generate_handler(RzCore *core, int arg
  }
  
  RZ_IPI RzCmdStatus rz_cmd_debug_wait_handler(RzCore *core, int argc, const char **argv) {
@@ -284,7 +457,30 @@ index 5131ce6..e3c0134 100644
  	int pid = argc > 1 ? rz_num_math(core->num, argv[1]) : core->dbg->pid;
  	rz_interrupt_break_push(core->intr, rz_core_static_debug_stop, core->dbg);
  	for (; !rz_interrupt_is_breaked(core->intr);) {
-@@ -3466,6 +3493,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_esil_step_until_handler(RzCore *core, int argc,
+@@ -3434,6 +3484,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_esil_list_handler(RzCore *core, int argc, const
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_esil_continue_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_PROCESSES();
+ 	if (rz_debug_esil_watch_empty(core->dbg)) {
+ 		RZ_LOG_ERROR("core: Error: no esil watchpoints defined\n");
+ 		return RZ_CMD_STATUS_ERROR;
+@@ -3444,12 +3495,14 @@ RZ_IPI RzCmdStatus rz_cmd_debug_esil_continue_handler(RzCore *core, int argc, co
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_esil_step_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_PROCESSES();
+ 	rz_core_analysis_esil_reinit(core);
+ 	rz_debug_esil_step(core->dbg, rz_num_math(core->num, argv[1]));
+ 	return RZ_CMD_STATUS_OK;
+ }
+ 
+ RZ_IPI RzCmdStatus rz_cmd_debug_esil_step_until_handler(RzCore *core, int argc, const char **argv) {
++	CHECK_PROCESSES();
+ 	ut64 fin = rz_num_math(core->num, argv[1]);
+ 	rz_core_analysis_esil_reinit(core);
+ 	ut64 addr = rz_debug_reg_get(core->dbg, "PC");
+@@ -3466,6 +3519,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_esil_step_until_handler(RzCore *core, int argc,
  }
  
  RZ_IPI RzCmdStatus rz_cmd_debug_signal_handler(RzCore *core, int argc, const char **argv) {
@@ -418,6 +614,19 @@ index 91832a1..d31d4e9 100644
  			return -2;
  		}
  		rz_config_set(core->config, "scr.histsave", "false");
+diff --git a/librz/core/cmd/cmd_regs.c b/librz/core/cmd/cmd_regs.c
+index 4203d93..9c23dc9 100644
+--- a/librz/core/cmd/cmd_regs.c
++++ b/librz/core/cmd/cmd_regs.c
+@@ -19,7 +19,7 @@ HEAPTYPE(ut64);
+ 		failed = false; \
+ 		if (rz_list_length(ritems) == 1) { \
+ 			SYNC_READ(((RzRegItem *)rz_list_head(ritems))->type, failed); \
+-		} else if (rz_list_length(ritems) > 1) { \
++		} else { \
+ 			SYNC_READ(RZ_REG_TYPE_ANY, failed); \
+ 		} \
+ 	} while (0)
 diff --git a/librz/core/cmd/cmd_remote.c b/librz/core/cmd/cmd_remote.c
 index b911345..77e617a 100644
 --- a/librz/core/cmd/cmd_remote.c
@@ -476,15 +685,31 @@ index b911345..77e617a 100644
  	rz_core_rtr_enable(core, cmdremote);
  	RZ_FREE(cmdremote);
 diff --git a/librz/debug/debug.c b/librz/debug/debug.c
-index 807c6d6..39822d3 100644
+index 807c6d6..a77a55b 100644
 --- a/librz/debug/debug.c
 +++ b/librz/debug/debug.c
-@@ -1736,7 +1736,7 @@ static bool debug_is_not_remote_debugger(RzDebug *dbg) {
+@@ -1736,7 +1736,8 @@ static bool debug_is_not_remote_debugger(RzDebug *dbg) {
  
  RZ_API bool rz_debug_is_dead(RzDebug *dbg) {
  	if (!dbg->cur) {
 -		return false;
++		dbg->reason.type = RZ_DEBUG_REASON_DEAD;
 +		return true;
  	}
  	// workaround for debug.io.. should be generic
  	if (!strcmp(dbg->cur->name, "io")) {
+diff --git a/librz/main/rz-diff.c b/librz/main/rz-diff.c
+index 68e148c..58b4374 100644
+--- a/librz/main/rz-diff.c
++++ b/librz/main/rz-diff.c
+@@ -2987,6 +2987,10 @@ static void rz_diff_resize_buffer(DiffHexView *hview) {
+ }
+ 
+ static bool rz_diff_hex_visual(DiffContext *ctx) {
++#if __EMSCRIPTEN__
++	// it waits for keys, and none ever come
++	rz_diff_error_ret(false, "the visual mode needs a terminal. -t bytes compares without one.\n");
++#endif
+ 	RzCons *console = NULL;
+ 	DiffIO *io_a = NULL;
+ 	DiffIO *io_b = NULL;

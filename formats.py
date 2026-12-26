@@ -138,6 +138,29 @@ def parts_elf():
     return elf_program(code, b'one program in several parts\0', pack('<8i', 7, 0, 0, 0, 4, 5, 6, 7), [('numbers', 0x11, 3, 0x401350, 32)])
 
 
+def core_dump():
+    """what linux writes when functions.elf is ended by a signal in choose: registers, the files in memory, the writable data and the stack."""
+    program, stack = functions_elf(), 0x7ffc00001000
+    # r15 r14 r13 r12 rbp rbx r11 r10 r9 r8 rax rcx rdx rsi rdi orig_rax rip cs eflags rsp ss fs_base gs_base ds es fs gs
+    registers = pack('<27Q', 15, 14, 13, 12, stack + 0xe0, 0, 0x246, 10, 9, 8, 0x400300, 0x400241, 2, 0x401350, 3, 2**64 - 1, 0x400258, 0x33, 0x10246,
+                     stack + 0xb8, 0x2b, 0, 0, 0, 0, 0, 0)
+    status = pack('<3IHH2Q4I', 11, 0, 0, 11, 0, 0, 0, 77, 1, 77, 77) + bytes(64) + registers + bytes(8)
+    process = pack('<4BIQ2I4I16s80s', 0, ord('R'), 0, 0, 4, 0x400600, 1000, 1000, 77, 1, 77, 77, b'functions.elf', b'./functions.elf 8')
+    mapped = pack('<8Q', 2, 0x1000, 0x400000, 0x401000, 0, 0x401000, 0x402000, 0) + b'/samples/functions.elf\0' * 2
+    notes = b''
+    for kind, body in [(1, status), (3, process), (6, pack('<4Q', 9, 0x400200, 0, 0)), (0x46494c45, mapped)]:
+        notes += pack('<3I8s', 5, len(body), kind, b'CORE') + body + bytes(-len(body) % 4)
+    frames = bytearray(0x200)
+    pack_into('<Q', frames, 0xb8, 0x400225)
+    pack_into('<4i2Q', frames, 0xd0, 0, 8, 3, 21, 0, 0x400040)
+    segments = [(4, 4, 0, notes), (1, 5, 0x400000, program[:0x350]), (1, 6, 0x401350, program[0x350:0x370]), (1, 6, stack, bytes(frames))]
+    head, at = pack('<16sHHIQQQIHHHHHH', b'\x7fELF\2\1\1', 4, 62, 1, 0, 64, 0, 0, 64, 56, len(segments), 0, 0, 0), 64 + 56 * len(segments)
+    for kind, flags, address, body in segments:
+        head += pack('<IIQQQQQQ', kind, flags, at, address, 0, len(body), len(body) if address else 0, 1)
+        at += len(body)
+    return head + b''.join(body for *_, body in segments)
+
+
 def elf_program(code, constants, data, others):
     """code holds the bytes of each function. others are the symbols of the constants at 0x400300 and of the data at 0x401350."""
     image, symbols, at = bytearray(0x370), [], 0x200
@@ -485,6 +508,7 @@ WRITTEN = {
     'strings.wasm': strings_module,
     'functions.elf': functions_elf,
     'parts.elf': parts_elf,
+    'stopped.core': core_dump,
     'dos.exe': dos_program,
     'windows16.exe': windows16_program,
     'dos.obj': dos_object,
