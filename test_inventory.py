@@ -117,8 +117,9 @@ class InventoryTests(unittest.TestCase):
         rows = {'a': dict(status='verified'), 'b': dict(status='unverified'), 'c': dict(status='unsupported'),
                 'd': dict(status='partial', checks=[check('equal'), check('different', reason=reason)])}
         assign(rows)
+        later = max((each['review'] for each in REGISTER.values()), key=lambda text: [*map(int, text.split('.'))])
         self.assertEqual([(row['owner'], row.get('review')) for row in rows.values()],
-                         [('rzwasi', None), ('rzwasi', '0.10.0'), ('browser', '0.10.0'), ('signatures', entry['review'])])
+                         [('rzwasi', None), ('rzwasi', later), ('browser', later), ('signatures', entry['review'])])
 
     def test_items_use_known_outcomes(self):
         proofs = {'command/a': [check('equal'), check('unavailable'), check('empty')], 'command/b': [check('empty')],

@@ -1,4 +1,5 @@
 """Verify distribution contents before publishing a runtime or its ZIP."""
+from build_plugins import pins
 from package_runtime import DATA, DATA_SECTION, LICENSES, TOOL_DATA, abi_manifest, build_inputs
 import base64
 import gzip
@@ -18,8 +19,7 @@ INVENTORY = 'inventory.bin'
 PINS = {(Path(__file__).parent / 'VERSION').read_text().strip(): {
     'source': (Path(__file__).parent / 'COMMIT').read_text().strip(),
     'compiler': '3.1.50',
-    'plugins': {'jsdec': 'f10b8c1b3eafa4ce2eadbc40f9e0e3d0ddffaf7e',
-                'quickjs-ng': '482291286b9960c255ff8765d18a618cc87d89a2'},
+    'plugins': pins(),
 }}
 WASM_TYPES = {'i32': 0x7f, 'utf8': 0x7f, 'bytes': 0x7f, 'f64': 0x7c}
 # older packages carry the data as base64 in the script.
@@ -169,7 +169,7 @@ def verify_provenance(manifest, check_sources, pinned):
     if pins and (manifest['source'] != pins['source'] or compiler['version'] != pins['compiler']):
         raise ValueError('source or compiler differs from the pinned release')
     plugins = provenance.get('plugins')
-    required = {'jsdec', 'quickjs-ng'} if manifest['variant'] == 'jsdec' else set()
+    required = set(pins()) if manifest['variant'] == 'full' else set()
     if not isinstance(plugins, dict) or set(plugins) != required or any(
             not re.fullmatch('[0-9a-f]{40}', rev) for rev in plugins.values()):
         raise ValueError('invalid plugin provenance')
@@ -186,7 +186,7 @@ def verify_provenance(manifest, check_sources, pinned):
                 not re.fullmatch('[0-9a-f]{40}([0-9a-f]{24})?', rev) for rev in found.values()):
             raise ValueError('missing source identity')
     for filename, digest in inputs.items():
-        if not re.fullmatch(r'(?:patches/)?[a-zA-Z0-9_-][a-zA-Z0-9._-]*', filename) or not re.fullmatch('[0-9a-f]{64}', digest):
+        if not re.fullmatch(r'(?:[a-zA-Z0-9_-][a-zA-Z0-9._-]*/)*[a-zA-Z0-9_-][a-zA-Z0-9._-]*', filename) or not re.fullmatch('[0-9a-f]{64}', digest):
             raise ValueError('invalid build input')
         if check_sources and hashlib.sha256((Path(__file__).parent / filename).read_bytes()).hexdigest() != digest:
             raise ValueError(f'build input mismatch: {filename}')
@@ -216,7 +216,7 @@ def add_inventory(dist, report):
 def verify(read, native_data=None, check_sources=False, pinned=True):
     manifest = json.loads(read('manifest.json'))
     version = read('VERSION').decode().strip()
-    if not version or manifest['version'] != version or manifest['variant'] not in ('stock', 'jsdec'):
+    if not version or manifest['version'] != version or manifest['variant'] not in ('full', 'stock'):
         raise ValueError('invalid version or variant')
     if not re.fullmatch('[0-9a-f]{40}', manifest['source']) or set(manifest['assets']) != ASSETS:
         raise ValueError('invalid source or tool inventory')

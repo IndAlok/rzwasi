@@ -1,4 +1,5 @@
 """Add Rizin's installed data to each program. The classic glue mounts it before the first core starts."""
+from build_plugins import folders, inputs as plugin_inputs, plugins
 from configparser import ConfigParser
 import hashlib
 import json
@@ -108,7 +109,7 @@ def abi_table():
 def build_inputs():
     """Files of this repository that shape a build."""
     patches = (ROOT / 'patches/series').read_text().split()
-    return ['build.sh', 'package_runtime.py', 'session-abi.json', *(f'patches/{name}' for name in (
+    return ['build.sh', 'package_runtime.py', 'session-abi.json', *plugin_inputs(), *(f'patches/{name}' for name in (
         'series', 'rzweb_session_api.c', 'rzweb_emscripten_stubs.c', 'rzweb_mmap.js', 'edit_sources.py',
         'patch_threads.py', 'rz_emscripten_thread_stubs.h', *patches))]
 
@@ -205,9 +206,8 @@ def license_text(source, names, plugins, emscripten):
         f'\n{rule}\n' + '\n'.join(sorted(where)) + f'\n{rule}\n\n{text}\n' for text, where in texts.items())
 
 
-def plugin_folders(variant):
-    jsdec = Path(os.environ.get('JSDEC_DIR', ROOT / '.jsdec-src'))
-    return {'jsdec': jsdec, 'quickjs-ng': jsdec / 'subprojects/libquickjs'} if variant == 'jsdec' else {}
+def plugin_folders(build, variant):
+    return folders(build) if variant == 'full' else {}
 
 
 def provenance(build, variant, version):
@@ -223,7 +223,7 @@ def provenance(build, variant, version):
         'dependencies': dependencies(build.parent),
         'tree': source_tree(build),
         'inputs': {name: digest(ROOT / name) for name in sorted(build_inputs())},
-        'plugins': {name: revision(folder) for name, folder in plugin_folders(variant).items()},
+        'plugins': {name: revision(folder) for name, folder in plugin_folders(build, variant).items()},
     }
 
 
@@ -264,7 +264,7 @@ def package(build, dist, variant):
     version = (dist / "VERSION").read_text().strip()
     origin = provenance(build, variant, version)
     terms = dist / LICENSES
-    terms.write_text(license_text(build.parent, origin['subprojects'], plugin_folders(variant), Path(emcc).resolve().parent))
+    terms.write_text(license_text(build.parent, origin['subprojects'], plugin_folders(build, variant), Path(emcc).resolve().parent))
     manifest = {
         "schema": 2,
         "version": version,
@@ -275,6 +275,8 @@ def package(build, dist, variant):
         "source": revision(build),
         **between_releases(build),
         "variant": variant,
+        "plugins": [{key: plugin[key] for key in ("name", "url", "commit", "license", "commands")}
+                    for plugin in (plugins() if variant == "full" else [])],
         "databases": sorted(files),
         "dataSection": DATA_SECTION,
         "toolData": {tool: sorted(groups) for tool, groups in TOOL_DATA.items()},
