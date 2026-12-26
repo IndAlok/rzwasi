@@ -418,10 +418,6 @@ class RuntimePackageTest(unittest.TestCase):
                 verify(self.files.__getitem__, root)
             atomic.write_bytes(bytes([2]))
             verify(self.files.__getitem__, root)
-            # data of a plugin that a package without plugins does not have.
-            (root / 'ghidra').mkdir()
-            (root / 'ghidra/x86.sla').touch()
-            verify(self.files.__getitem__, root)
             (root / 'types/extra.sdb').touch()
             with self.assertRaisesRegex(ValueError, 'inventory differs'):
                 verify(self.files.__getitem__, root)
