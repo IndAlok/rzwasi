@@ -20,7 +20,8 @@ source=$(git -C "$UPSTREAM" show "$(cat COMMIT):librz/a.c")
 case "$0 $*" in
   *--sources) [ ! -e "$UPSTREAM/offline" ] || { echo "fatal: unable to access github"; exit 1; } ;;
   *build.sh*"-o dist") [[ $source != *BROKEN* ]] || { echo "../librz/a.c:3:1: error: unknown type name"; exit 1; }
-    [[ $source != *PLUGIN* ]] || { echo "jsdec/c/jsdec.c:9:1: error: too few arguments"; exit 1; } ;;
+    [[ $source != *PLUGIN* ]] || { echo "jsdec/c/jsdec.c:9:1: error: too few arguments"; exit 1; }
+    mkdir -p dist; cat COMMIT > dist/manifest.json ;;
   *test-profile*) [[ $source != *WRONG* ]] || { echo '{"cmd": "aflj", "status": "different"}'; exit 1; }
     mkdir -p "$3"; echo '{"items": {"command/pd": {}, "command/new ": {}, "setting/other": {}}}' > "$3/inventory.json" ;;
 esac
@@ -89,6 +90,9 @@ class FollowTest(unittest.TestCase):
         report = self.root / '.follow/report.md'
         return code, report.read_text(), self.ran.read_text().count('-o dist\n')
 
+    def package(self):
+        return (self.root / '.follow/passed/manifest.json').read_text().strip()
+
     def pinned(self):
         self.assertEqual(self.git(self.root, 'status', '--porcelain'), '')
         return (self.root / 'COMMIT').read_text().strip()
@@ -107,9 +111,28 @@ class FollowTest(unittest.TestCase):
         self.assertFalse((self.root / 'patches/late.patch').exists())
         self.assertTrue((self.root / 'patches/early.patch').read_text().startswith('why early\ndiff --git'))
         self.assertEqual((self.root / 'VERSION').read_text(), '0.11.0\n')
+        self.assertEqual(self.package(), newest)
         self.git(self.upstream, 'apply', '--check', str(self.root / 'patches/early.patch'))
         said = self.git(self.root, 'log', '-1', '--format=%an %ae|%B')
         self.assertRegex(said, r'^Owner owner@example.org\|engine: rizin dev \w+ of [\d-]+\n+$')
+
+    def test_package(self):
+        # the newest state fails after an older one was built, and the package has to be the one of the source.
+        for at in range(2):
+            self.upstreams(f'good {at}', at_20=str(at))
+        good = self.upstreams('good', at_20='x')
+        self.upstreams('breaks it', at_10='WRONG')
+        self.upstreams('later', at_21='y')
+        report = self.follow('--builds', '9')[1]
+        self.assertEqual((self.pinned(), self.package()), (good, good), report)
+        # a machine that only kept the memory builds it again.
+        newest = self.upstreams('repaired', at_10='fine')
+        with mock.patch.object(follow.Follow, 'move'):
+            self.assertEqual(self.follow()[2], 1)
+        for folder in 'passed', 'tree':
+            shutil.rmtree(self.root / '.follow' / folder)
+        self.assertEqual(self.follow()[::2], (0, 1))
+        self.assertEqual((self.pinned(), self.package()), (newest, newest))
 
     def test_untried_commands(self):
         rows = self.root.parent / 'commands.json'
@@ -127,10 +150,10 @@ class FollowTest(unittest.TestCase):
         clash = self.upstreams('rewrites the place', at_5='other')
         self.upstreams('later', at_21='y')
         code, report, builds = self.follow()
-        self.assertEqual((code, builds, self.pinned()), (1, 1, good), report)
+        self.assertEqual((code, builds, self.pinned()), (0, 1, good), report)
         for part in ('early.patch does not fit', f'`librz/a.c` was last changed by', clash[:7]):
             self.assertIn(part, report)
-        self.assertEqual(self.follow()[::2], (1, 0))
+        self.assertEqual(self.follow()[::2], (0, 0))
         self.assertEqual(self.pinned(), good)
 
     def test_broken_build(self):
@@ -138,17 +161,17 @@ class FollowTest(unittest.TestCase):
         bad = self.upstreams('breaks it', at_10='BROKEN')
         self.upstreams('later', at_21='y')
         code, report, _ = self.follow('--builds', '9')
-        self.assertEqual((code, self.pinned()), (1, good), report)
+        self.assertEqual((code, self.pinned()), (0, good), report)
         self.assertIn('../librz/a.c:3:1: error: unknown type name', report)
         self.assertIn(f'## {bad[:7]}', report)
         code, report, builds = self.follow()
-        self.assertEqual((code, builds, self.pinned()), (1, 0, good), report)
+        self.assertEqual((code, builds, self.pinned()), (0, 0, good), report)
 
     def test_plugin(self):
         good = self.upstreams('harmless', at_20='x')
         self.upstreams('changes a function of the plug-ins', at_10='PLUGIN')
         code, report, _ = self.follow()
-        self.assertEqual((code, self.pinned()), (1, good), report)
+        self.assertEqual((code, self.pinned()), (0, good), report)
         self.assertIn('the step `package`', report)
         self.assertIn('jsdec/c/jsdec.c:9:1: error: too few arguments', report)
 
@@ -158,7 +181,7 @@ class FollowTest(unittest.TestCase):
         self.upstreams('wrong answer', at_10='WRONG')
         start = self.pinned()
         code, report, builds = self.follow('--builds', '1')
-        self.assertEqual((code, builds, self.pinned()), (1, 1, start), report)
+        self.assertEqual((code, builds, self.pinned()), (0, 1, start), report)
         self.assertIn('limit of builds', report)
         self.assertIn('"status": "different"', report)
         self.assertIn('the step `comparison`', report)
@@ -224,7 +247,7 @@ class FollowTest(unittest.TestCase):
         self.assertIn('+++ b/subprojects/library-2/b.c\n@@ -19,7 +19,7 @@', moved)
         clash = version(3, *['other'] * 3, *[line.replace(LINES[20], 'rewritten') for line in LINES])
         code, report, _ = self.follow()
-        self.assertEqual((code, self.pinned()), (1, newest), report)
+        self.assertEqual((code, self.pinned()), (0, newest), report)
         self.assertIn('library.patch does not fit', report)
         self.assertIn(f'was last changed by {clash[:7]}', report)
 

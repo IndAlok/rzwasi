@@ -1,7 +1,10 @@
 name: Follow Rizin dev
 
-# looks for a newer state of rizin that passes everything. it publishes and pushes nothing: the new source is a patch in the artifact.
+# looks for a newer state of rizin that passes everything. on main the new source and its engine are published, elsewhere they are only an artifact.
+# rzweb takes the engine when its own tests pass with it.
 on:
+  schedule:
+    - cron: '17 2 * * 6'
   workflow_dispatch:
     inputs:
       builds:
@@ -18,6 +21,8 @@ jobs:
   follow:
     runs-on: ubuntu-latest
     timeout-minutes: 350
+    outputs:
+      moved: ${{ steps.pack.outputs.moved }}
     steps:
       - uses: actions/checkout@v7
 
@@ -54,26 +59,88 @@ jobs:
 
       - name: Follow
         env:
-          BUILDS: ${{ inputs.builds }}
+          BUILDS: ${{ inputs.builds || '3' }}
         run: |
           git config user.name "$GITHUB_REPOSITORY_OWNER"
           git config user.email "$GITHUB_REPOSITORY_OWNER@users.noreply.github.com"
-          python3 follow.py --builds "$BUILDS" --rows .rzweb/mcp/test/commands.json
+          # 2 means that something could not be fetched. the report says so, and the next run tries again.
+          python3 follow.py --builds "$BUILDS" --rows .rzweb/mcp/test/commands.json || [ $? = 2 ]
 
       - name: Report
         if: always()
         run: |
-          cat .follow/report.md >> "$GITHUB_STEP_SUMMARY"
+          [ ! -f .follow/report.md ] || cat .follow/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Pack the new source
+        id: pack
+        run: |
+          [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ] || exit 0
           git format-patch --quiet --output-directory .follow/moved "$GITHUB_SHA"
+          git bundle create .follow/moved.bundle "$GITHUB_SHA..HEAD"
+          echo "moved=true" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: follow
+          include-hidden-files: true
           path: |
             .follow/report.md
+            .follow/state.json
             .follow/*.log
             .follow/moved
             .follow/tree/reports/*.jsonl
             .follow/tree/reports/*.csv
           retention-days: 14
+
+      - uses: actions/upload-artifact@v7
+        if: steps.pack.outputs.moved
+        with:
+          name: engine
+          include-hidden-files: true
+          if-no-files-found: error
+          path: |
+            .follow/passed
+            .follow/moved.bundle
+          retention-days: 14
+
+  publish:
+    if: github.ref == 'refs/heads/main' && needs.follow.outputs.moved
+    needs: follow
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: build-${{ github.ref }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository_owner }}/rzweb
+          path: .rzweb
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: engine.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: engine
+          path: .follow
+
+      # a change that came to main meanwhile was not in what passed, so the next run tries again with it.
+      - name: Publish
+        shell: bash
+        run: |
+          if [ "$(git ls-remote origin refs/heads/main | cut -f1)" != "$GITHUB_SHA" ]; then
+            echo "main changed meanwhile, so nothing was published." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git fetch --quiet .follow/moved.bundle HEAD
+          git checkout --quiet --detach FETCH_HEAD
+          git push origin HEAD:refs/heads/main
+          python3 pages.py .follow/passed --weekly .rzweb "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" |
+            tee -a "$GITHUB_STEP_SUMMARY"

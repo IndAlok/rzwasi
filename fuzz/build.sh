@@ -10,11 +10,11 @@ clang=${CLANG:-clang}
 sed -e 's|^SCRIPT_DIR=.*|SCRIPT_DIR="$FUZZ_ROOT"|' -e 's|env -u CC ||; s| --native-file native.ini||; s| -Dstatic_runtime=true||; s|--buildtype=release|--buildtype=plain -Db_lundef=false|' \
     -e '/mkdir kernel$/d; /ln -s .* kernel\/$/d; /> native.ini$/d' "$here/../build.sh" > "$here/build-native.sh"
 trap 'rm -f "$here/build-native.sh"' EXIT
-FUZZ_ROOT=$(dirname "$here") CC=$clang CXX=${clang/clang/clang++} CFLAGS="-O1 -gline-tables-only -fno-omit-frame-pointer $flags" LDFLAGS=$flags \
+FUZZ_ROOT=$(dirname "$here") CC=$clang CFLAGS="-O1 -gline-tables-only -fno-omit-frame-pointer $flags" LDFLAGS=$flags \
     bash "$here/build-native.sh" --patched -o "$output"
 main=()
 if [ -n "${COVERAGE:-}" ]; then main=("$here/replay.c"); fi
 "$clang" -O1 -gline-tables-only -fno-omit-frame-pointer $last -I"$output/include/librz" -I"$output/include/librz/sdb" "$here/targets.c" "${main[@]}" \
-    "$here/../patches/rzweb_session_api.c" "$output/full/rizin.o" -Wl,--start-group "$output"/lib/librz_*.a "$output/full/librz_plugins.a" -Wl,--end-group -pthread -ldl -lm -lrt -lutil -o "$output/bin/fuzz"
+    "$here/../patches/rzweb_session_api.c" -Wl,--start-group "$output"/lib/librz_*.a -Wl,--end-group -pthread -ldl -lm -lrt -lutil -o "$output/bin/fuzz"
 "$clang" -O1 -gline-tables-only -fno-omit-frame-pointer ${last/,fuzzer/} -I"$output/include/librz" -I"$output/include/librz/sdb" "$here/ask.c" \
-    "$here/../patches/rzweb_session_api.c" "$output/full/rizin.o" -Wl,--start-group "$output"/lib/librz_*.a "$output/full/librz_plugins.a" -Wl,--end-group -pthread -ldl -lm -lrt -lutil -o "$output/bin/ask"
+    "$here/../patches/rzweb_session_api.c" -Wl,--start-group "$output"/lib/librz_*.a -Wl,--end-group -pthread -ldl -lm -lrt -lutil -o "$output/bin/ask"
