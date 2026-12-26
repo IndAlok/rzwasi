@@ -266,6 +266,7 @@ CODE = {
     'mc7': '1001700b00036500fff800040500650010026501',
     'zpu': '1521505270717385',
     'jaguar-gpu': '9802567812347fe3fc24d7e0',
+    'kvx': '009e00e00c0204b8158d040041010088400009710800009800f0037f0000d00f42000df54c000f27fdffff170c0204b80c020438842004810400053e0000d00f',
 }
 # an organization block of a step 7 controller, the example of rz-libmc7.
 BLOCK = bytes.fromhex('''
@@ -336,10 +337,20 @@ def linked(catalog):
             if name in CODE:
                 asked += [f'e io.cache=true; wx {CODE[name]} @ 0', 'pd 12 @ 0', 'aoj 12 @ 0', 'af @ 0', 'afbj @ 0', 'agf @ 0', 'wcr']
             yield [Case('processor', name, f'{bits} {order}', command) for command in (chosen, *asked)]
-    yield [Case('core', 'svd', 'registers', command) for name in devices()
+    yield [Case('core', 'rz-svd', 'svd registers', command) for name in devices()
            for command in (f'svd {name}', 'flj', 'CClj', 'fs svd', 'f-*', 'fs-', 'CC-*')]
-    yield [Case('core', 'svd', 'a file that is not there', 'svd nothing.svd'), Case('core', 'svd', 'twice', 'svd device.svd'),
-           Case('core', 'svd', 'twice', 'svd device.svd'), Case('core', 'svd', 'twice', 'flj'), Case('core', 'svd', 'twice', 'CClj')]
+    yield [Case('core', 'rz-svd', 'svd a file that is not there', 'svd nothing.svd'), Case('core', 'rz-svd', 'svd twice', 'svd device.svd'),
+           Case('core', 'rz-svd', 'svd twice', 'svd device.svd'), Case('core', 'rz-svd', 'svd twice', 'flj'), Case('core', 'rz-svd', 'svd twice', 'CClj')]
+
+
+# each command and setting of the decompiler, on the functions of one program.
+DECOMPILER = [
+    *(Case('core', 'jsdec', command, command + ' @ main') for command in ('pdd', 'pdda', 'pddA', 'pddb', 'pddc')),
+    Case('core', 'jsdec', 'pddc', 'pdf @ main'),
+    *(Case('core', 'jsdec', command, command + ' @ main') for command in ('pddf', 'pddi', 'pddj', 'pddo', 'pddt')),
+    *(Case('core', 'jsdec', 'jsdec.' + setting, command) for setting in ('asm', 'blocks', 'casts', 'debug', 'highlight', 'il', 'il.sh.fixed.bank', 'paddr', 'xrefs')
+      for command in ('e jsdec.' + setting, f'e! jsdec.{setting}', 'pdd @@F', f'e! jsdec.{setting}')),
+]
 
 
 # the block as an open file.

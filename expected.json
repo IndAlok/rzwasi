@@ -8,7 +8,8 @@
      "open": {
       "pd 8": "ea46db7c1e77bb85a4e6a02315cb762c264a233208543900b8dc0b18db86511d",
       "pD 16": "ea3c05229a1d1c59c74d6763e8c4f55bdce9886b5abe035e8f268b9635087b92",
-      "parser wasm.pseudo on the first functions": "52a48c28f1d60caaf928b5143741402ab36e53a721e6cc5cc8017b97ca6ee3f9"
+      "parser wasm.pseudo on the first functions": "52a48c28f1d60caaf928b5143741402ab36e53a721e6cc5cc8017b97ca6ee3f9",
+      "core jsdec pdd": "2f05ba73fd3ccda167db86ae81bdb565a92cb60a08f3d12d98ed8f0ab0553deb"
      },
      "aa": {
       "afl": "0x0000006a    4 34   -> 33   entry0\n0x0000008e    1 25           sym.fcn.1\n0x000000a9    7 24           sym.fcn.2\n0x000000c3    1 53           sym.fcn.3\n0x000000fa    1 6            sym.fcn.4\n",
@@ -125,7 +126,8 @@
     "strings.wasm": {
      "open": {
       "pD 16": "d77a71f0765a07bf179c6ea5fbcec1908c7e59a40d5a492e85926bf597331d02",
-      "parser wasm.pseudo on the first functions": "b716670a6902a8faf54e30b4ccf9880c28df237d5422c7bf733da67074fd57e6"
+      "parser wasm.pseudo on the first functions": "b716670a6902a8faf54e30b4ccf9880c28df237d5422c7bf733da67074fd57e6",
+      "core jsdec pdd": "\u0000\n\njsdec has crashed (info: strings.wasm @ 0x1).\nPlease report the bug at https://github.com/rizinorg/jsdec/issues\nUse the option '--issue' or the command 'pddi' to generate \nthe needed data for the issue.\n"
      }
     },
     "random.bin": {
@@ -683,6 +685,22 @@
     "functions.elf": {
      "scene": {
       "aat sym.half => pd 3 @ sym.half": "\u0000/ sym.half();\n|           0x004002a0      mov   edi, 0x401358                        ; both ; pair.first\n|           0x004002a5      mov   eax, dword [rdi+pair.second]\n\\           0x004002a8      ret\n"
+     }
+    }
+   }
+  }
+ },
+ "A gadget reads nothing that an earlier one wrote while it was emulated": {
+  "owner": "emulated-writes",
+  "review": "0.11.0",
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "scene": {
+      "/Rg": "8aae2d20848ed3b913be44c68a78d2b6b8e6972b23bfcd4101c4ffc90608fd3d",
+      "/Rgj": "593b4496eb9668f436b14ff3b65693a8fa67fabdaf88c4dd5ba44eae5f108f22",
+      "/Rs 8": "90ed93b4fad1b67cd6ec72383f1344a747a5370f32b4c28e868518409f9a9715",
+      "/Rsj 8": "df5d481f01409c0e9700cbd8e68b782ada7b78aefd76177fa6f1fc79b0a83e01"
      }
     }
    }
