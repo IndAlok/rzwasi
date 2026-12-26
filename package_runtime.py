@@ -107,9 +107,9 @@ def abi_table():
 
 def build_inputs():
     """Files of this repository that shape a build."""
-    patches = (ROOT / 'patches/series').read_text().split()
+    patches = [name for series in ('series', 'jsdec') for name in (ROOT / 'patches' / series).read_text().split()]
     return ['build.sh', 'package_runtime.py', 'session-abi.json', *(f'patches/{name}' for name in (
-        'series', 'rzweb_session_api.c', 'rzweb_emscripten_stubs.c', 'rzweb_mmap.js', 'edit_sources.py',
+        'series', 'jsdec', 'rzweb_session_api.c', 'rzweb_emscripten_stubs.c', 'rzweb_mmap.js', 'edit_sources.py',
         'patch_threads.py', 'rz_emscripten_thread_stubs.h', *patches))]
 
 
