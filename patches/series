@@ -78,3 +78,6 @@ basefind-speed.patch
 open-and-write.patch
 damaged-commands.patch
 signature-memory.patch
+plugin-file.patch
+whole-texts.patch
+format-texts.patch
