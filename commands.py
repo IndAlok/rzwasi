@@ -36,10 +36,10 @@ SKIPPED = {
     'takes another file': r'(F[cds]|afco|arp[go]|cfj?|diff|idpx|k[do]|tos?|w(af|ff|u|xf)|yfa?)$',
     'can run without end or for minutes': r'B|(/mb|aaaa)$|ae(c|s[os]?u|zsu)',
 }
-# the first two leave the pinned native release with broken lists and the next ones can give a function a wrong name, so
-# commands after them would differ too. then come one that leaves little of a function, an empty map over the program, and
-# a mask for all writes.
-ALONE = re.compile('(fa|afbet|afs.*|afu|om|wm)$')
+# the first two leave the pinned native release with broken lists, the third adds an edge only in the package, and the next
+# ones can give a function a wrong name, so commands after them would differ too. then come one that leaves little of a
+# function, an empty map over the program, and a mask for all writes.
+ALONE = re.compile('(fa|afbet|afbe|afs.*|afu|om|wm)$')
 # these take away or move what the others show.
 LATE = ('afva', 'avgd', 'avgm', 'fR', 'oma', 'omm')
 SKIP = re.compile('|'.join(f'(?:{pattern})' for pattern in SKIPPED.values()))

@@ -928,7 +928,6 @@ SILENT = {
     'Asks for statistics of the emulator, which rizin never keeps': 'aek aek-',
     'Only frees the emulator, and the next command that needs one makes it again': 'aei-',
     'Only a shared object adds interrupts, which a browser cannot load': 'aeli aelir',
-    'Rizin refuses it whenever the block exists': 'afbe',
     'Neither engine has signatures for the samples': 'Fa',
     'No sample has stubs of objective-c selectors': 'aalos',
     'No sample is a go program': 'aalg',

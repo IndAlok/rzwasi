@@ -1172,5 +1172,55 @@
     }
    }
   }
+ },
+ "Strings of an ELF file are where they are in the file": {
+  "owner": "string-offsets",
+  "review": "0.11.0",
+  "answers": {}
+ },
+ "A file that its first reader refuses goes to the next one": {
+  "owner": "refused-files",
+  "review": "0.11.0",
+  "answers": {
+   "kinds": {
+    "modem.bin": {
+     "without -F": {
+      "iej": "[{\"vaddr\":32768,\"paddr\":256,\"baddr\":32768,\"laddr\":0,\"hvaddr\":32792,\"haddr\":24,\"type\":\"program\"}]\n",
+      "iSSj": "[{\"name\":\"LOAD0\",\"size\":32,\"vsize\":32,\"perm\":\"-r--\",\"paddr\":256,\"vaddr\":32768,\"align\":4096},{\"name\":\"ehdr\",\"size\":52,\"vsize\":52,\"perm\":\"-rw-\",\"paddr\":0,\"vaddr\":32768}]\n"
+     }
+    }
+   }
+  }
+ },
+ "The edge of a switch is added to a block that exists": {
+  "owner": "damaged-commands",
+  "review": "0.11.0",
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "aaa": {
+      "afbe entry0 entry0": "0\u0000"
+     }
+    }
+   }
+  }
+ },
+ "Marked data shows its own bytes, not the ones behind it": {
+  "owner": "damaged-commands",
+  "review": "0.11.0",
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "aaa": {
+      "pCd": "09e8f170b2f6c779fe602a6a392dd280c5b44f03c663ff50cb12aed8b56258d2",
+      "pCd 0x10": "801df2c1ed8580f685a3a9019e2407c73cd124892258c70974c632d703de2176",
+      "pDq": "23973b947afabdac66ed6949b5d832126431bf69441d6143d7033046a9451a60",
+      "pie": "6af88999bcc4065eee147e643b2764361976d2c525caea8df36244aec802b046",
+      "pdRq": "5292ee473244c6f285812b55efea27c0371a9efd210e890e469fd53450bb0b3b",
+      "pdq": "464602c701a24a67c39eda54d55abc034b14a026f5e9c50a1c033bdd0e00a096"
+     }
+    }
+   }
+  }
  }
 }
