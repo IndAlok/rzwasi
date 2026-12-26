@@ -24,15 +24,14 @@ ROOT = Path(__file__).resolve().parent
 RIZIN = 'https://github.com/rizinorg/rizin.git'
 # each runs in a copy of this repository with the new source. the first one alone needs the network.
 STEPS = {
-    'sources': './build.sh --jsdec --sources',
+    'sources': './build.sh --sources',
     'scripts': 'python3 -m unittest',
     'package': './build.sh -o dist',
     'inputs': 'python3 verify_runtime.py dist --check-sources',
     'reference': './build.sh --native -o reference && CC=musl-gcc ./build-native-session.sh reference',
     'comparison': './test-profile.sh reference/bin/rizin dist reports',
-    'decompiler': './build.sh --jsdec -o dist-jsdec && python3 verify_runtime.py dist-jsdec --check-sources'
-                  ' && JSDEC_DIR=.jsdec-src CC=musl-gcc ./build-native-session.sh reference',
-    'decompiler-comparison': './test-profile.sh reference/bin/rizin dist-jsdec reports-jsdec',
+    'without-plugins': './build.sh --stock -o dist-stock && python3 verify_runtime.py dist-stock --check-sources'
+                       ' && ./test-profile.sh reference/bin/rizin dist-stock reports-stock',
 }
 HOURS = 2
 TELLING = re.compile(r'error:|Error|^FAIL|^failed |does not apply|\bfailed after\b|"status": "different"|regression|^lost ')
@@ -178,15 +177,15 @@ def stopped_at(log):
 
 
 class Follow:
-    def __init__(self, work, builds):
-        self.work, self.builds = work, builds
+    def __init__(self, work, builds, rows=None):
+        self.work, self.builds, self.rows = work, builds, rows
         work.mkdir(exist_ok=True)
         self.pinned = (ROOT / 'COMMIT').read_text().strip()
         self.rizin = Rizin(work / 'rizin', self.pinned)
         self.memory = work / 'state.json'
         state = json.loads(self.memory.read_text()) if self.memory.exists() else {}
         here = self.here()
-        self.state = state if state.get('here') == here else {'here': here, 'failed': {}, 'passed': [], 'current': None, 'steps': []}
+        self.state = state if state.get('here') == here else {'here': here, 'failed': {}, 'passed': [], 'commands': {}, 'current': None, 'steps': []}
         self.lines = []
 
     @staticmethod
@@ -210,7 +209,7 @@ class Follow:
         run(tree, 'git', 'fetch', '--quiet', str(ROOT), 'HEAD')
         run(tree, 'git', 'reset', '--quiet', '--hard', 'FETCH_HEAD')
         if self.state['current'] != commit:
-            for folder in ('dist', 'dist-jsdec', 'reference', 'reports', 'reports-jsdec', *(path.name for path in tree.glob('.rizin-build-*'))):
+            for folder in ('dist', 'dist-stock', 'reference', 'reports', 'reports-stock', *(path.name for path in tree.glob('.rizin-build-*'))):
                 subprocess.run(['rm', '-rf', str(tree / folder)], check=True)
             self.state.update(current=commit, steps=[])
         write_source(tree, self.rizin, commit, carried)
@@ -252,6 +251,8 @@ class Follow:
             print(f'{commit[:8]}: {name} passed after {time.monotonic() - start:.0f} s', flush=True)
             self.state['steps'].append(name)
             self.remember()
+        items = json.loads((tree / 'reports/inventory.json').read_text())['items']
+        self.state['commands'][commit] = [key.partition('/')[2].strip() for key in items if key.startswith('command/')]
         self.state['passed'].append(commit)
         self.remember()
         return True
@@ -321,12 +322,24 @@ class Follow:
         best = self.search(commits)
         if best:
             self.move(commits[best[0]], best[1], len(commits) - best[0])
+            self.untried(commits[best[0]])
         else:
             self.say(f'the source stays at {self.rizin.about(self.pinned)}. nothing newer passed.')
         for commit in commits:
             if commit in self.state['failed']:
                 self.tell(commit)
         return int(not best or best[0] > 0)
+
+    def untried(self, commit):
+        """name the commands that the tests of rzweb do not type yet. it stops nothing here, those tests fail until each has a row."""
+        if not self.rows:
+            return
+        if not self.rows.is_file():
+            self.say(f'\n{self.rows} is missing, so nobody looked whether the tests of rzweb know every command.')
+            return
+        known = {row['command'] for row in json.loads(self.rows.read_text())}
+        if new := [name for name in self.state['commands'][commit] if name not in known]:
+            self.say('\nthese commands have no row in `mcp/test/commands.json` of rzweb: ' + ', '.join(f'`{name}`' for name in new))
 
     def move(self, commit, carried, count):
         dropped = write_source(ROOT, self.rizin, commit, carried)
@@ -343,13 +356,14 @@ class Follow:
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--builds', type=int, default=3, help='how many states are built at most (3)')
-    limit = parser.parse_args().builds
+    parser.add_argument('--rows', type=Path, help='mcp/test/commands.json of rzweb. the report names the commands that have no row there')
+    args = parser.parse_args()
     changed = run(ROOT, 'git', 'status', '--porcelain', '--untracked-files=no').stdout.decode()
     if changed:
         raise SystemExit(f'Commit your changes first, the new source gets a commit of its own:\n{changed}')
     work = ROOT / '.follow'
     try:
-        follow = Follow(work, limit)
+        follow = Follow(work, args.builds, args.rows)
         code = follow.follow()
         lines = follow.lines
     except (Offline, subprocess.CalledProcessError) as error:

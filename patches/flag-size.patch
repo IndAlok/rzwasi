@@ -60,3 +60,12 @@ index 7e92dd1..5840e67 100644
  				flag->offset, paddr, flag->size, flag->comment);
  			break;
  		}
+@@ -943,7 +943,7 @@
+ 	}
+ 	rz_cons_printf(core->cons, "0x%08" PFMT64x "\n", item->offset);
+ 	// FIXME: Use the API directly instead of calling the command
+-	snprintf(cmd, sizeof(cmd), "px@%" PFMT64d ":%" PFMT64d, item->offset, item->size);
++	snprintf(cmd, sizeof(cmd), "px %" PFMT64u " @ 0x%" PFMT64x, item->size, item->offset);
+ 	rz_core_cmd0(core, cmd);
+ 	return RZ_CMD_STATUS_OK;
+ }
