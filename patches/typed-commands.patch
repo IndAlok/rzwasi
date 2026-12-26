@@ -1,0 +1,563 @@
+diff --git a/librz/cons/grep.c b/librz/cons/grep.c
+index 8f976ca..7cef1ee 100644
+--- a/librz/cons/grep.c
++++ b/librz/cons/grep.c
+@@ -604,9 +604,14 @@ RZ_API void rz_cons_grepbuf(RZ_NONNULL RZ_BORROW RzCons *cons) {
+ 	cons->context->row = 0;
+ 	cons->context->col = 0;
+ 	cons->context->rowcol_calc_start = 0;
++	RzConsGrep *grep = &cons->context->grep;
++	const int unended = cons->context->buffer_len;
++	if (!cons->filter && unended > 0 && cons->context->buffer[unended - 1] != '\n' && !grep->charCounter && !grep->json && !grep->less && !grep->zoom) {
++		// the last line is a line too
++		rz_cons_memcat(cons, "\n", 1);
++	}
+ 	const char *buf = cons->context->buffer;
+ 	const int len = cons->context->buffer_len;
+-	RzConsGrep *grep = &cons->context->grep;
+ 	const char *in = buf;
+ 	int ret, total_lines = 0, l = 0, tl = 0;
+ 	bool show = false;
+@@ -815,7 +820,11 @@ RZ_API void rz_cons_grepbuf(RZ_NONNULL RZ_BORROW RzCons *cons) {
+ 
+ 	cons->context->buffer_len = rz_strbuf_length(ob);
+ 	if (grep->counter) {
+-		int cnt = grep->charCounter ? strlen(cons->context->buffer) : cons->lines;
++		int cnt = cons->lines;
++		if (grep->charCounter) {
++			// colors are no characters
++			cnt = cons->grep_color ? strlen(cons->context->buffer) : rz_str_ansi_filter(cons->context->buffer, NULL, NULL, -1);
++		}
+ 		if (cons->context->buffer_len < 10) {
+ 			cons->context->buffer_len = 10; // HACK
+ 		}
+diff --git a/librz/core/cmd/cmd.c b/librz/core/cmd/cmd.c
+index 8f430c0..a0a042d 100644
+--- a/librz/core/cmd/cmd.c
++++ b/librz/core/cmd/cmd.c
+@@ -378,7 +378,8 @@ static RzCmdStatus pointer_write(RzCore *core, const char *addr_arg, const char
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+ 
+-	if (rz_hex_str_is_valid(value_arg, false) > 0) {
++	const int digits = rz_hex_str_is_valid(value_arg, false);
++	if (digits > 0 && !(digits & 1)) {
+ 		// write a byte sequence
+ 		ok = rz_core_write_hexpair(core, addr, value_arg) > 0;
+ 	} else {
+@@ -2609,6 +2610,8 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_iomap_stmt) {
+ 	RzList *maps = rz_io_map_get_for_fd(core->io, fd);
+ 	RzIOMap *map;
+ 	RzCmdStatus res = RZ_CMD_STATUS_OK;
++	const ut64 orig_offset = core->offset;
++	const ut32 orig_blocksize = core->blocksize;
+ 	if (maps) {
+ 		RzListIter *iter;
+ 		rz_list_foreach (maps, iter, map) {
+@@ -2618,6 +2621,8 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_iomap_stmt) {
+ 			UPDATE_CMD_STATUS_RES(res, cmd_res, err);
+ 		}
+ 	err:
++		rz_core_block_size(core, orig_blocksize);
++		rz_core_seek(core, orig_offset, true);
+ 		rz_list_free(maps);
+ 	}
+ 	return res;
+@@ -2795,7 +2800,22 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(html_enable_stmt) {
+ 	TSNode command = ts_node_child_by_field_name(node, "command", strlen("command"));
+ 	int scr_html = rz_config_get_i(state->core->config, "scr.html");
+ 	rz_config_set_i(state->core->config, "scr.html", true);
++	RzCons *cons = state->core->cons;
++	const int before = rz_cons_get_buffer_len(cons);
+ 	RzCmdStatus res = handle_ts_stmt(state, command);
++	const int added = rz_cons_get_buffer_len(cons) - before;
++	if (cons->context->noflush && !scr_html && added > 0) {
++		// a caller that collects the output reads it after the setting is back
++		int len = added;
++		char *text = rz_str_ndup(rz_cons_get_buffer(cons) + before, added);
++		char *html = text ? rz_cons_html_filter(cons, text, &len) : NULL;
++		if (html) {
++			rz_cons_drop(cons, added);
++			rz_cons_memcat(cons, html, len);
++		}
++		free(html);
++		free(text);
++	}
+ 	if (scr_html != -1) {
+ 		rz_cons_flush(state->core->cons);
+ 		rz_config_set_i(state->core->config, "scr.html", scr_html);
+@@ -3357,9 +3377,14 @@ RZ_IPI RzCmdStatus rz_help_handler(RzCore *core, int argc, const char **argv) {
+ 	const char *reset = use_color ? core->cons->context->pal.reset : "";
+ 	rz_cons_printf(core->cons, "Welcome to Rizin!\n\n");
+ 	rz_cons_printf(core->cons, "%sFastest way to help yourself%s\n", cmd_bold, reset);
++#if __EMSCRIPTEN__
++	rz_cons_printf(core->cons, "Type %s?*~<word>%s to search all commands' short descriptions.\n", cmd_color, reset);
++	rz_cons_printf(core->cons, "Type %sel~<word>%s to search all settings' descriptions.\n", cmd_color, reset);
++#else
+ 	rz_cons_printf(core->cons, "Type %s?**%s to search all commands' short descriptions.\n", cmd_color, reset);
+ 	rz_cons_printf(core->cons, "Type %s?***%s to search all commands' long descriptions.\n", cmd_color, reset);
+ 	rz_cons_printf(core->cons, "Type %s?**e%s to search all settings' descriptions.\n", cmd_color, reset);
++#endif
+ 	rz_cons_printf(core->cons, "\n");
+ 	rz_cons_printf(core->cons, "Type %s?%s for a list of commands available.\n", cmd_color, reset);
+ 	rz_cons_printf(core->cons, "Append %s?%s to any command to get the list of sub-commands or more details about a specific command.\n", cmd_color, reset);
+diff --git a/librz/core/cmd/cmd_debug.c b/librz/core/cmd/cmd_debug.c
+index e3c0134..49b27e3 100644
+--- a/librz/core/cmd/cmd_debug.c
++++ b/librz/core/cmd/cmd_debug.c
+@@ -1189,6 +1189,10 @@ RZ_IPI RzCmdStatus rz_cmd_debug_dmi_closest_handler(RzCore *core, int argc, cons
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+ 	RzCoreBinFilter filter = { .offset = UT64_MAX, .name = closest_symbol->name };
++	if (state->mode == RZ_OUTPUT_MODE_JSON) {
++		// with its title it would be a part of an object
++		return bool2status(rz_core_bin_symbols_print(core, bf, state, &filter));
++	}
+ 	rz_core_bin_print(core, bf, RZ_CORE_BIN_ACC_SYMBOLS, &filter, state, NULL);
+ 	return RZ_CMD_STATUS_OK;
+ }
+@@ -1892,7 +1896,11 @@ RZ_IPI RzCmdStatus rz_cmd_debug_trace_add_handler(RzCore *core, int argc, const
+ // dt++
+ RZ_IPI RzCmdStatus rz_cmd_debug_trace_add_addrs_handler(RzCore *core, int argc, const char **argv) {
+ 	for (int i = 1; i < argc; ++i) {
+-		ut64 addr = rz_num_get(NULL, argv[i]);
++		ut64 addr = rz_num_math(core->num, argv[i]);
++		if (core->num->nc.errors) {
++			RZ_LOG_ERROR("'%s' is not an address\n", argv[i]);
++			return RZ_CMD_STATUS_ERROR;
++		}
+ 		RzDebugTracepoint *t = rz_debug_trace_add(core->dbg, addr, 1);
+ 		if (!t) {
+ 			RZ_LOG_ERROR("Cannot add trace at address %" PFMT64x ".\n", addr);
+@@ -2257,34 +2265,35 @@ RZ_IPI RzCmdStatus rz_cmd_debug_show_bp_index_handler(RzCore *core, int argc, co
+ RZ_IPI RzCmdStatus rz_cmd_debug_list_bp_indexes_handler(RzCore *core, int argc, const char **argv) {
+ 	RzBreakpointItem *bpi;
+ 	RzListIter *iter;
+-	unsigned int index = 0;
++	// the list has another order than the indexes that the other commands take
+ 	rz_list_foreach (core->dbg->bp->bps, iter, bpi) {
+-		if (!bpi) {
+-			RZ_LOG_ERROR("Unable to find breakpoint at index %d\n", index);
+-		} else {
+-			rz_cons_printf(core->cons, "%d 0x%08" PFMT64x " E:%d T:%d\n", index, bpi->addr, bpi->enabled, bpi->trace);
+-		}
+-		index++;
++		const int index = rz_bp_get_index_at(core->dbg->bp, bpi->addr);
++		rz_cons_printf(core->cons, "%d 0x%08" PFMT64x " E:%d T:%d\n", index, bpi->addr, bpi->enabled, bpi->trace);
+ 	}
+ 	return RZ_CMD_STATUS_OK;
+ }
+ 
+ // dbi-
+ RZ_IPI RzCmdStatus rz_cmd_debug_remove_bp_index_handler(RzCore *core, int argc, const char **argv) {
+-	ut64 addr;
++	RzCmdStatus status = RZ_CMD_STATUS_OK;
+ 	for (int i = 1; i < argc; i++) {
+-		addr = rz_num_math(core->num, argv[i]);
+-		if (!rz_bp_del_index(core->dbg->bp, addr)) {
+-			RZ_LOG_ERROR("No breakpoint found at %" PFMT64x "\n", addr);
++		const int index = rz_num_math(core->num, argv[i]);
++		if (!rz_bp_get_index(core->dbg->bp, index) || !rz_bp_del_index(core->dbg->bp, index)) {
++			RZ_LOG_ERROR("Unable to find breakpoint with index %d\n", index);
++			status = RZ_CMD_STATUS_ERROR;
+ 		}
+ 	}
+-	return RZ_CMD_STATUS_OK;
++	return status;
+ }
+ 
+ // dbix
+ RZ_IPI RzCmdStatus rz_cmd_debug_set_expr_bp_index_handler(RzCore *core, int argc, const char **argv) {
+ 	int index = rz_num_math(core->num, argv[1]);
+ 	RzBreakpointItem *bpi = rz_bp_get_index(core->dbg->bp, index);
++	if (!bpi) {
++		RZ_LOG_ERROR("Unable to find breakpoint with index %d\n", index);
++		return RZ_CMD_STATUS_ERROR;
++	}
+ 	rz_bp_item_set_expr(bpi, argv[2]);
+ 	return RZ_CMD_STATUS_OK;
+ }
+@@ -2293,6 +2302,10 @@ RZ_IPI RzCmdStatus rz_cmd_debug_set_expr_bp_index_handler(RzCore *core, int argc
+ RZ_IPI RzCmdStatus rz_cmd_debug_run_command_bp_index_handler(RzCore *core, int argc, const char **argv) {
+ 	int index = rz_num_math(core->num, argv[1]);
+ 	RzBreakpointItem *bpi = rz_bp_get_index(core->dbg->bp, index);
++	if (!bpi) {
++		RZ_LOG_ERROR("Unable to find breakpoint with index %d\n", index);
++		return RZ_CMD_STATUS_ERROR;
++	}
+ 	rz_bp_item_set_data(bpi, argv[2]);
+ 	return RZ_CMD_STATUS_OK;
+ }
+@@ -2371,7 +2384,7 @@ RZ_IPI RzCmdStatus rz_cmd_debug_toggle_bp_trace_index_handler(RzCore *core, int
+ 		RZ_LOG_ERROR("Unable to find breakpoint with index %d\n", index);
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+-	bpi->trace = !bpi->enabled;
++	bpi->trace = !bpi->trace;
+ 	return RZ_CMD_STATUS_OK;
+ }
+ 
+diff --git a/librz/core/cmd/cmd_eval.c b/librz/core/cmd/cmd_eval.c
+index 3e4a74e..f241942 100644
+--- a/librz/core/cmd/cmd_eval.c
++++ b/librz/core/cmd/cmd_eval.c
+@@ -417,7 +417,11 @@ RZ_IPI RzCmdStatus rz_cmd_eval_color_highlight_instruction_word_handler(RzCore *
+ RZ_IPI RzCmdStatus rz_cmd_eval_color_highlight_list_current_handler(RzCore *core, int argc, const char **argv) {
+ 	RzCmdStateOutput state = { 0 };
+ 	rz_cmd_state_output_init(&state, RZ_OUTPUT_MODE_STANDARD, core);
+-	rz_core_meta_print_list_in_function(core, RZ_META_TYPE_COMMENT, core->offset, &state);
++	ut64 size;
++	RzAnalysisMetaItem *item = rz_meta_get_at(core->analysis, core->offset, RZ_META_TYPE_HIGHLIGHT, &size);
++	if (item) {
++		rz_core_meta_print(core, item, core->offset, size, true, &state);
++	}
+ 	rz_cmd_state_output_print(&state, core->cons);
+ 	rz_cmd_state_output_fini(&state);
+ 	return RZ_CMD_STATUS_OK;
+diff --git a/librz/core/cmd/cmd_help.c b/librz/core/cmd/cmd_help.c
+index fdf8030..dac6992 100644
+--- a/librz/core/cmd/cmd_help.c
++++ b/librz/core/cmd/cmd_help.c
+@@ -141,7 +141,7 @@ RZ_IPI RzCmdStatus rz_cmd_help_search_handler(RzCore *core, int argc, const char
+ 	if (argc == 2 && RZ_STR_ISNOTEMPTY(argv[1])) {
+ 		begin = rz_cmd_get_desc(core->rcmd, argv[1]);
+ 		if (!begin) {
+-			RZ_LOG_ERROR("Command '%s' does not exist.\n", argv[1]);
++			RZ_LOG_ERROR("There is no command '%s'. ?*~%s searches the help of all commands.\n", argv[1], argv[1]);
+ 			status = RZ_CMD_STATUS_ERROR;
+ 			goto exit_status;
+ 		}
+diff --git a/librz/core/cmd/cmd_interpret.c b/librz/core/cmd/cmd_interpret.c
+index d603d2c..aa61a4b 100644
+--- a/librz/core/cmd/cmd_interpret.c
++++ b/librz/core/cmd/cmd_interpret.c
+@@ -6,10 +6,17 @@
+ #include <cmd_descs.h>
+ #include "../core_private.h"
+ 
++static RzCmdStatus repeat_last(RzCore *core, bool next) {
++	if (!rz_core_cmd_lastcmd_repeat(core, next)) {
++		RZ_LOG_ERROR("core: Nothing to repeat. Only p, x, d and $ commands and macro calls are repeated\n");
++		return RZ_CMD_STATUS_ERROR;
++	}
++	return RZ_CMD_STATUS_OK;
++}
++
+ RZ_IPI RzCmdStatus rz_interpret_handler(RzCore *core, int argc, const char **argv) {
+ 	if (argc == 1) {
+-		rz_core_cmd_lastcmd_repeat(core, 0);
+-		return RZ_CMD_STATUS_OK;
++		return repeat_last(core, false);
+ 	} else if (argc == 2) {
+ 		int tmp_html = core->cons->is_html;
+ 		core->cons->is_html = 0;
+@@ -36,8 +43,7 @@ RZ_IPI RzCmdStatus rz_interpret_output_handler(RzCore *core, int argc, const cha
+ }
+ 
+ RZ_IPI RzCmdStatus rz_repeat_forward_handler(RzCore *core, int argc, const char **argv) {
+-	rz_core_cmd_lastcmd_repeat(core, 1);
+-	return RZ_CMD_STATUS_OK;
++	return repeat_last(core, true);
+ }
+ 
+ RZ_IPI RzCmdStatus rz_interpret_script_handler(RzCore *core, int argc, const char **argv) {
+diff --git a/librz/core/cmd/cmd_macro.c b/librz/core/cmd/cmd_macro.c
+index ffce180..efb301d 100644
+--- a/librz/core/cmd/cmd_macro.c
++++ b/librz/core/cmd/cmd_macro.c
+@@ -43,7 +43,11 @@ RZ_IPI RzCmdStatus rz_macros_list_handler(RzCore *core, int argc, const char **a
+ }
+ 
+ RZ_IPI RzCmdStatus rz_macros_remove_handler(RzCore *core, int argc, const char **argv) {
+-	return bool2status(rz_cmd_macro_rm(core->rcmd, argv[1]));
++	if (!rz_cmd_macro_rm(core->rcmd, argv[1])) {
++		RZ_LOG_ERROR("core: There is no macro '%s', ( lists them\n", argv[1]);
++		return RZ_CMD_STATUS_ERROR;
++	}
++	return RZ_CMD_STATUS_OK;
+ }
+ 
+ RZ_IPI RzCmdStatus rz_macros_handler(RzCore *core, const char *name, const char **args, const char *body, const char **argv) {
+diff --git a/librz/core/cmd/cmd_math.c b/librz/core/cmd/cmd_math.c
+index ca9c006..1bd76cf 100644
+--- a/librz/core/cmd/cmd_math.c
++++ b/librz/core/cmd/cmd_math.c
+@@ -755,13 +755,8 @@ RZ_IPI RzCmdStatus rz_input_msg_handler(RzCore *core, int argc, const char **arg
+ }
+ 
+ RZ_IPI RzCmdStatus rz_input_conditional_handler(RzCore *core, int argc, const char **argv) {
+-	if (!rz_cons_is_interactive(core->cons)) {
+-		RZ_LOG_ERROR("core: Not running in interactive mode\n");
+-		return RZ_CMD_STATUS_WRONG_ARGS;
+-	}
+ 	core->num->value = !rz_num_conditional(core->num, argv[1]);
+ 	rz_cons_printf(core->cons, "%s\n", rz_str_bool(!core->num->value));
+-	rz_cons_set_raw(core->cons, 0);
+ 	return RZ_CMD_STATUS_OK;
+ }
+ 
+diff --git a/librz/core/cmd/cmd_shell.c b/librz/core/cmd/cmd_shell.c
+index 0de517a..63ab5f4 100644
+--- a/librz/core/cmd/cmd_shell.c
++++ b/librz/core/cmd/cmd_shell.c
+@@ -316,6 +316,7 @@ RZ_IPI RzCmdStatus rz_cmd_shell_uniq_handler(RzCore *core, int argc, const char
+ 	}
+ 	char *res = rz_syscmd_uniq(argv[1]);
+ 	if (!res) {
++		RZ_LOG_ERROR("core: Cannot read the file \"%s\"\n", argv[1]);
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+ 	rz_cons_print(core->cons, res);
+@@ -391,6 +392,9 @@ RZ_IPI RzCmdStatus rz_cmd_shell_mv_handler(RzCore *core, int argc, const char **
+ 
+ 	// TODO: if we want to support directories we need to iterate over subdir and copy+delete the files they cointains.
+ 	bool ok = rz_file_move(src, dst);
++	if (!ok) {
++		RZ_LOG_ERROR("core: Cannot move \"%s\" to \"%s\"\n", src, dst);
++	}
+ 	free(tmp);
+ 
+ 	return ok ? RZ_CMD_STATUS_OK : RZ_CMD_STATUS_ERROR;
+@@ -446,10 +450,11 @@ RZ_IPI RzCmdStatus rz_cmd_shell_cat_handler(RzCore *core, int argc, const char *
+ 		return oldText ? RZ_CMD_STATUS_OK : RZ_CMD_STATUS_ERROR;
+ 	}
+ 	char *res = rz_syscmd_cat(path);
+-	if (res) {
+-		rz_cons_print(core->cons, res);
+-		free(res);
++	if (!res) {
++		return RZ_CMD_STATUS_ERROR;
+ 	}
++	rz_cons_print(core->cons, res);
++	free(res);
+ 	return RZ_CMD_STATUS_OK;
+ }
+ 
+@@ -486,6 +491,7 @@ RZ_IPI RzCmdStatus rz_cmd_shell_sort_handler(RzCore *core, int argc, const char
+ 	}
+ 	char *res = rz_syscmd_sort(argv[1]);
+ 	if (!res) {
++		RZ_LOG_ERROR("core: Cannot read the file \"%s\"\n", argv[1]);
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+ 	rz_cons_print(core->cons, res);
+diff --git a/librz/core/cmd/cmd_tasks.c b/librz/core/cmd/cmd_tasks.c
+index 20ff92e..6d06f93 100644
+--- a/librz/core/cmd/cmd_tasks.c
++++ b/librz/core/cmd/cmd_tasks.c
+@@ -17,33 +17,12 @@ static int task_enqueue(RzCore *core, const char *cmd, bool transient) {
+ 	return 0;
+ }
+ 
+-static int task_output(RzCore *core, int tid) {
+-	if (!tid) {
+-		return -1;
+-	}
+-	RzCoreTask *task = rz_core_task_get_incref(&core->tasks, tid);
+-	if (task) {
+-		const char *res = rz_core_cmd_task_get_result(task);
+-		if (res) {
+-			rz_cons_println(core->cons, res);
+-		}
+-		rz_core_task_decref(task);
+-	} else {
+-		RZ_LOG_ERROR("core: Cannot find task\n");
+-		return -1;
+-	}
+-	return 0;
+-}
+-
+-static int task_break(RzCore *core, int tid) {
+-	if (!tid) {
+-		return -1;
+-	}
+-	if (!rz_core_task_is_cmd(core, tid)) {
+-		return -1;
++static bool is_task(RzCore *core, const char *arg) {
++	if (rz_core_task_is_cmd(core, rz_num_math(core->num, arg))) {
++		return true;
+ 	}
+-	rz_core_task_break(&core->tasks, tid);
+-	return 0;
++	RZ_LOG_ERROR("core: There is no task %s, & lists them\n", arg);
++	return false;
+ }
+ 
+ RZ_IPI RzCmdStatus rz_tasks_handler(RzCore *core, int argc, const char **argv, RzOutputMode mode) {
+@@ -61,21 +40,31 @@ RZ_IPI RzCmdStatus rz_tasks_transient_handler(RzCore *core, int argc, const char
+ }
+ 
+ RZ_IPI RzCmdStatus rz_tasks_output_handler(RzCore *core, int argc, const char **argv) {
+-	int tid = rz_num_math(core->num, argv[1]);
+-	return rz_cmd_int2status(task_output(core, tid));
++	if (!is_task(core, argv[1])) {
++		return RZ_CMD_STATUS_ERROR;
++	}
++	RzCoreTask *task = rz_core_task_get_incref(&core->tasks, rz_num_math(core->num, argv[1]));
++	const char *res = rz_core_cmd_task_get_result(task);
++	if (res) {
++		rz_cons_println(core->cons, res);
++	}
++	rz_core_task_decref(task);
++	return RZ_CMD_STATUS_OK;
+ }
+ 
+ RZ_IPI RzCmdStatus rz_tasks_break_handler(RzCore *core, int argc, const char **argv) {
+-	int tid = rz_num_math(core->num, argv[1]);
+-	return rz_cmd_int2status(task_break(core, tid));
++	if (!is_task(core, argv[1])) {
++		return RZ_CMD_STATUS_ERROR;
++	}
++	rz_core_task_break(&core->tasks, rz_num_math(core->num, argv[1]));
++	return RZ_CMD_STATUS_OK;
+ }
+ 
+ RZ_IPI RzCmdStatus rz_tasks_delete_handler(RzCore *core, int argc, const char **argv) {
+-	int tid = rz_num_math(core->num, argv[1]);
+-	if (!rz_core_task_is_cmd(core, tid)) {
++	if (!is_task(core, argv[1])) {
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+-	return rz_core_task_del(&core->tasks, tid) ? RZ_CMD_STATUS_OK : RZ_CMD_STATUS_ERROR;
++	return rz_core_task_del(&core->tasks, rz_num_math(core->num, argv[1])) ? RZ_CMD_STATUS_OK : RZ_CMD_STATUS_ERROR;
+ }
+ 
+ RZ_IPI RzCmdStatus rz_tasks_delete_all_handler(RzCore *core, int argc, const char **argv) {
+@@ -88,7 +77,8 @@ RZ_IPI RzCmdStatus rz_tasks_wait_handler(RzCore *core, int argc, const char **ar
+ 	if (argc == 2) {
+ 		tid = rz_num_math(core->num, argv[1]);
+ 	}
+-	if (!rz_core_task_is_cmd(core, tid)) {
++	// without a number it waits for all of them
++	if (argc == 2 && !is_task(core, argv[1])) {
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+ 	rz_core_task_join(&core->tasks, core->tasks.current_task, tid ? tid : -1);
+diff --git a/librz/core/p/core_dex.c b/librz/core/p/core_dex.c
+index 4bf1425..38e0991 100644
+--- a/librz/core/p/core_dex.c
++++ b/librz/core/p/core_dex.c
+@@ -170,6 +170,7 @@ RZ_IPI RzCmdStatus rz_cmd_dexs_handler(RzCore *core, int argc, const char **argv
+ 
+ 	RzBinDex *dex = core_dex_get_class(core);
+ 	if (!dex) {
++		RZ_LOG_ERROR("core: This needs a DEX file, and none is open\n");
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+ 
+@@ -270,6 +271,7 @@ RZ_IPI RzCmdStatus rz_cmd_dexe_handler(RzCore *core, int argc, const char **argv
+ 
+ 	RzBinDex *dex = core_dex_get_class(core);
+ 	if (!dex) {
++		RZ_LOG_ERROR("core: This needs a DEX file, and none is open\n");
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+ 
+diff --git a/librz/debug/trace.c b/librz/debug/trace.c
+index c92808b..afe1a26 100644
+--- a/librz/debug/trace.c
++++ b/librz/debug/trace.c
+@@ -288,7 +288,7 @@ RZ_API RzDebugTracepoint *rz_debug_trace_add(RzDebug *dbg, ut64 addr, int size)
+ 	}
+ 	tp->stamp = rz_time_now_mono();
+ 	tp->addr = addr;
+-	tp->tags = tag;
++	tp->tag = tag;
+ 	tp->size = size;
+ 	tp->count = ++dbg->trace->count;
+ 	tp->times = 1;
+diff --git a/librz/util/syscmd.c b/librz/util/syscmd.c
+index cdfa393..80e0a2f 100644
+--- a/librz/util/syscmd.c
++++ b/librz/util/syscmd.c
+@@ -16,13 +16,8 @@ static int cmpstr(const void *_a, const void *_b, void *user) {
+ RZ_API RZ_OWN char *rz_syscmd_sort(RZ_NONNULL const char *file) {
+ 	rz_return_val_if_fail(file, NULL);
+ 
+-	const char *p = NULL;
++	const char *p = file;
+ 	char *sorted_str = NULL;
+-	if ((p = strchr(file, ' '))) {
+-		p = p + 1;
+-	} else {
+-		p = file;
+-	}
+ 	if (p && *p) {
+ 		char *filename = rz_str_dup(p);
+ 		rz_str_trim(filename);
+@@ -86,7 +81,11 @@ RZ_API RZ_OWN char *rz_syscmd_sort_str(RZ_NONNULL const char *input) {
+ 	}
+ 
+ 	rz_list_sort(list, cmpstr, NULL);
+-	rz_list_del_n(list, 0);
++	// the piece behind the last line break is no line.
++	const char *first = rz_list_get_n(list, 0);
++	if (first && !*first) {
++		rz_list_del_n(list, 0);
++	}
+ 	char *sorted_str = rz_list_to_str(list, '\n', true);
+ 
+ 	rz_list_free(list);
+@@ -97,12 +96,7 @@ RZ_API RZ_OWN char *rz_syscmd_sort_str(RZ_NONNULL const char *input) {
+ RZ_API RZ_OWN char *rz_syscmd_head(RZ_NONNULL const char *file, int count) {
+ 	rz_return_val_if_fail(file, NULL);
+ 
+-	const char *p = NULL;
+-	if ((p = strchr(file, ' '))) {
+-		p = p + 1;
+-	} else {
+-		p = file;
+-	}
++	const char *p = file;
+ 	if (p && *p) {
+ 		char *filename = rz_str_dup(p);
+ 		rz_str_trim(filename);
+@@ -121,14 +115,7 @@ RZ_API RZ_OWN char *rz_syscmd_head(RZ_NONNULL const char *file, int count) {
+ RZ_API RZ_OWN char *rz_syscmd_tail(RZ_NONNULL const char *file, int count) {
+ 	rz_return_val_if_fail(file, NULL);
+ 
+-	const char *p = NULL;
+-	if (file) {
+-		if ((p = strchr(file, ' '))) {
+-			p = p + 1;
+-		} else {
+-			p = file;
+-		}
+-	}
++	const char *p = file;
+ 	if (p && *p) {
+ 		char *filename = rz_str_dup(p);
+ 		rz_str_trim(filename);
+@@ -147,15 +134,8 @@ RZ_API RZ_OWN char *rz_syscmd_tail(RZ_NONNULL const char *file, int count) {
+ RZ_API RZ_OWN char *rz_syscmd_uniq(RZ_NONNULL const char *file) {
+ 	rz_return_val_if_fail(file, NULL);
+ 
+-	const char *p = NULL;
++	const char *p = file;
+ 	char *uniq_str = NULL;
+-	if (file) {
+-		if ((p = strchr(file, ' '))) {
+-			p = p + 1;
+-		} else {
+-			p = file;
+-		}
+-	}
+ 	if (p && *p) {
+ 		char *filename = rz_str_dup(p);
+ 		rz_str_trim(filename);
+@@ -310,14 +290,7 @@ RZ_API RZ_OWN char *rz_syscmd_join(RZ_NONNULL const char *file1, RZ_NONNULL cons
+ RZ_API RZ_OWN char *rz_syscmd_cat(RZ_NONNULL const char *file) {
+ 	rz_return_val_if_fail(file, NULL);
+ 
+-	const char *p = NULL;
+-	if (file) {
+-		if ((p = strchr(file, ' '))) {
+-			p = p + 1;
+-		} else {
+-			p = file;
+-		}
+-	}
++	const char *p = file;
+ 	if (p && *p) {
+ 		char *filename = rz_str_dup(p);
+ 		rz_str_trim(filename);
