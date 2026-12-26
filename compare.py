@@ -177,23 +177,28 @@ class Engines:
             raise ValueError(f'The native release stopped at {commands[len(answers)]!r} on {sample}')
         return answers
 
-    def fatal(self, sample, prepared, commands):
-        """the commands that end the official program after the prepared ones."""
+    def fatal(self, sample, prepared, commands, *options):
+        """the commands that end the official program after the prepared ones, or the native adapter with its options. a use of
+        freed memory often ends only one of them."""
         lost = []
         while True:
             asked = [cmd for cmd in commands if cmd not in lost]
             answers = self.split([*self.native, self.rizin], sample, [*prepared, *asked])
-            if len(answers) == len(prepared) + len(asked):
-                return lost
             if len(answers) < len(prepared):
                 raise ValueError(f'The native release stopped at {prepared[len(answers)]!r} on {sample}')
-            lost.append(asked[len(answers) - len(prepared)])
+            reached = len(answers) - len(prepared)
+            if reached == len(asked):
+                reached = len(self.adapted(sample, asked, *options))
+            if reached == len(asked):
+                return lost
+            lost.append(asked[reached])
 
     def program(self, sample, commands, options=(), messages=False):
         """the packaged program, which sees the file as /input/0."""
         return self.split(['node', HERE / 'run-tool.cjs', self.dist, 'rizin', sample, '--'], '/input/0', commands, options, messages)
 
-    def adapter(self, sample, commands, *options):
+    def adapted(self, sample, commands, *options):
+        """answers of the native adapter with their status, fewer than commands when one of them ends it."""
         def run(commands, complete=False):
             argv = [*self.native, self.driver, self.manifest['version'], sample, '--status', *options,
                     'e flirt.sigdb.load.system=false', *commands]
@@ -205,7 +210,10 @@ class Engines:
             if process.returncode and not complete and len(answers) == len(commands):
                 raise ValueError(f'The native adapter did not close {sample}')
             return answers
-        answers = apart(commands, is_macho(sample), run)
+        return apart(commands, is_macho(sample), run)
+
+    def adapter(self, sample, commands, *options):
+        answers = self.adapted(sample, commands, *options)
         if len(answers) != len(commands):
             raise ValueError(f'The native adapter stopped at {commands[len(answers)]!r} on {sample}')
         return answers
@@ -629,7 +637,7 @@ def through_project(engines, suite, sample, before, after, recorded, marks=[], d
             # the project brings the setting of the browser along.
             prepared = [f'Poo {path}', f'Ps {again}', 'tfj', 'e flirt.sigdb.load.system=false']
             if cplusplus and not engines.patched:
-                lost = engines.fatal(sample, prepared, second)
+                lost = engines.fatal(sample, prepared, second, '--resume', path)
             asked = [cmd for cmd in second if cmd not in lost]
             _, _, types, _, *official = engines.official(sample, [*prepared, *asked])
             theirs = engines.with_status(official, sample, asked, '--resume', path)
