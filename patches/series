@@ -79,3 +79,4 @@ open-and-write.patch
 damaged-commands.patch
 signature-memory.patch
 plugin-file.patch
+format-texts.patch
