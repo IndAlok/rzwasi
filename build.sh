@@ -19,6 +19,9 @@ ENABLE_JSDEC="${ENABLE_JSDEC:-0}"
 JSDEC_PIN=f10b8c1b3eafa4ce2eadbc40f9e0e3d0ddffaf7e
 JSDEC_COMMIT="${JSDEC_COMMIT:-$JSDEC_PIN}"
 
+# the signatures of the official release. its wrap names a branch.
+SIGDB_PIN=4addbed50cd3b50eeef5a41d72533d079ebbfbf8
+
 print_status() { echo -e "\033[1;34m==>\033[0m $1"; }
 print_error() { echo -e "\033[1;31mError:\033[0m $1" >&2; }
 print_success() { echo -e "\033[1;32mok\033[0m $1"; }
@@ -26,6 +29,18 @@ fetch_commit() {
     git init --quiet "$3" # changes nothing in a folder that is one already
     git -C "$3" fetch --quiet --depth 1 "$1" "$2"
     git -C "$3" -c advice.detachedHead=false checkout --quiet FETCH_HEAD
+}
+
+apply_patches() {
+    print_status "Applying patches..."
+    local patch
+    while read -r patch; do
+        if ! git apply "${SCRIPT_DIR}/patches/${patch}"; then
+            print_error "${patch} does not apply to this source."
+            exit 1
+        fi
+    done < <(tr -d '\r' < "${SCRIPT_DIR}/patches/$1")
+    print_success "Patches applied"
 }
 
 # fetch_jsdec: everything of the decompiler that needs the network.
@@ -59,12 +74,17 @@ build_jsdec_wasm() {
             print_error "Expected quickjs-ng v0.8.0 for this jsdec."
             exit 1
         fi
+        # the tree of an earlier build has the patches already.
+        for patch in $(tac "${SCRIPT_DIR}/patches/jsdec" | tr -d '\r'); do
+            git apply -R "${SCRIPT_DIR}/patches/${patch}" 2>/dev/null || true
+        done
         for repo in "$JSDEC_DIR" "$qjs_dir"; do
             if [ -n "$(git -C "$repo" status --porcelain --untracked-files=no)" ]; then
-                print_error "Local changes in ${repo}. The build uses unchanged jsdec sources only."
+                print_error "Local changes in ${repo}. The build uses the pinned jsdec with patches/jsdec only. Remove the folder to get it again."
                 exit 1
             fi
         done
+        apply_patches jsdec
 
         # Native codegen tools only. build_type=standalone avoids any rizin dep.
         print_status "jsdec: building native qjsc + modjs_gen..."
@@ -249,7 +269,7 @@ cd "$RIZIN_DIR"
 archives=()
 for wrap in subprojects/*.wrap; do
     name=$(basename "$wrap" .wrap)
-    # not part of the runtime: signatures, the style of the api pages and capstone versions that the default build leaves out.
+    # the signatures have a commit of their own. not part of the runtime: the style of the api pages and capstone versions that the default build leaves out.
     case "$name" in sigdb|doxygen-awesome-css|capstone-v*) continue ;; esac
     directory=$(wrap_value "$wrap" directory)
     # some dependencies live in rizin's own repository.
@@ -278,6 +298,13 @@ for wrap in subprojects/*.wrap; do
     overlay=$(wrap_value "$wrap" patch_directory)
     if [ -n "$overlay" ]; then cp -R "subprojects/packagefiles/${overlay}/." "subprojects/${directory}/"; fi
 done
+signatures="${SOURCE_DIR}/subprojects/sigdb"
+if [ "$(git -C "$signatures" rev-parse HEAD 2>/dev/null)" != "$SIGDB_PIN" ]; then
+    print_status "Fetching the signatures ${SIGDB_PIN}..."
+    rm -rf "$signatures"
+    fetch_commit https://github.com/rizinorg/sigdb.git "$SIGDB_PIN" "$signatures"
+fi
+copy_repository "$signatures" subprojects/sigdb
 # meson checks each archive against its recorded hash while unpacking.
 mkdir -p subprojects/packagecache
 cp "${SOURCE_DIR}"/subprojects/packagecache/* subprojects/packagecache/
@@ -289,18 +316,6 @@ if [ "$DOWNLOAD" = 1 ]; then
     exit 0
 fi
 print_success "Source tree ready"
-
-apply_patches() {
-    print_status "Applying patches..."
-    local patch
-    while read -r patch; do
-        if ! git apply "${SCRIPT_DIR}/patches/${patch}"; then
-            print_error "${patch} does not apply to this source."
-            exit 1
-        fi
-    done < <(tr -d '\r' < "${SCRIPT_DIR}/patches/$1")
-    print_success "Patches applied"
-}
 
 # static programs with their libraries and headers, so the session driver links with them too. the reference has only
 # the patches that take back a mistake of the pinned commit which ends the program or shows in the answers for most files.
@@ -314,7 +329,7 @@ if [ -n "$NATIVE" ]; then
     # libraries of the system are built for another c library.
     env -u CC PKG_CONFIG_LIBDIR=/nonexistent meson setup build --native-file native.ini --prefix="$OUTPUT_DIR" --libdir=lib \
         --buildtype=release --default-library=static -Dstatic_runtime=true -Dportable=true -Dregenerate_cmds=disabled \
-        -Denable_tests=false -Denable_rz_test=false
+        -Dinstall_sigdb=true -Denable_tests=false -Denable_rz_test=false
     ninja -C build -j"$BUILD_JOBS" install
     print_success "Native programs: ${OUTPUT_DIR}"
     exit 0
@@ -468,6 +483,7 @@ meson setup "${BUILD_DIR}" \
     -Duse_zlib=true \
     -Denable_tests=false \
     -Denable_rz_test=false \
+    -Dinstall_sigdb=true \
     -Dcli=enabled \
     -Dportable=true \
     -Dregenerate_cmds=disabled \

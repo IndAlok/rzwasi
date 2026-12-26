@@ -905,14 +905,6 @@
    "pdb.symstore": "/home/web_user/.local/share/rizin/pdb"
   }
  },
- "The signature packs are not part of the package, so the native side runs without them": {
-  "owner": "browser",
-  "review": "0.11.0",
-  "answers": {},
-  "settings": {
-   "flirt.sigdb.load.system": "true"
-  }
- },
  "There is no host program that opens links": {
   "owner": "browser",
   "review": "0.11.0",
@@ -1168,6 +1160,25 @@
      },
      "aaa": {
       "pxtj": "[]\n"
+     }
+    }
+   }
+  }
+ },
+ "Strings of an ELF file are where they are in the file": {
+  "owner": "string-offsets",
+  "review": "0.11.0",
+  "answers": {}
+ },
+ "A file that its first reader refuses goes to the next one": {
+  "owner": "refused-files",
+  "review": "0.11.0",
+  "answers": {
+   "kinds": {
+    "modem.bin": {
+     "without -F": {
+      "iej": "[{\"vaddr\":32768,\"paddr\":256,\"baddr\":32768,\"laddr\":0,\"hvaddr\":32792,\"haddr\":24,\"type\":\"program\"}]\n",
+      "iSSj": "[{\"name\":\"LOAD0\",\"size\":32,\"vsize\":32,\"perm\":\"-r--\",\"paddr\":256,\"vaddr\":32768,\"align\":4096},{\"name\":\"ehdr\",\"size\":52,\"vsize\":52,\"perm\":\"-rw-\",\"paddr\":0,\"vaddr\":32768}]\n"
      }
     }
    }
