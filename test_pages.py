@@ -24,9 +24,6 @@ class PagesTest(unittest.TestCase):
         release.start()
         self.addCleanup(release.stop)
         subprocess.run(['git', 'init', '--quiet', '--bare', self.remote], check=True)
-        subprocess.run(['git', 'init', '--quiet', self.root], check=True)
-        subprocess.run(['git', '-c', 'user.name=a', '-c', 'user.email=a@localhost', 'commit', '--quiet', '--allow-empty', '-m', 'start'],
-                       cwd=self.root, check=True)
         self.first, self.second = (self.package(source * 40) for source in 'ab')
 
     def package(self, source, version=None):
@@ -55,10 +52,7 @@ class PagesTest(unittest.TestCase):
 
     def published(self):
         names = self.git('ls-tree', '-r', '--name-only', 'gh-pages').decode().split()
-        return {name: self.git('show', f'gh-pages:{name}') for name in names if name != 'engine/newest.json'}
-
-    def newest(self):
-        return json.loads(self.git('show', 'gh-pages:engine/newest.json'))
+        return {name: self.git('show', f'gh-pages:{name}') for name in names}
 
     def engine(self, dist):
         return f'engine/{pages.digest(dist / "manifest.json")[:16]}'
@@ -82,7 +76,7 @@ class PagesTest(unittest.TestCase):
             expected |= contents(dist, folder, FILES + self.later(dist)) | self.shared(dist) | contents(dist, f'{self.engine(dist)}/', pages.ENGINE)
             self.assertEqual(self.published(), expected)
 
-    def test_more_files(self):
+    def test_signatures_are_shared(self):
         case = test_verify_runtime.RuntimePackageTest()
         case.setUp()
         case.current()
@@ -99,9 +93,6 @@ class PagesTest(unittest.TestCase):
         for place in ('nightly/', 'engine/'):
             self.assertEqual(published[place + name], (dist / name).read_bytes())
         self.assertNotIn(name, published)
-        # a plugin has to be compiled for the very engine.
-        for place in ('nightly', self.engine(dist)):
-            self.assertEqual(published[f'{place}/plugin-kit.zip'], b'headers')
 
     def test_published_engine_never_changes(self):
         pages.publish(self.first, self.remote)
@@ -126,61 +117,6 @@ class PagesTest(unittest.TestCase):
             self.assertIn('verified', gzip.decompress((engine / pages.INVENTORY).read_bytes()).decode())
             self.assertEqual((engine / pages.INVENTORY).read_bytes(), (site / pages.INVENTORY).read_bytes())
 
-    def source(self):
-        return subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=self.root, text=True).strip()
-
-    def rzweb(self, *releases, now=''):
-        clone = self.root / 'rzweb'
-        clone.mkdir()
-        git = lambda *args: subprocess.run(['git', '-c', 'user.name=a', '-c', 'user.email=a@localhost', *args], cwd=clone, check=True)
-        git('init', '--quiet')
-        git('commit', '--quiet', '--allow-empty', '-m', 'from before the pin')
-        git('tag', 'v0')
-        for at, pin in enumerate((*releases, now), 1):
-            (clone / 'engine.json').write_text(json.dumps(dict(url='', manifest=pin)))
-            git('add', '.')
-            git('commit', '--quiet', '--allow-empty', '-m', str(at))
-            if at <= len(releases):
-                git('tag', f'v{at}')
-        return clone
-
-    def test_weekly(self):
-        # an engine from before newest.json is nobody's to remove.
-        pages.publish(self.first, self.remote)
-        site = self.root / 'site'
-        subprocess.run(['git', 'clone', '--quiet', '-b', 'gh-pages', self.remote, site], check=True)
-        (site / 'engine/newest.json').unlink()
-        subprocess.run(['git', '-c', 'user.name=a', '-c', 'user.email=a@localhost', 'commit', '--quiet', '-am', 'before'], cwd=site, check=True)
-        subprocess.run(['git', 'push', '--quiet'], cwd=site, check=True)
-        dists = [self.package(source * 40) for source in 'cdef']
-        dists += [self.package(source * 20) for source in ('12', '34', '56')]
-        name = lambda dist: self.engine(dist).removeprefix('engine/')
-        rzweb = self.rzweb(pages.digest(dists[1] / 'manifest.json'))
-        root = {name: data for name, data in self.published().items() if not name.startswith('engine/')}
-        for dist in dists:
-            pages.publish(dist, self.remote, rzweb=rzweb)
-        last = dists[-1]
-        self.assertEqual(self.newest(), dict(id=name(last), manifest=pages.digest(last / 'manifest.json'), version='1',
-                                             commit=self.source(), rizin='56' * 20,
-                                             before=[name(dist) for dist in dists[-2:-5:-1] + [dists[1]]]))
-        published = self.published()
-        self.assertEqual({place.split('/')[1] for place in published if place.startswith('engine/')} - {'data'},
-                         {name(dist) for dist in (self.first, dists[1], *dists[3:])})
-        self.assertEqual({name: data for name, data in published.items() if not name.startswith('engine/')}, root)
-
-    def test_weekly_below_the_limit(self):
-        dists = [self.first, self.second] + [self.package(source * 40) for source in 'cd']
-        rzweb = self.rzweb(now=pages.digest(self.first / 'manifest.json'))
-        for dist in dists[:3]:
-            pages.publish(dist, self.remote, rzweb=rzweb)
-        size = sum(len(self.git('show', f'gh-pages:{name}')) for name in self.git('ls-tree', '-r', '--name-only', 'gh-pages').decode().split())
-        pages.publish(dists[3], self.remote, limit=size + 200, rzweb=rzweb)
-        self.assertEqual(self.newest()['before'], [self.engine(dist).removeprefix('engine/') for dist in (dists[2], self.first)])
-        before = self.git('rev-parse', 'gh-pages')
-        with self.assertRaisesRegex(ValueError, 'more than 100'):
-            pages.publish(self.second, self.remote, limit=100, rzweb=rzweb)
-        self.assertEqual(self.git('rev-parse', 'gh-pages'), before)
-
     def test_damaged_package(self):
         (self.first / 'rizin.js').write_text('damaged')
         with self.assertRaisesRegex(ValueError, 'rizin.js'):
@@ -199,10 +135,10 @@ class PagesTest(unittest.TestCase):
     def test_concurrent_publish(self):
         stage = pages.stage
 
-        def interrupted(dist, site, *rest):
+        def interrupted(dist, site, limit):
             with mock.patch('pages.stage', stage):
                 pages.publish(self.second, self.remote)
-            return stage(dist, site, *rest)
+            return stage(dist, site, limit)
 
         with mock.patch('pages.stage', interrupted), self.assertRaises(subprocess.CalledProcessError):
             pages.publish(self.first, self.remote)
