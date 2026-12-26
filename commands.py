@@ -14,7 +14,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 import scenes
-from compare import PLUGINS, Answer, Engines, as_released, expected, first_line, judge, marked, run, same_status, settle, too_slow, unlike, whole, written
+from compare import Answer, Engines, as_released, expected, first_line, judge, marked, run, same_status, settle, too_slow, unlike, whole, written
 
 BYTES = 'p8 0x100 @ entry0'
 # the native side runs on this machine, so nothing here may reach the host, a process or the network.
@@ -206,7 +206,7 @@ def compare(group, every, engines, sample, recorded):
             row = dict(suite='commands', stage='aaa', cmd=line, command=group[at - 1][1], **row)
             known = recorded.get(('aaa', line), (None, None))
             if not known[0] and any(plugin['name'].encode() in listing[at].text for plugin in engines.plugins):
-                known = written([listing[at].text]), PLUGINS
+                known = written([listing[at].text]), 'The package has plugins that the official program does not have'
             yield settle(row, *known)
         if not every:
             yield dict(suite='commands', stage='aaa', cmd='Ps after ' + line, command='Ps', **leftover(*map(byte_lines, (*states[at], *states[0])), engines.patched))

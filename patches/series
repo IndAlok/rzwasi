@@ -78,3 +78,12 @@ basefind-speed.patch
 open-and-write.patch
 damaged-commands.patch
 signature-memory.patch
+signed-remainder.patch
+results-mips.patch
+results-x86.patch
+results-ppc.patch
+results-msp430.patch
+stop-reasons.patch
+delay-slots.patch
+flag-dump.patch
+results-arm.patch
