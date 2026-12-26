@@ -77,7 +77,7 @@ node smoke.cjs dist "$sample"
 rm "$sample"
 ```
 
-to compare your own files with the [native reference](#native-reference), build the [session adapter](#native-session-adapter) and run `python3 compare.py /path/to/native/bin/rizin dist sample1 sample2`. it prints one JSON line for each report, then the counts of each file and every difference. a difference or an engine that stops makes it fail. a program with debug information is best compared where its sources are missing: native shows their lines, a package cannot see them. the output says when that happened.
+to compare your own files with the [native reference](#native-reference), build the [session adapter](#native-session-adapter) and run `python3 compare.py /path/to/native/bin/rizin dist sample1 sample2`. it prints one JSON line for each report, then the counts of each file and every difference. a difference or an engine that stops makes it fail.
 
 The session opens at the CLI entry point. Files without architecture metadata start with the Linux reference default of x86-64. Check the target settings for raw inputs.
 
@@ -340,7 +340,7 @@ commands whose effect only shows in a prepared session have one in `scenes.py`: 
 | `unavailable` | neither prints anything, or only that there is nothing to show |
 | `different` | anything else. the row names the first difference, and the run fails |
 
-each reason in `expected.json` has an `owner`, which is the patch behind it, the `browser` or the pinned `release`, and a `review`, the Rizin version to look at it again. `matrix.py --baseline` names the reasons that are due and the ones that no report needs any more. `matrix.py --tables` writes `differences.csv` with the place and both values of every accepted difference. add an entry with `owner`, `review` and `answers` before you record its answers with `--accept`.
+each reason in `expected.json` has an `owner`, which is the patch behind it, the `browser` or the pinned `release`, and a `review`, the Rizin version to look at it again. `matrix.py --baseline` names the reasons that are due and the ones that no report needs any more. `matrix.py --tables` writes `differences.csv` with the place and both values of every accepted difference. add an entry with `owner`, `review` and `answers` before you record its answers with `--accept`. answers under the sample `*` hold for every sample that has none of its own.
 
 `matrix.py` fails if a report that has data in `baseline.json` is missing or empty, if the browser runs a debugger command that it refused, or if a function has no listing or graph. digests of compiled samples count only if the same tools made them. after a wanted change, write the file again with `--write-baseline baseline.json`. `--accept 'the reason' 'pattern'` records the new answers of the stock package on the files that need no compiler.
 
@@ -408,11 +408,7 @@ Build the matching native session adapter first. Use the optional jsdec adapter 
 python3 verify_runtime.py dist --native-data "$native_bin/../share/rizin" --check-sources
 ```
 
-the report directory has the fixtures, a log of each part, the rows of `compare.py` and `commands.py`, a CSV table for each suite and an inventory bound to the SHA-256 of the runtime manifest. it ends with an error when an item is less than in the last release: gone, no longer verified or no longer partial. `changes.txt` and `changes` in the inventory list every difference. a loss that is meant, like a command that a new Rizin renamed, needs its key under `items` of a reason in `expected.json`, and a name there that is no longer needed is an error too.
-
-`released.json` has the state of the last release of each variant. after a release, write it with `python3 released.py reports/inventory.json jsdec-reports/inventory.json`. it begins with the last packages of Rizin 0.9.1. set `RZWEB_PREVIOUS_INVENTORY` to another inventory to compare with that one.
-
-`python3 verify_runtime.py dist package.zip --inventory reports/inventory.json` puts the inventory into the package as `inventory.bin`, packed with gzip, about 200 KB. it is refused when it is about another manifest or has a regression. RzWeb and its servers read it from there. a package without it works, and they say that it has none.
+the report directory has the fixtures, a log of each part, the rows of `compare.py` and `commands.py`, a CSV table for each suite and an inventory bound to the SHA-256 of the runtime manifest. set `RZWEB_PREVIOUS_INVENTORY` to an earlier report to fail on anything that is no longer verified.
 
 the package with the decompiler is compared with the official program too. an answer that names the plug-in or its settings has to be the one of the jsdec adapter. four lists also name the user and folders of the browser, so they are in `expected.json` under `commands with jsdec`.
 
