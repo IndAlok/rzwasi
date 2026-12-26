@@ -19,8 +19,8 @@ echo "$0 $*" >> "$STEPS_RUN"
 source=$(git -C "$UPSTREAM" show "$(cat COMMIT):librz/a.c")
 case "$0 $*" in
   *--sources) [ ! -e "$UPSTREAM/offline" ] || { echo "fatal: unable to access github"; exit 1; } ;;
-  *build.sh*"-o dist") [[ $source != *BROKEN* ]] || { echo "../librz/a.c:3:1: error: unknown type name"; exit 1; } ;;
-  *build.sh*--jsdec*) [[ $source != *PLUGIN* ]] || { echo "jsdec/c/jsdec.c:9:1: error: too few arguments"; exit 1; } ;;
+  *build.sh*"-o dist") [[ $source != *BROKEN* ]] || { echo "../librz/a.c:3:1: error: unknown type name"; exit 1; }
+    [[ $source != *PLUGIN* ]] || { echo "jsdec/c/jsdec.c:9:1: error: too few arguments"; exit 1; } ;;
   *test-profile*) [[ $source != *WRONG* ]] || { echo '{"cmd": "aflj", "status": "different"}'; exit 1; } ;;
 esac
 '''
@@ -132,12 +132,12 @@ class FollowTest(unittest.TestCase):
         code, report, builds = self.follow()
         self.assertEqual((code, builds, self.pinned()), (1, 0, good), report)
 
-    def test_decompiler(self):
+    def test_plugin(self):
         good = self.upstreams('harmless', at_20='x')
         self.upstreams('changes a function of the plug-ins', at_10='PLUGIN')
         code, report, _ = self.follow()
         self.assertEqual((code, self.pinned()), (1, good), report)
-        self.assertIn('the step `decompiler`', report)
+        self.assertIn('the step `package`', report)
         self.assertIn('jsdec/c/jsdec.c:9:1: error: too few arguments', report)
 
     def test_limit(self):
