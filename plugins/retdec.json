@@ -1,0 +1,121 @@
+{
+  "name": "retdec",
+  "url": "https://github.com/rizinorg/rz-retdec.git",
+  "commit": "4ac6b293553d7f5f00574e4dca4c21b799db63e1",
+  "license": "LGPL-3.0-only",
+  "needs": [
+    {
+      "name": "retdec-engine",
+      "url": "https://github.com/rizinorg/retdec.git",
+      "commit": "8272d0355794f8b8a63d8611b1dea50b4f2d87c3",
+      "license": "MIT",
+      "folder": "retdec",
+      "part": [
+        "/*",
+        "!/tests/",
+        "!/support/yara_patterns/"
+      ]
+    },
+    {
+      "name": "llvm",
+      "url": "https://github.com/avast/llvm.git",
+      "commit": "a776c2a976ef64d9cd84d7ee71d0e4a04aa117a1",
+      "license": "NCSA",
+      "folder": "llvm",
+      "part": [
+        "/*",
+        "!/test/",
+        "!/unittests/",
+        "!/docs/"
+      ]
+    },
+    {
+      "name": "retdec-capstone",
+      "url": "https://github.com/capstone-engine/capstone.git",
+      "commit": "d5141c04785678535c7792eddc21f146186e639f",
+      "license": "BSD-3-Clause",
+      "folder": "capstone",
+      "part": [
+        "/*",
+        "!/suite/",
+        "!/bindings/",
+        "!/tests/"
+      ]
+    },
+    {
+      "name": "retdec-yara",
+      "url": "https://github.com/VirusTotal/yara.git",
+      "commit": "45a2883daad5b40a516b7fa1245beb2a45d586a6",
+      "license": "BSD-3-Clause",
+      "folder": "yara",
+      "part": [
+        "/*",
+        "!/tests/",
+        "!/docs/"
+      ]
+    },
+    {
+      "name": "openssl",
+      "url": "https://github.com/openssl/openssl.git",
+      "commit": "c523121f902fde2929909dc7f76b13ceb4961efe",
+      "license": "Apache-2.0",
+      "folder": "openssl",
+      "part": [
+        "/*",
+        "!/test/",
+        "!/doc/",
+        "!/fuzz/"
+      ]
+    }
+  ],
+  "patches": [
+    "plugin.patch"
+  ],
+  "data": {
+    "folder": "retdec",
+    "files": [
+      "retdec/support/types/*.json",
+      "*.ord"
+    ]
+  },
+  "sources": [
+    {
+      "library": "retdec",
+      "kind": "core",
+      "files": [
+        "src/rz_retdec.c"
+      ]
+    }
+  ],
+  "programs": [
+    {
+      "name": "retdec",
+      "folder": "src",
+      "build": [
+        "cd .. && bash $PATCHES/plugins/retdec/build.sh wasm src/retdec.wasm"
+      ],
+      "file": "retdec.wasm",
+      "native": [
+        "cd .. && bash $PATCHES/plugins/retdec/build.sh native src/retdec"
+      ]
+    },
+    {
+      "name": "retdec-js",
+      "folder": "src",
+      "build": [
+        "cd .. && bash $PATCHES/plugins/retdec/build.sh js src/retdec-js.wasm"
+      ],
+      "file": "retdec-js.wasm"
+    }
+  ],
+  "commands": [
+    "pdz",
+    "pdzj",
+    "pdz*",
+    "pdza",
+    "pdzaa",
+    "pdze",
+    "pdzo"
+  ],
+  "settings": {}
+}
