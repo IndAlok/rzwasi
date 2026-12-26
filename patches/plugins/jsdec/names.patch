@@ -1,0 +1,64 @@
+diff --git a/c/jsdec-rizin.c b/c/jsdec-rizin.c
+--- a/c/jsdec-rizin.c
++++ b/c/jsdec-rizin.c
+@@ -587,6 +587,34 @@ static ut64 symbol_vaddr(RzCore *core, RzBinObject *obj, RzBinSymbol *symbol) {
+ 	return va ? rz_bin_object_get_vaddr(obj, symbol->paddr, symbol->vaddr) : symbol->paddr;
+ }
+ 
++// the name that somebody gave to the function or the data of a symbol, null when it still has its own.
++static const char *given_name(RzCore *core, RzBinObject *obj, RzBinSymbol *symbol) {
++	ut64 addr = symbol_vaddr(core, obj, symbol);
++	RzAnalysisFunction *fcn = rz_analysis_get_function_at(core->analysis, addr);
++	if (fcn) {
++		// afn puts its flag among the functions, as debug information does. the names out of the file stand among the symbols.
++		RzFlagItem *flag = rz_flag_get(core->flags, fcn->name);
++		const char *space = flag && flag->space ? flag->space->name : NULL;
++		return space && !strcmp(space, RZ_FLAGS_FS_FUNCTIONS) && !rz_str_startswith(fcn->name, "dbg.") ? fcn->name : NULL;
++	}
++	if (RZ_STR_ISNOTEMPTY(symbol->classname)) {
++		return NULL;
++	}
++	RzBinSymNames names = { 0 };
++	rz_core_sym_name_init(&names, symbol, false);
++	bool renamed = names.nameflag && !rz_flag_get(core->flags, names.nameflag);
++	rz_core_sym_name_fini(&names);
++	RzFlagItem *flag = renamed ? rz_flag_get_by_spaces(core->flags, addr, RZ_FLAGS_FS_SYMBOLS, NULL) : NULL;
++	const char *space = flag && flag->space ? flag->space->name : NULL;
++	return space && !strcmp(space, RZ_FLAGS_FS_SYMBOLS) ? flag->name : NULL;
++}
++
++// the given name, or the one of the symbol; the caller frees it.
++static char *current_name(RzCore *core, RzBinObject *obj, RzBinSymbol *symbol) {
++	const char *given = given_name(core, obj, symbol);
++	return given ? rz_str_dup(given) : symbol_name(symbol, rz_config_get_bool(core->config, "bin.demangle"));
++}
++
+ /**
+  * isj; { name, vaddr, paddr } of the symbol chosen for each virtual address
+  * (see symbol_rank()), so that each address has at most one symbol.
+@@ -615,7 +643,6 @@ RIZIN_NATIVE(symbols) {
+ 		}
+ 	}
+ 
+-	bool demangle = rz_config_get_bool(core->config, "bin.demangle");
+ 	st64 index = 0;
+ 	rz_pvector_foreach (symbols, it) {
+ 		RzBinSymbol *symbol = *it;
+@@ -623,7 +650,7 @@ RIZIN_NATIVE(symbols) {
+ 		if (ht_up_find(best, vaddr, NULL) != symbol) {
+ 			continue;
+ 		}
+-		char *name = symbol_name(symbol, demangle);
++		char *name = current_name(core, obj, symbol);
+ 		JSValue object = JS_NewObject(ctx);
+ 		js_set_string(ctx, object, "name", name);
+ 		js_set_ut64(ctx, object, "vaddr", vaddr);
+@@ -668,7 +695,7 @@ RIZIN_NATIVE(symbol_at) {
+ 	if (!found) {
+ 		return JS_NULL;
+ 	}
+-	char *name = symbol_name(found, rz_config_get_bool(core->config, "bin.demangle"));
++	char *name = current_name(core, obj, found);
+ 	JSValue result = JS_NewString(ctx, rz_str_get(name));
+ 	free(name);
+ 	return result;

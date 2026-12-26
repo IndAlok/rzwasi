@@ -1,0 +1,68 @@
+diff --git a/librz/bin/bfile.c b/librz/bin/bfile.c
+index a0ad395..f669961 100644
+--- a/librz/bin/bfile.c
++++ b/librz/bin/bfile.c
+@@ -636,6 +636,12 @@ RZ_API RzPVector /*<RzBinSymbol *>*/ *rz_bin_file_get_symbols(RzBinFile *bf) {
+ 	return o ? (RzPVector *)rz_bin_object_get_symbols(o) : NULL;
+ }
+ 
++static ut64 buffer_start(const RzBinFile *bf) {
++	const RzBinObject *o = bf->o;
++	// formats that set the offset themselves don't add it to their sections
++	return o && o->plugin && !o->plugin->boffset ? o->boffset : 0;
++}
++
+ /**
+  * \brief Where \p paddr is in the buffer of \p bf.
+  *
+@@ -643,7 +649,13 @@ RZ_API RzPVector /*<RzBinSymbol *>*/ *rz_bin_file_get_symbols(RzBinFile *bf) {
+  */
+ RZ_API ut64 rz_bin_file_buffer_offset(RZ_NONNULL const RzBinFile *bf, ut64 paddr) {
+ 	rz_return_val_if_fail(bf, paddr);
+-	const RzBinObject *o = bf->o;
+-	// formats that set the offset themselves don't add it to their sections
+-	return o && o->plugin && !o->plugin->boffset ? paddr - o->boffset : paddr;
++	return paddr - buffer_start(bf);
++}
++
++/**
++ * \brief The physical address of \p offset in the buffer of \p bf, the way back of rz_bin_file_buffer_offset.
++ */
++RZ_API ut64 rz_bin_file_buffer_paddr(RZ_NONNULL const RzBinFile *bf, ut64 offset) {
++	rz_return_val_if_fail(bf, offset);
++	return offset + buffer_start(bf);
+ }
+diff --git a/librz/bin/bfile_string.c b/librz/bin/bfile_string.c
+index 1a59b5e..8f9979f 100644
+--- a/librz/bin/bfile_string.c
++++ b/librz/bin/bfile_string.c
+@@ -245,7 +245,7 @@ static RzPVector /*<RzBinString *>*/ *string_wildcard_search(
+ 		bfs->paddr = hit->address;
+ 		if (bf->o) {
+ 			// only available when rzbin is used.
+-			bfs->paddr += bf->o->boffset;
++			bfs->paddr = rz_bin_file_buffer_paddr(bf, hit->address);
+ 			bfs->vaddr = rz_bin_object_p2v(bf->o, bfs->paddr);
+ 		}
+ 		bfs->type = opt->string_encoding;
+@@ -288,7 +288,7 @@ static bool add_string(void *user, RzDetectedString *detected) {
+ 	std->memory += string_memory(strlen(bstr->string));
+ 	if (bf->o) {
+ 		// find virt address.
+-		bstr->paddr += bf->o->boffset;
++		bstr->paddr = rz_bin_file_buffer_paddr(bf, bstr->paddr);
+ 		bstr->vaddr = rz_bin_object_p2v(bf->o, bstr->paddr);
+ 		shared_ht_up_insert(std->shared, bstr->vaddr, bstr);
+ 	}
+diff --git a/librz/include/rz_bin.h b/librz/include/rz_bin.h
+index 20b0e2b..de093d5 100644
+--- a/librz/include/rz_bin.h
++++ b/librz/include/rz_bin.h
+@@ -1033,6 +1033,7 @@ RZ_API ut64 rz_bin_get_size(RzBin *bin);
+ // string search within the bin
+ RZ_API void rz_bin_string_search_opt_init(RZ_NONNULL RzBinStringSearchOpt *opt);
+ RZ_API ut64 rz_bin_file_buffer_offset(RZ_NONNULL const RzBinFile *bf, ut64 paddr);
++RZ_API ut64 rz_bin_file_buffer_paddr(RZ_NONNULL const RzBinFile *bf, ut64 offset);
+ RZ_API RZ_OWN RzPVector /*<RzBinString *>*/ *rz_bin_file_strings(RZ_NONNULL RzBinFile *bf, RZ_NONNULL const RzBinStringSearchOpt *opt);
+ 
+ // use RzBinFile instead

@@ -1,0 +1,384 @@
+diff --git a/js/libdec/arch/x86.js b/js/libdec/arch/x86.js
+index 9fa0855..e7a3bd0 100644
+--- a/js/libdec/arch/x86.js
++++ b/js/libdec/arch/x86.js
+@@ -45,6 +45,27 @@ var _x86_x64_registers = [
+     'r15', 'r15d', 'r15w', 'r15b'
+ ];
+ 
++// zydis prefers the other name of these conditions.
++var _conditions = {
++    z: 'e',
++    nz: 'ne',
++    nb: 'ae',
++    nbe: 'a',
++    nl: 'ge',
++    nle: 'g'
++};
++
++var _memory_sizes = {
++    byte: 8,
++    word: 16,
++    dword: 32,
++    qword: 64,
++    tbyte: 80,
++    xmmword: 128,
++    ymmword: 256,
++    zmmword: 512
++};
++
+ var _REGEX_STACK_REG = /^[re]?sp$/;
+ var _FP_STATUS_REG = 'fp_status';
+ var _FP_STACK = 'fp_stack';
+@@ -81,6 +102,16 @@ var _is_frame_reg = function(name) {
+     return name && _REGEX_FRAME_REG.test(name);
+ };
+ 
++var _operand = function(opd, signed) {
++    return opd.mem_access ? Variable.pointer(opd.token, opd.mem_access, signed) : opd.token;
++};
++
++// al, ax, eax and rax are parts of one register.
++var _whole_reg = function(name) {
++    var parts = name.match(/^(?:r(\d+)[dwb]?|[re]?([abcd])[xlh]|[re]?([sd]i|[sb]p)l?)$/);
++    return parts ? parts[1] || parts[2] || parts[3] : null;
++};
++
+ /**
+  * Indicates whether the current function has an argument with a specified named.
+  * @param {string} name A string literal
+@@ -440,7 +471,7 @@ var _setcc_common = function(p, signed, condition, context) {
+ 
+     _has_changed_return(dest.token, signed, context);
+     // destination, source_a, source_b, cond, src_true, src_false
+-    return Base.conditional_assign(dest.token, context.cond.a, context.cond.b, condition, '1', '0');
++    return Base.conditional_assign(_operand(dest, signed), context.cond.a, context.cond.b, condition, '1', '0');
+ };
+ 
+ /**
+@@ -992,7 +1023,8 @@ var _standard_mov = function(instr, context, instructions) {
+     }
+     var dst = instr.parsed.opd[0];
+     var src = instr.parsed.opd[1];
+-    var prev = instructions[instructions.indexOf(instr) - 1];
++    // a jump that ends here skips the instruction before.
++    var prev = context.starts.indexOf(instr.location.toString()) < 0 && instructions[instructions.indexOf(instr) - 1];
+ 
+     _has_changed_return(dst.token, context.returns.signed, context);
+ 
+@@ -1004,9 +1036,9 @@ var _standard_mov = function(instr, context, instructions) {
+             instr.string = Global().xrefs.find_string(v);
+             instr.symbol = Global().xrefs.find_symbol(v);
+             instr.klass = Global().xrefs.find_class(_value_at(v)) || Global().xrefs.find_class(v);
+-        } else if (src.token == dst.token && prev.parsed.mnem == 'lea' && prev.parsed.opd[0].token == src.token) {
++        } else if (src.token == dst.token && prev && prev.parsed.mnem == 'lea' && prev.parsed.opd[0].token == src.token) {
+             prev.valid = false;
+-            return prev.code;
++            return Base.read_memory(prev.parsed.opd[1].token, dst.token, src.mem_access, true);
+         }
+         if (instr.string) {
+             return Base.assign(dst.token, Variable.string(instr.string));
+@@ -1023,7 +1055,10 @@ var _standard_mov = function(instr, context, instructions) {
+         }
+         if (prev && prev.parsed.mnem == instr.parsed.mnem &&
+             prev.parsed.opd[0].token == src.token &&
+-            !prev.parsed.opd[0].mem_access && !src.mem_access) {
++            !prev.parsed.opd[0].mem_access && !src.mem_access &&
++            !(prev.parsed.opd[1].mem_access && prev.parsed.opd[1].token.split(/\W+/).some(function(name) {
++                return _whole_reg(name) && _whole_reg(name) == _whole_reg(src.token);
++            }))) {
+             src = instr.parsed.opd[1] = prev.parsed.opd[1];
+             instr.symbol = prev.symbol;
+             instr.string = prev.string;
+@@ -1081,10 +1116,6 @@ var _string_common = function(instr, context) {
+     // stosd dword es:[edi], eax
+     // movsd dword es:[edi], dword ptr [esi]
+ 
+-    if (p.mnem == "stosd") {
+-        return Base.call('memset', [lhand.token.replace(/\w+:/, ''), rhand.token, counter]);
+-    }
+-
+     var reciept = {
+         'lods': [lhand, rhand, [rhand]],
+         'stos': [lhand, rhand, [lhand]],
+@@ -1268,7 +1299,8 @@ var _fp_n_opd = function(opd) {
+ };
+ 
+ var _fp_parse_index = function(s) {
+-    return s && s.match(/^st\(\d+\)$/) ? parseInt(s.replace(/^st\(|\)$/g, '')) : NaN;
++    var index = s && s.match(/^st\(?(\d+)\)?$/);
++    return index ? parseInt(index[1]) : NaN;
+ };
+ 
+ var _fp_stack_at = function(idx) {
+@@ -1337,18 +1369,71 @@ var _fp_math_common = function(p, context, pops, op) {
+ var _fp_math_common_rev = function(p, context, pops, op) {
+     var rop;
+     if (_fp_n_opd(p.opd) == 0) {
+-        rop = op(_fp_stack_at(0), _fp_stack_at(0), _fp_stack_at(1));
++        rop = op(_fp_stack_at(1), _fp_stack_at(0), _fp_stack_at(1));
+     } else if (_fp_n_opd(p.opd) == 1) {
+-        var value = _fp_resolve_opd(p.opd[0]);
+-        rop = op(value, value, _fp_stack_at(0));
++        rop = op(_fp_stack_at(0), _fp_resolve_opd(p.opd[0]), _fp_stack_at(0));
+     } else {
+-        var a = _fp_stack_at(_fp_parse_index(p.opd[0].token));
+-        var b = _fp_stack_at(_fp_parse_index(p.opd[1].token));
+-        rop = op(b, b, a);
++        var a = _fp_resolve_opd(p.opd[0]);
++        var b = _fp_resolve_opd(p.opd[1]);
++        rop = op(a, b, a);
+     }
+     return pops > 0 ? Base.composed([rop, Base.increase(_FP_STACK, pops)]) : rop;
+ };
+ 
++/**
++ * Splits an operand into its size (memory only), segment and address, register or number.
++ * @param {string} text For example "qword fs:[rax+0x10]"
++ */
++var _parse_operand = function(text) {
++    var parts = text.trim().match(/^(?:(byte|tbyte|(?:[dq]|[xyz]mm)?word)\s+)?(?:ptr\s+)?(?:([c-gs]s:))?\s*(?:\[(.*)\]|(.*))$/);
++
++    return {
++        mem_access: _memory_sizes[parts[1]],
++        segovr: parts[2],
++        token: parts[3] || parts[4]
++    };
++};
++
++/**
++ * The operands of a string instruction that is written without them.
++ * @param {string} mnemonic
++ */
++var _string_operands = function(mnemonic) {
++    var bits = {
++        b: 8,
++        w: 16,
++        d: 32,
++        q: 64
++    }[mnemonic[4]];
++    var prefix = {
++        16: '',
++        32: 'e',
++        64: 'r'
++    }[Global().evars.archbits];
++    var accumulator = {
++        token: {
++            8: 'al',
++            16: 'ax',
++            32: 'eax',
++            64: 'rax'
++        }[bits]
++    };
++    var source = {
++        mem_access: bits,
++        token: prefix + 'si'
++    };
++    var destination = {
++        mem_access: bits,
++        token: prefix + 'di'
++    };
++
++    return {
++        stos: [destination, accumulator],
++        lods: [accumulator, source],
++        movs: [destination, source]
++    }[mnemonic.substr(0, 4)];
++};
++
+ const x86x64 = {
+     instructions: {
+         inc: function(instr, context) {
+@@ -1420,13 +1505,13 @@ const x86x64 = {
+             var dst = instr.parsed.opd[0];
+ 
+             _has_changed_return(dst.token, true, context);
+-            return Base.negate(dst.token, dst.token);
++            return Base.negate(_operand(dst, true), _operand(dst, true));
+         },
+         not: function(instr, context) {
+             var dst = instr.parsed.opd[0];
+ 
+             _has_changed_return(dst.token, false, context);
+-            return Base.not(dst.token, dst.token);
++            return Base.not(_operand(dst, false), _operand(dst, false));
+         },
+         lea: function(instr, context) {
+             var dst = instr.parsed.opd[0];
+@@ -1435,11 +1520,14 @@ const x86x64 = {
+             _has_changed_return(dst.token, false, context);
+ 
+             // compilers like to perform calculations using 'lea' instructions in the
+-            // following form: [reg + reg*n] --> reg * (n+1)
+-            var calc = val.token.match(/([re]?(?:[abcd]x|[ds]i)|r(?:1[0-5]|[8-9])[lwd]?)\s*\+\s*\1\s*\*(\d)/);
++            // following form: [reg + reg*n + c] --> reg * (n+1) + c
++            var calc = val.token.match(/^(\w+)\s*\+\s*\1\s*\*\s*(\d)(?:\s*([+-])\s*(0x[\da-f]+|\d+))?$/);
+ 
+             if (calc) {
+-                return Base.multiply(dst.token, calc[1], parseInt(calc[2]) + 1 + '');
++                var factor = parseInt(calc[2]) + 1 + '';
++                return parseInt(calc[4] || 0) === 0 ?
++                    Base.multiply(dst.token, calc[1], factor) :
++                    Base.assign(dst.token, [calc[1], '*', factor, calc[3], calc[4]].join(' '));
+             }
+ 
+             // if val is an argument or local variable, it is its address that is taken
+@@ -1623,7 +1711,7 @@ const x86x64 = {
+             return Base.nop();
+         },
+         bt: function(instr, context) {
+-            var a = instr.parsed.opd[0].token;
++            var a = _operand(instr.parsed.opd[0], false);
+             var b = instr.parsed.opd[1].token;
+ 
+             context.cond.a = '((' + a + ' >> ' + b + ') & 1)';
+@@ -1779,15 +1867,15 @@ const x86x64 = {
+             return _jcc_common(i, c, 'GE');
+         },
+         xchg: function(instr, context) {
+-            var lhand = instr.parsed.opd[0];
+-            var rhand = instr.parsed.opd[1];
++            var lhand = _operand(instr.parsed.opd[0], false);
++            var rhand = _operand(instr.parsed.opd[1], false);
+ 
+             var tmp = Variable.uniqueName('tmp');
+ 
+             return Base.composed([
+-                Base.assign(tmp, lhand.token), // tmp = dest
+-                Base.assign(lhand.token, rhand.token), // dest = src
+-                Base.assign(rhand.token, tmp) // src = tmp
++                Base.assign(tmp, lhand), // tmp = dest
++                Base.assign(lhand, rhand), // dest = src
++                Base.assign(rhand, tmp) // src = tmp
+             ]);
+         },
+         int: function(instr, context, instructions) {
+@@ -1965,11 +2053,11 @@ const x86x64 = {
+         },
+         fstsw: function(instr, context) {
+             var v = instr.parsed.opd[0];
+-            return Base.assign(v.token, _FP_STATUS_REG);
++            return Base.assign(_operand(v, false), _FP_STATUS_REG);
+         },
+         fnstsw: function(instr, context) {
+             var v = instr.parsed.opd[0];
+-            return Base.assign(v.token, _FP_STATUS_REG);
++            return Base.assign(_operand(v, false), _FP_STATUS_REG);
+         },
+         fadd: function(instr, context) {
+             return _fp_math_common(instr.parsed, context, 0, Base.add);
+@@ -2126,88 +2214,27 @@ const x86x64 = {
+         });
+     },
+     parse: function(asm) {
+-        // asm string will be tokenized by the following regular expression:
+-        //
+-        // (?:(repn?[ez]?|lock)\s+)?                   : instruction prefix
+-        // (\w+)                                       : instruction mnemonic
+-        // (?:\s+
+-        //     (byte|(?:[dq]|[xyz]mm)?word)            : first operand's memory access qualifier
+-        // )?
+-        // (?:\s*
+-        //     ([c-gs]s:)?                             : optional segment override
+-        //     (?:\[?)                                 : optional opening bracket (stripped)
+-        //     ([^[\],]+)                              : first operand
+-        //     (?:\]?)                                 : optional closing bracket (stripped)
+-        // )?
+-        // (?:,                                        : separating comma
+-        //     (?:\s+
+-        //         (byte|(?:[dq]|[xyz]mm)?word)        : second operand's memory access qualifier
+-        //         (?: ptr)?
+-        //     )?
+-        //     (?:\s*
+-        //         ([d-g]s:)?                          : optional segment override
+-        //         (?:\[?)                             : optional opening bracket (stripped)
+-        //         ([^[\],]+)                          : second operand
+-        //         (?:\]?)                             : optional closing bracket (stripped)
+-        //     )?
+-        // )?
+-        // (?:,                                        : separating comma
+-        //     (?:\s+
+-        //         ([^[\],]+)                          : third operand
+-        //     )?
+-        // )?
+-
+-        /** @type {Array.<string>} */
+-        var tokens = asm.match(/(?:(repn?[ez]?|lock)\s+)?(\w+)(?:\s+(byte|(?:[dq]|[xyz]mm)?word))?(?:\s*([c-gs]s:)?(?:\[?)([^[\],]+)(?:\]?))?(?:(?:,)(?:\s+(byte|(?:[dq]|[xyz]mm)?word)(?: ptr)?)?(?:\s*([d-g]s:)?(?:\[?)([^[\],]+)(?:\]?))?)?(?:,(?:\s+([^[\],]+))?)?/);
+-
+-        // tokens[0]: match string; irrelevant
+-        // tokens[1]: instruction prefix; undefined if no prefix
+-        // tokens[2]: instruction mnemonic
+-        // tokens[3]: first operand's memory access qualifier; undefined if no qualifier or no operands
+-        // tokens[4]: segment override for first operand; undefined if no segment override or no operands
+-        // tokens[5]: first operand; undefined if no operands
+-        // tokens[6]: second operand's memory access qualifier; undefined if no qualifier or no second operand
+-        // tokens[7]: segment override for second operand; undefined if no segment override or no second operand
+-        // tokens[8]: second operand; undefined if no second operand
+-        // tokens[9]: third operand; undefined if no third operand
+-
+-        var prefix = tokens[1];
+-        var mnemonic = tokens[2];
+-
+-        /** @type {Object.<string,number>} */
+-        var qualifier = {
+-            'byte': 8,
+-            'word': 16,
+-            'dword': 32,
+-            'qword': 64,
+-            'xmmword': 128,
+-            'ymmword': 256,
+-            'zmmword': 512
+-        };
+-
+-        var operand1 = {
+-            mem_access: qualifier[tokens[3]],
+-            segovr: tokens[4],
+-            token: tokens[5]
+-        };
+-
+-        var operand2 = {
+-            mem_access: qualifier[tokens[6]],
+-            segovr: tokens[7],
+-            token: tokens[8]
+-        };
++        var tokens = asm.match(/^\s*((?:(?:repn?[ez]?|lock|bnd|notrack|xacquire|xrelease)\s+)*)(\w+)\s*(.*?)\s*$/) || [];
++        var prefix = tokens[1] ? tokens[1].trim() : undefined;
++        var mnemonic = (tokens[2] || '').replace(/^(j|set|cmov)(\w+)$/, function(name, instruction, condition) {
++            return _conditions[condition] ? instruction + _conditions[condition] : name;
++        });
++        var operands = (tokens[3] ? tokens[3].split(',') : []).map(_parse_operand);
+ 
+-        // third operand is either a register or immediate; no memory access
+-        var operand3 = {
+-            mem_access: undefined,
+-            segovr: undefined,
+-            token: tokens[9]
+-        };
++        // zydis leaves out what the name of the instruction says already.
++        if (operands.length == 0 && /^(stos|lods|movs)[bwdq]$/.test(mnemonic)) {
++            operands = _string_operands(mnemonic);
++        } else if (operands.length == 2 && /^fu?com/.test(mnemonic)) {
++            operands.shift();
++        }
++        while (operands.length < 3) {
++            operands.push({});
++        }
+ 
+         return {
+             pref: prefix,
+             mnem: mnemonic,
+-            opd: [operand1, operand2, operand3]
++            opd: operands
+         };
+     },
+     context: function(data) {
+@@ -2227,6 +2254,9 @@ const x86x64 = {
+                 b: '?',
+             },
+             markers: {},
++            starts: data.graph.blocks.map(function(block) {
++                return block.ops[0].offset.toString();
++            }),
+             returns: {
+                 bits: 0,
+                 signed: true
