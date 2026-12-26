@@ -646,7 +646,7 @@ static const char *status_message(RzCmdStatus status) {
 // mirror core_cmd_raw from rizin but preserve RzCmdStatus and the raw
 // byte length. the cap applies to the copy out of the console, not to rizin's
 // own working memory. the caller must decode at most min(size, max_bytes).
-EMSCRIPTEN_KEEPALIVE const unsigned char *rzweb_cmd_checked(int session_id, const char *command, int max_bytes) {
+static const unsigned char *run_command(int session_id, const char *command, int max_bytes, bool typed) {
 	RzwebSession *session = rzweb_get_session(session_id);
 	if (!session) {
 		return NULL;
@@ -661,7 +661,12 @@ EMSCRIPTEN_KEEPALIVE const unsigned char *rzweb_cmd_checked(int session_id, cons
 	RZ_FREE(session->logged_error);
 	rz_interrupt_set_breaked(core->intr, false);
 	rz_cons_push(core->cons);
-	RzCmdStatus status = rz_core_cmd_rzshell(core, command, 0);
+	RzCmdStatus last_status = core->last_cmd_status;
+	RzCmdStatus status = rz_core_cmd_rzshell(core, command, typed);
+	if (!typed) {
+		// `_s` tells of the last command that was asked for
+		core->last_cmd_status = last_status;
+	}
 	char *warning;
 	while ((warning = rz_list_pop_head(core->warnings_after))) {
 		RZ_LOG_WARN("%s", warning);
@@ -678,6 +683,13 @@ EMSCRIPTEN_KEEPALIVE const unsigned char *rzweb_cmd_checked(int session_id, cons
 		}
 		output[count] = 0;
 	}
+	RzConsContext *context = core->cons->context;
+	if (typed && size > 0 && size <= max_bytes && context->lastEnabled) {
+		// the console keeps it for `_` when it prints, and nothing is printed here
+		free(context->lastOutput);
+		context->lastOutput = rz_str_newlen(buffer, size);
+		context->lastLength = context->lastOutput ? size : 0;
+	}
 	rz_cons_pop(core->cons);
 	rz_cons_echo(core->cons, NULL);
 	prepare_core(session);
@@ -693,12 +705,16 @@ EMSCRIPTEN_KEEPALIVE const unsigned char *rzweb_cmd_checked(int session_id, cons
 	return (const unsigned char *)output;
 }
 
+EMSCRIPTEN_KEEPALIVE const unsigned char *rzweb_cmd_checked(int session_id, const char *command, int max_bytes) {
+	return run_command(session_id, command, max_bytes, true);
+}
+
 // decoding an address with a bits or architecture hint switches the whole session to it, and the views need
 // virtual addresses. run a read without leaving either behind.
 EMSCRIPTEN_KEEPALIVE const unsigned char *rzweb_query(int session_id, const char *command, int max_bytes) {
 	RzwebSession *session = rzweb_get_session(session_id);
 	if (!session || !session->core) {
-		return rzweb_cmd_checked(session_id, command, max_bytes);
+		return run_command(session_id, command, max_bytes, false);
 	}
 	RzConfig *config = session->core->config;
 	const ut64 bits = rz_config_get_i(config, "asm.bits");
@@ -707,7 +723,7 @@ EMSCRIPTEN_KEEPALIVE const unsigned char *rzweb_query(int session_id, const char
 	if (!va) {
 		rz_config_set_b(config, "io.va", true);
 	}
-	const unsigned char *output = rzweb_cmd_checked(session_id, command, max_bytes);
+	const unsigned char *output = run_command(session_id, command, max_bytes, false);
 	if (arch && strcmp(arch, rz_config_get(config, "asm.arch"))) {
 		rz_config_set(config, "asm.arch", arch);
 	}
@@ -738,7 +754,8 @@ EMSCRIPTEN_KEEPALIVE const char *rzweb_cmd(int session_id, const char *command) 
 }
 
 EMSCRIPTEN_KEEPALIVE const char *rzweb_get_seek(int session_id) {
-	return rzweb_cmd(session_id, "s");
+	const unsigned char *seek = run_command(session_id, "s", INT_MAX, false);
+	return seek ? (const char *)seek : "";
 }
 
 EMSCRIPTEN_KEEPALIVE const char *rzweb_autocomplete(int session_id, const char *input, int cursor_pos, int max_results) {
