@@ -1,0 +1,44 @@
+diff --git a/src/SleighAnalysisValue.cpp b/src/SleighAnalysisValue.cpp
+index 8b3b539..42d4c00 100644
+--- a/src/SleighAnalysisValue.cpp
++++ b/src/SleighAnalysisValue.cpp
+@@ -45,6 +45,13 @@ SleighAnalysisValue SleighAnalysisValue::resolve_arg(RzAnalysis *analysis, const
+ 		const Pcodeop *curr_op = ((UniquePcodeOperand *)arg)->def;
+ 		SleighAnalysisValue in0, in1;
+ 
++		// a part of a temporary, or one that nothing wrote.
++		if(!curr_op)
++		{
++			res.invalid();
++			return res;
++		}
++
+ 		if(curr_op->input0)
+ 		{
+ 			in0 = resolve_arg(analysis, curr_op->input0);
+diff --git a/src/SleighAnalysisValue.h b/src/SleighAnalysisValue.h
+index 231239d..fe42af7 100644
+--- a/src/SleighAnalysisValue.h
++++ b/src/SleighAnalysisValue.h
+@@ -11,6 +11,7 @@ struct SleighAnalysisValue: public RzAnalysisValue
+ public:
+ 	SleighAnalysisValue()
+ 	{
++		type = RZ_ANALYSIS_VAL_UNK;
+ 		access = RzAnalysisValueAccess(0);
+ 		absolute = memref = base = delta = imm = mul = 0;
+ 		seg = reg = regdelta = nullptr;
+diff --git a/src/analysis_ghidra.cpp b/src/analysis_ghidra.cpp
+index 287d3ae..dc7c47a 100644
+--- a/src/analysis_ghidra.cpp
++++ b/src/analysis_ghidra.cpp
+@@ -672,7 +672,8 @@ static ut32 analysis_type_XCHG(RzAnalysis *analysis, RzAnalysisOp *analysis_op,
+ 
+ 		analysis_op->type = this_type;
+ 		analysis_op->src[0] = SleighAnalysisValue::resolve_arg(analysis, copy_vec[0]->input0).dup();
+-		analysis_op->dst = SleighAnalysisValue::resolve_arg(analysis, copy_vec[2]->output).dup();
++		// the output of the third copy. only an input knows what wrote it.
++		analysis_op->dst = SleighAnalysisValue::resolve_arg(analysis, copy_vec[1]->input0).dup();
+ 
+ 		return this_type;
+ 	}
