@@ -120,6 +120,46 @@ function object() {
   return bytes;
 }
 
+// a fat mach-o file with a slice for x86 and one for arm, each with strings of its own.
+function fat() {
+  const slice = (cpu, text) => {
+    const bytes = Buffer.alloc(0x200 + text.length);
+    const put = (at, ...values) => values.forEach((value, i) => bytes.writeUInt32LE(value, at + i * 4));
+    put(0, 0xfeedfacf, cpu, 3, 2, 1, 152, 0, 0, 0x19, 152);
+    bytes.write('__TEXT', 40);
+    put(56, 0, 1, bytes.length, 0, 0, 0, bytes.length, 0, 5, 5, 1);
+    bytes.write('__cstring', 104);
+    bytes.write('__TEXT', 120);
+    put(136, 0x200, 1, text.length, 0, 0x200, 0, 0, 0, 2);
+    bytes.write(text, 0x200);
+    return bytes;
+  };
+  const parts = [[0x01000007, 'first words\0second words\0'], [0x0100000c, 'other words\0']].map((part) => slice(...part));
+  const file = Buffer.alloc(0x3000);
+  [0xcafebabe, 2, 0x01000007, 3, 0x1000, parts[0].length, 12, 0x0100000c, 0, 0x2000, parts[1].length, 12]
+    .forEach((value, i) => file.writeUInt32BE(value, i * 4));
+  parts.forEach((part, i) => part.copy(file, 0x1000 * (i + 1)));
+  return file;
+}
+
+// a 32-bit elf for x86 whose only segment starts at 0x1000 in the file: push the address of the first string, ret, two strings.
+function segment(address, flags = 5) {
+  const bytes = Buffer.alloc(0x1200);
+  const put = (at, ...values) => values.forEach((value, i) => bytes.writeUInt32LE(value, at + i * 4));
+  bytes.write('\x7fELF\x01\x01\x01', 'latin1');
+  put(16, 0x30002, 1, address, 52, 0x1100, 0, 0x200034, 0x280001, 0x30004);
+  put(52, 1, 0x1000, address, address, 0x29, 0x29, flags, 0x1000);
+  bytes.writeUInt8(0x68, 0x1000);
+  put(0x1001, address + 0x10);
+  bytes.writeUInt8(0xc3, 0x1005);
+  bytes.write('first words\0second words\0', 0x1010);
+  bytes.write('\0.text\0.rodata\0.shstrtab\0', 0x1040);
+  put(0x1128, 1, 1, 6, address, 0x1000, 0x10, 0, 0, 1);
+  put(0x1150, 7, 1, 2, address + 0x10, 0x1010, 0x19, 0, 0, 1);
+  put(0x1178, 15, 3, 0, 0, 0x1040, 32, 0, 0, 1);
+  return bytes;
+}
+
 // a 190-byte core file that claims a table of a hundred million mapped files.
 function core() {
   const bytes = Buffer.alloc(190);
@@ -359,6 +399,152 @@ function wasm(...bodies) {
 // for 32 bits: struct rec { char name[16]; int x, y; long id; };
 // struct rec *find(struct rec *list, int count, long id) { for (int i = 0; i < count; i++) if (list[i].id == id) return &list[i]; return 0; }
 const find = inflateRawSync(Buffer.from('jVXNb9xUEJ+x327cOLv5MFETJVCvtIWqrbe7bShNN+FDgbYrVaASVUJqq63X691YJHZke9MGEFRESKBQidyROHPhxLGHqDlxLH8Ah1ZFqhCg3pHKjD/AtfbQp33vzW/m92bmzXvP+8V7ly8gIqRNAhlStED9H5HKOtmOgQqj/9nhjlC43yORe4F1EwBXHoddGNKKsfm5trp7uTq2e7068dUvn5/YfbeqNH79Y7p29+dX2Xh3C3bu487+/OKDsLz40czg6bWDxNTYv3bwJIqJUYayTsPLLI1wYpTVUhJB+LYF84jKDaaXaEDUWAa8DZVPOSfchioLL6HThZNfkjQDxZCmDfbHwzhIYiSqDxZ/o0kRBccNSVmYInRojr1Jpd8zofF7RqNPIssrLEt7oD6K4DEONsad4qG0EEcEKLGu7JBqhRmvR/mPi2jDWAJZOV/BZgUX1ZZ2TiWHVVDVN1W5TNufxKNlTZWPzB2ZxKnixGHat4ayoqrn1aa6qKIW7V0uxzBeX0RsaWwZqUBLO0UaJfGo0J5q+NZsyn9ttqWx37dnPpnlBaOFjCuJUlefU1D0sQKnm1GUVLxKU3khpx8fp5AtLbk68IwaAn6mjAnxNV20+fSqJWV9p6zsSN7oQVlcUldoHLiB03ftrs7H4ZobNqx7bj9CPcftwsX3r+orjTf0xkLtdK2uGxtnTtMQDlx7uW+7tu9YBE3fWlt2zp47qxt9+rmeYQbGumdtOfYtIxhsbnp+GOu3TN8xO+s2W83Q8VyDOYFufEBue9HCbdda8z3XGwTGwL1FORghryBOz+oZm74X2havXHY9144XBaFpfZyaPD9Wbjo2WGumD5Y3oN2sO0EIy9GNj5+kgOPSnhDHl/AKydPSniKm67gq6g0WG00Sm0skRsb6D2K6gR/SPc46AHHo1JB3ihlZwNNnSqb+U2TlN3TvO6HEZ4Ywm8N6DkcnUbPiA2m3O0HQph37IbTtrhmaNJEeasH2BlWK5tCP57VUCu3bIdS6dmfQbztuz0tls9Px7a0U9Xw+/gTQ0lSko+LiBSn23X6MX7TNJTUpJnW4Q/NSxp5+0yq52vE38c8hdTVyvB8JPBzCa+Z430rxN/n/s4nbpYRXT/A+8f7K+eO+mvP3k0zvaUhcK8f7m3jaEB5G/xeZfCihm/w5TPQiqQ1jOcPrkuHoEH+TOd43xAuG8P4F', 'base64'));
+
+// pieces of code and what the decompiler makes of them.
+const x86 = [
+  [64, 'lea rax, [rdi+rdi]', '488d043fc3', 'rax = rdi * 2; return rax;'],
+  [64, 'lea rax, [rdi+rdi*2]', '488d047fc3', 'rax = rdi * 3; return rax;'],
+  [64, 'lea rax, [rdi+rdi*4]', '488d04bfc3', 'rax = rdi * 5; return rax;'],
+  [64, 'lea rax, [rdi+rdi*8]', '488d04ffc3', 'rax = rdi * 9; return rax;'],
+  [64, 'lea rax, [rdi+rdi+1]', '488d443f01c3', 'rax = rdi * 2 + 0x01; return rax;'],
+  [64, 'lea rax, [rdi+rdi*2+1]', '488d447f01c3', 'rax = rdi * 3 + 0x01; return rax;'],
+  [64, 'lea rax, [rdi+rdi*4-1]', '488d44bfffc3', 'rax = rdi * 5 - 0x01; return rax;'],
+  [64, 'lea rax, [rdi+rdi*8+0x1234]', '488d84ff34120000c3', 'rax = rdi * 9 + 0x1234; return rax;'],
+  [64, 'lea rax, [rdi+rdi*2-0x80]', '488d447f80c3', 'rax = rdi * 3 - 0x80; return rax;'],
+  [64, 'lea rax, [rdi+rsi*2]', '488d0477c3', 'rax = rdi+rsi*2; return rax;'],
+  [64, 'lea rax, [rdi+rsi*2+1]', '488d447701c3', 'rax = rdi+rsi*2+0x01; return rax;'],
+  [64, 'lea rax, [rdi*4+8]', '488d04bd08000000c3', 'rax = rdi*4+0x08; return rax;'],
+  [64, 'lea rax, [rdi*2]', '488d047d00000000c3', 'rax = rdi*2; return rax;'],
+  [64, 'lea rax, [rdi]', '488d07c3', 'rax = rdi; return rax;'],
+  [64, 'lea rax, [rdi+8]', '488d4708c3', 'rax = rdi+0x08; return rax;'],
+  [64, 'lea rax, [rdi-8]', '488d47f8c3', 'rax = rdi-0x08; return rax;'],
+  [64, 'lea rax, [rsp+8]', '488d442408c3', 'rax = &arg_8h; return rax;'],
+  [64, 'lea rax, [rsp+rcx*2+8]', '488d444c08c3', 'rax = rsp+rcx*2+0x08; return rax;'],
+  [64, 'lea rax, [rbp+rbp*2+1]', '488d446d01c3', 'rax = rbp * 3 + 0x01; return rax;'],
+  [64, 'lea rax, [r8+r8*2+1]', '4b8d444001c3', 'rax = r8 * 3 + 0x01; return rax;'],
+  [64, 'lea rax, [r12+r12*4]', '4b8d04a4c3', 'rax = r12 * 5; return rax;'],
+  [64, 'lea rax, [rdi+r8*8-3]', '4a8d44c7fdc3', 'rax = rdi+r8*8-0x03; return rax;'],
+  [64, 'lea rax, [0x1000]', '488d042500100000c3', 'rax = fcn_00001000; return rax;'],
+  [64, 'lea rax, [rip+0x100]', '488d0500010000c3', 'rax = 0x00001107; return rax;'],
+  [64, 'lea edx, [rdi+rdi*2+1]; mov eax, edx', '8d547f0189d0c3', 'edx = rdi * 3 + 0x01; eax = edx; return eax;'],
+  [64, 'lea edx, [rdi+rdi*4-1]; mov eax, edx', '8d54bfff89d0c3', 'edx = rdi * 5 - 0x01; eax = edx; return eax;'],
+  [64, 'lea edx, [edi+edi*2+1]; mov eax, edx', '678d547f0189d0c3', 'edx = edi * 3 + 0x01; eax = edx; return eax;'],
+  [64, 'lea edx, [edi+edi*8]; mov eax, edx', '678d14ff89d0c3', 'edx = edi * 9; eax = edx; return eax;'],
+  [64, 'lea edx, [rdi+rsi*2+1]; mov eax, edx', '8d54770189d0c3', 'edx = rdi+rsi*2+0x01; eax = edx; return eax;'],
+  [64, 'lea rdi, [rdi+rdi*2+1]; mov eax, dword ptr [rdi]', '488d7c7f018b07c3', 'rdi = rdi * 3 + 0x01; eax = *(rdi); return eax;'],
+  [64, 'lea rdi, [rdi+rdi*2+1]; mov edi, dword ptr [rdi]; mov eax, edi', '488d7c7f018b3f89f8c3', 'rdi = rdi * 3 + 0x01; edi = *(rdi); eax = edi; return eax;'],
+  [32, 'lea eax, [eax+eax*2+1]', '8d444001c3', 'eax = eax * 3 + 0x01; return eax;'],
+  [32, 'lea eax, [ebx+ebx*4-1]', '8d449bffc3', 'eax = ebx * 5 - 0x01; return eax;'],
+  [32, 'lea eax, [ecx+edx*8+3]', '8d44d103c3', 'eax = ecx+edx*8+0x03; return eax;'],
+  [16, 'lea ax, [bx+si+3]', '8d4003c3', 'ax = bx+si*1+0x03; return ax;'],
+  [16, 'lea ax, [di]', '8d05c3', 'ax = di; return ax;'],
+  [16, 'lea ax, [bp+di-2]', '8d43fec3', 'ax = bp+di*1-0x02; return ax;'],
+  [64, 'stosb', 'aac3', '*(rdi) = al; rdi++;'],
+  [64, 'rep stosb', 'f3aac3', 'do { *(rdi) = al; rcx--; rdi++; } while (rcx != 0);'],
+  [64, 'stosw', '66abc3', '*(rdi) = ax; rdi += 2;'],
+  [64, 'rep stosw', '66f3abc3', 'do { *(rdi) = ax; rcx--; rdi += 2; } while (rcx != 0);'],
+  [64, 'stosd', 'abc3', '*(rdi) = eax; rdi += 4;'],
+  [64, 'rep stosd', 'f3abc3', 'do { *(rdi) = eax; rcx--; rdi += 4; } while (rcx != 0);'],
+  [64, 'stosq', '48abc3', '*(rdi) = rax; rdi += 8;'],
+  [64, 'rep stosq', 'f348abc3', 'do { *(rdi) = rax; rcx--; rdi += 8; } while (rcx != 0);'],
+  [64, 'lodsb', 'acc3', 'al = *(rsi); rsi++;'],
+  [64, 'rep lodsb', 'f3acc3', 'do { al = *(rsi); rcx--; rsi++; } while (rcx != 0);'],
+  [64, 'lodsw', '66adc3', 'ax = *(rsi); rsi += 2;'],
+  [64, 'rep lodsw', '66f3adc3', 'do { ax = *(rsi); rcx--; rsi += 2; } while (rcx != 0);'],
+  [64, 'lodsd', 'adc3', 'eax = *(rsi); rsi += 4;'],
+  [64, 'rep lodsd', 'f3adc3', 'do { eax = *(rsi); rcx--; rsi += 4; } while (rcx != 0);'],
+  [64, 'lodsq', '48adc3', 'rax = *(rsi); rsi += 8;'],
+  [64, 'rep lodsq', 'f348adc3', 'do { rax = *(rsi); rcx--; rsi += 8; } while (rcx != 0);'],
+  [64, 'movsb', 'a4c3', '*(rdi) = *(rsi); rsi++; rdi++;'],
+  [64, 'rep movsb', 'f3a4c3', 'do { *(rdi) = *(rsi); rcx--; rsi++; rdi++; } while (rcx != 0);'],
+  [64, 'movsw', '66a5c3', '*(rdi) = *(rsi); rsi += 2; rdi += 2;'],
+  [64, 'rep movsw', '66f3a5c3', 'do { *(rdi) = *(rsi); rcx--; rsi += 2; rdi += 2; } while (rcx != 0);'],
+  [64, 'movsd', 'a5c3', '*(rdi) = *(rsi); rsi += 4; rdi += 4;'],
+  [64, 'rep movsd', 'f3a5c3', 'do { *(rdi) = *(rsi); rcx--; rsi += 4; rdi += 4; } while (rcx != 0);'],
+  [64, 'movsq', '48a5c3', '*(rdi) = *(rsi); rsi += 8; rdi += 8;'],
+  [64, 'rep movsq', 'f348a5c3', 'do { *(rdi) = *(rsi); rcx--; rsi += 8; rdi += 8; } while (rcx != 0);'],
+  [32, 'rep stosd', 'f3abc3', 'do { *(edi) = eax; ecx--; edi += 4; } while (ecx != 0);'],
+  [16, 'rep stosd', '66f3abc3', 'do { *(di) = eax; cx--; di += 4; } while (cx != 0);'],
+  [32, 'rep movsb', 'f3a4c3', 'do { *(edi) = *(esi); ecx--; esi++; edi++; } while (ecx != 0);'],
+  [16, 'rep movsb', 'f3a4c3', 'do { *(di) = *(si); cx--; si++; di++; } while (cx != 0);'],
+  [32, 'rep lodsw', '66f3adc3', 'do { ax = *(esi); ecx--; esi += 2; } while (ecx != 0);'],
+  [16, 'rep lodsw', 'f3adc3', 'do { ax = *(si); cx--; si += 2; } while (cx != 0);'],
+  [64, 'neg dword ptr [rdi]', 'f71fc3', '*(rdi) = -*(rdi);'],
+  [64, 'not qword ptr [rdi+8]', '48f75708c3', '*(rdi+0x08) = ~*(rdi+0x08);'],
+  [64, 'cmp edi, esi; sete byte ptr [rdx]', '39f70f9402c3', '*(rdx) = (edi == esi) ? 1 : 0;'],
+  [64, 'bt dword ptr [rdi], 3; setb al', '0fba27030f92c0c3', 'al = (((*(rdi) >> 0x03) & 1) < 0) ? 1 : 0; return al;'],
+  [64, 'fnstsw word ptr [rdi]', 'dd3fc3', '*(rdi) = fp_status;'],
+  [64, 'fnstsw ax', 'dfe0c3', 'ax = fp_status;'],
+  [64, 'mov eax, dword ptr fs:[0x28]', '648b042528000000c3', 'eax = *(fs:0x28); return eax;'],
+  [64, 'mov eax, dword ptr cs:[rdi]', '2e8b07c3', 'eax = *(rdi); return eax;'],
+  [64, 'mov eax, dword ptr ss:[rdi]', '368b07c3', 'eax = *(rdi); return eax;'],
+  [64, 'lock add dword ptr [rdi], 1', 'f0830701c3', '*(rdi) += 0x01;'],
+  [64, 'fadd st(1), st', 'dcc1c3', 'fp_stack[1] += fp_stack[0];'],
+  [64, 'fadd st, st(1)', 'd8c1c3', 'fp_stack[0] += fp_stack[1];'],
+  [64, 'fsub st, st(2)', 'd8e2c3', 'fp_stack[0] -= fp_stack[2];'],
+  [64, 'fsubr st, st(1)', 'd8e9c3', 'fp_stack[0] = fp_stack[1] - fp_stack[0];'],
+  [64, 'fsubr dword ptr [rdi]', 'd82fc3', 'fp_stack[0] = *(rdi) - fp_stack[0];'],
+  [64, 'fdivr qword ptr [rdi]', 'dc3fc3', 'fp_stack[0] = *(rdi) / fp_stack[0];'],
+  [64, 'fdivrp st(1), st', 'def1c3', 'fp_stack[1] = fp_stack[0] / fp_stack[1]; fp_stack++;'],
+  [64, 'fsubrp st(1), st', 'dee1c3', 'fp_stack[1] = fp_stack[0] - fp_stack[1]; fp_stack++;'],
+  [64, 'fmulp st(1), st', 'dec9c3', 'fp_stack[1] *= fp_stack[0]; fp_stack++;'],
+  [64, 'fld st(1)', 'd9c1c3', '*(fp_stack--) = fp_stack[1];'],
+  [64, 'fld tbyte ptr [rdi]', 'db2fc3', '*(fp_stack--) = *(rdi);'],
+  [64, 'fstp tbyte ptr [rdi]', 'db3fc3', '*(rdi) = fp_stack[0]; fp_stack--;'],
+  [64, 'fstp st(1)', 'ddd9c3', 'fp_stack[1] = fp_stack[0]; fp_stack--;'],
+  [64, 'fld1; fcomip st, st(1); seta al', 'd9e8dff10f97c0c3', '*(fp_stack--) = 1.0; fp_stack--; al = (fp_stack[0] > fp_stack[1]) ? 1 : 0; return al;'],
+  [64, 'fucomi st, st(1); jne 1f; mov edx, 1; 1: mov eax, edx', 'dbe97505ba0100000089d0c3', 'if (fp_stack[0] == fp_stack[1]) { edx = 0x01; } eax = edx; return eax;'],
+  [64, 'fld dword ptr [rdi]; fld dword ptr [rsi]; fdivp st(1), st; fstp dword ptr [rdx]', 'd907d906def9d91ac3', '*(fp_stack--) = *(rdi); *(fp_stack--) = *(rsi); fp_stack[1] /= fp_stack[0]; fp_stack++; *(rdx) = fp_stack[0]; fp_stack--;'],
+];
+// the conditions by their number in the code: as a jump over an instruction, and as set and cmov, where those are known.
+const conditions = [null, null, ['>=', '<'], ['<', '>='], ['!=', '=='], ['==', '!='], ['>', '<='], ['<=', '>'], null, null, null, null, ['>=', '<'], ['<', '>='], ['>', '<='], ['<=', '>']];
+conditions.forEach((pair, number) => {
+  if (!pair) return;
+  const digit = number.toString(16);
+  x86.push([64, `jump ${digit}`, `39f77${digit}05ba0100000089d0c3`, `if (edi ${pair[0]} esi) { edx = 0x01; } eax = edx; return eax;`],
+    [64, `set ${digit}`, `39f70f9${digit}c0c3`, `al = (edi ${pair[1]} esi) ? 1 : 0; return al;`],
+    [64, `cmov ${digit}`, `39f70f4${digit}c2c3`, `if (edi ${pair[1]} esi) { eax = edx; } return eax;`]);
+});
+const powerpc = [
+  [32, 'cmpwi cr0, r3, 5; bt lt', '2c03000541800008386000014e800020', 'if (r3 >= 5) { r3 = 1; } return r3;'],
+  [32, 'cmpwi cr0, r3, 5; bt gt', '2c03000541810008386000014e800020', 'if (r3 <= 5) { r3 = 1; } return r3;'],
+  [32, 'cmpwi cr0, r3, 5; bt eq', '2c03000541820008386000014e800020', 'if (r3 != 5) { r3 = 1; } return r3;'],
+  [32, 'cmpwi cr0, r3, 5; bt un', '2c03000541830008386000014e800020', '__asm ("bt un, 0x100c"); return r3;'],
+  [32, 'cmpwi cr7, r3, 5; bt 4*cr7+eq', '2f830005419e0008386000014e800020', 'if (r3 != 5) { r3 = 1; } return r3;'],
+  [32, 'cmpwi cr0, r3, 5; bf lt', '2c03000540800008386000014e800020', 'if (r3 < 5) { r3 = 1; } return r3;'],
+  [32, 'cmpwi cr0, r3, 5; bf gt', '2c03000540810008386000014e800020', 'if (r3 > 5) { r3 = 1; } return r3;'],
+  [32, 'cmpwi cr0, r3, 5; bf eq', '2c03000540820008386000014e800020', 'if (r3 == 5) { r3 = 1; } return r3;'],
+  [32, 'cmpwi cr0, r3, 5; bf un', '2c03000540830008386000014e800020', '__asm ("bf un, 0x100c"); return r3;'],
+  [32, 'cmpwi cr7, r3, 5; bf 4*cr7+eq', '2f830005409e0008386000014e800020', 'if (r3 == 5) { r3 = 1; } return r3;'],
+  [32, 'cmpwi cr0, r3, 5; bt+ lt', '2c03000541e00008386000014e800020', 'if (r3 >= 5) { r3 = 1; } return r3;'],
+  [32, 'cmpwi cr0, r3, 5; bt+ gt', '2c03000541e10008386000014e800020', 'if (r3 <= 5) { r3 = 1; } return r3;'],
+  [32, 'cmpwi cr0, r3, 5; bt+ eq', '2c03000541e20008386000014e800020', 'if (r3 != 5) { r3 = 1; } return r3;'],
+  [32, 'cmpwi cr0, r3, 5; bt+ un', '2c03000541e30008386000014e800020', '__asm ("bt+ un, 0x100c"); return r3;'],
+  [32, 'cmpwi cr7, r3, 5; bt+ 4*cr7+eq', '2f83000541fe0008386000014e800020', 'if (r3 != 5) { r3 = 1; } return r3;'],
+  [32, 'cmpwi cr0, r3, 5; bf- lt', '2c03000540c00008386000014e800020', 'if (r3 < 5) { r3 = 1; } return r3;'],
+  [32, 'cmpwi cr0, r3, 5; bf- gt', '2c03000540c10008386000014e800020', 'if (r3 > 5) { r3 = 1; } return r3;'],
+  [32, 'cmpwi cr0, r3, 5; bf- eq', '2c03000540c20008386000014e800020', 'if (r3 == 5) { r3 = 1; } return r3;'],
+  [32, 'cmpwi cr0, r3, 5; bf- un', '2c03000540c30008386000014e800020', '__asm ("bf- un, 0x100c"); return r3;'],
+  [32, 'cmpwi cr7, r3, 5; bf- 4*cr7+eq', '2f83000540de0008386000014e800020', 'if (r3 == 5) { r3 = 1; } return r3;'],
+  [32, 'cmpwi r3, 5; andi. r0, r3, 1; bt eq', '2c0300057060000141820008386000014e800020', 'r0 = r3 & 1; if (r0 != 0) { r3 = 1; } return r3;'],
+  [32, 'bt eq without a comparison', '41820008386000014e800020', '__asm ("bt eq, 0x1008"); r3 = 1; return r3;'],
+];
+
+// decompiles each piece as a function of its own. arguments that only get their names are left out.
+function decompile(rz, arch, big, pieces) {
+  const wrong = [];
+  for (const [bits, name, hex, expected] of pieces) {
+    const bytes = new Uint8Array(64);
+    bytes.set(Buffer.from(hex, 'hex'));
+    rz.raw('/piece', bytes, arch, bits, '0x1000', big);
+    rz.text('af @ 0x1000');
+    const text = rz.text('pdd @ 0x1000');
+    const body = text.slice(text.indexOf('{') + 1, text.lastIndexOf('}')).replace(/\s+/g, ' ').trim().replace(/^(?:\w+ = arg\d; )+/, '');
+    if (body !== expected) wrong.push(`${name}: ${body}`);
+    rz = rz.next();
+  }
+  assert.deepEqual(wrong, []);
+}
 
 const checks = {
   'callable-index'(rz) {
@@ -1418,6 +1604,91 @@ const checks = {
       rz.stop();
       assert.match(log, /Invalid Android Binary XML/, name);
     }
+    // a complete module: its last record ends with the file.
+    rz.open('/module.obj', known('bin/omf-checksum'));
+    assert.equal(JSON.parse(rz.text('ij')).core.format, 'omf');
+    // the segment of the first entry is not in the file.
+    rz.open('/entry.exe', known('bin/ne-entry-without-a-segment'));
+    assert.equal(JSON.parse(rz.text('iej')).length, 1);
+    write('/hunks', known('file/hunk-count'));
+    assert.match(rz.log('o /hunks'), /too short for its \d+ hunks/);
+    // the kernel is missing, the other two parts are there.
+    rz.open('/parts', known('file/sep64-kernel-behind-the-end'));
+    assert.equal(rz.text('iA').match(/^0x/gm).length, 3);
+    write('/members.pdb', known('pdb/members-of-another-kind'));
+    rz.null(255);
+    rz.run('idpi /members.pdb');
+    rz.null(0);
+    works('a type whose members are another type');
+    write('/rules', known('magic/strength-of-nothing'));
+    rz.null(255);
+    rz.run('/m /rules');
+    rz.null(0);
+    works('a strength without a pattern');
+    // each argument is a function that takes the one before it eight times.
+    const doubled = `?f@@YAXP6AX${'H'.repeat(8)}@Z${times(9, (level) => [`P6AX${String(level).repeat(8)}@Z`]).join('')}@Z`;
+    const before = Date.now();
+    assert.equal(rz.run(`iD msvc "${doubled}"`).text.trim(), doubled);
+    assert.ok(Date.now() - before < 10000, 'a name that doubles takes too long');
+    assert.match(rz.text('iD msvc "?f@@YAXP6AXHH@ZP6AX00@Z@Z"'), /^void __cdecl f\(void \(__cdecl \*\)\(int, int\), /);
+    // a function of a project without a name.
+    rz.open('/tiny', readFileSync(sample));
+    rz.text('af @ main');
+    rz.text('Ps /unnamed.rzdb');
+    const project = rz.fs.readFile('/unnamed.rzdb', { encoding: 'utf8' });
+    const unnamed = project.replace(/"name":"main",?/, '');
+    assert.notEqual(unnamed, project);
+    write('/unnamed.rzdb', unnamed);
+    rz.run('Po /unnamed.rzdb');
+    works('a function without a name');
+  },
+  'damaged-commands'(rz) {
+    rz.open('/tiny', readFileSync(sample), 1);
+    // a length above the block shows the file, not the memory behind the block.
+    const sized = (block, command) => {
+      rz.text(`b 1024; s 0; b ${block}; s entry0`);
+      return rz.text(command);
+    };
+    const lengths = ['pc', 'pca', 'pcA', 'p8j', 'p2', 'pu', 'puw', 'prc', 'pxb', 'pxe', 'pxs', 'pxa', 'pv1', 'pv8'];
+    for (const command of [...lengths.map((name) => `${name} 64`), `cx ${'.'.repeat(128)}`]) {
+      assert.equal(sized(16, command), sized(1024, command), command);
+    }
+    for (const command of ['pc -1', 'pu 0x7fffffff', 'pxe 0x7fffffff']) assert.match(rz.log(command), /Size exceeds max size/, command);
+    for (const command of ['wox 9', 'pox 9', 'wm 9', 'aex 9']) {
+      assert.match(rz.log(command), /Cannot convert '9' to hex data/, command);
+    }
+    assert.match(rz.log('Cs8 $$-$$-1'), /Cannot allocate a string/);
+    assert.equal(rz.text('pcn 1 @ entry0').trim(), `var byteArray = new Buffer('${Buffer.from(rz.text('p8 1 @ entry0').trim(), 'hex').toString('base64')}', 'base64');`);
+    // marked data shows its own bytes, not the ones behind it.
+    rz.text('Cd 4 @ entry0+9');
+    const item = rz.text('pv4 1 @ entry0+9').trim();
+    assert.equal(rz.text('pDq 5 @ entry0+9').split('\n')[0].replace(/^\S+ /, ''), `.dword ${item}`);
+    rz.text('Cd- @ entry0+9; aaa');
+    for (const graph of ['agF', 'agCi']) {
+      const { nodes } = JSON.parse(rz.text(`${graph} json @ main`));
+      const titles = rz.text(`${graph} * @ main`).match(/^agn ".*"$/gm);
+      assert.deepEqual(titles, nodes.map(({ address }) => `agn "0x${address.toString(16)}"`), graph);
+    }
+    // enough steps for more than five questions, few enough to end without an answer to them.
+    for (const command of ['pxe 0x100000', 'pxa 0x100000', 'pCx 0x4000', 'Cd 1 0x100000', 'Cd- 1 0x100000', '%s 0 0x100000 1', 'pDt 0x10000', 'pds 0x10000', 'pdj 0x10000', '/o 0x10000', 'sleep 5', '100000echo a', 'pf 4096xxxx']) {
+      const start = Date.now();
+      let asked = 0;
+      rz.stop(() => ++asked >= 5);
+      rz.run(command);
+      rz.stop();
+      assert.ok(asked >= 5 && asked < 100, `${command} asked ${asked} times`);
+      assert.ok(Date.now() - start < 4000, `${command} took ${Date.now() - start} ms`);
+    }
+    assert.match(rz.log(`pf 4096${'x'.repeat(530000)}`), /no memory for 2170880000 values/);
+    // a long format is written once, not copied again for each of its lines.
+    const start = Date.now();
+    assert.equal(rz.text(`pf 4096${'?'.repeat(32)}`).trim().split('\n').length, 4096 * 32);
+    assert.ok(Date.now() - start < 6000, `a long format took ${Date.now() - start} ms`);
+    // the last four bytes of a file, and nothing behind them.
+    const file = join(__dirname, 'fuzz/found/bin/omf-checksum');
+    const found = execFileSync(process.execPath, [join(__dirname, 'run-tool.cjs'), directory, 'rz-find', file, '--', '-X', '-x', readFileSync(file).subarray(-4).toString('hex'), '/input/0']);
+    assert.equal(found.toString().match(/^.*0x[0-9a-f]{8}/gm).length, 1);
+    assert.match(rz.text('p8 1 @ entry0').trim(), /^[0-9a-f]{2}$/);
   },
   'analysis-stops'(rz) {
     const look = () => JSON.parse(rz.text('aflj')).map((fn) => [fn.offset, fn.realsz, fn.nbbs]);
@@ -2072,28 +2343,67 @@ const checks = {
   },
   // the sections of a slice count from the start of the whole file, but its strings are read from the slice alone.
   'fat-files'(rz) {
-    const slice = (cpu, text) => {
-      const bytes = Buffer.alloc(0x200 + text.length);
-      const put = (at, ...values) => values.forEach((value, i) => bytes.writeUInt32LE(value, at + i * 4));
-      put(0, 0xfeedfacf, cpu, 3, 2, 1, 152, 0, 0, 0x19, 152);
-      bytes.write('__TEXT', 40);
-      put(56, 0, 1, bytes.length, 0, 0, 0, bytes.length, 0, 5, 5, 1);
-      bytes.write('__cstring', 104);
-      bytes.write('__TEXT', 120);
-      put(136, 0x200, 1, text.length, 0, 0x200, 0, 0, 0, 2);
-      bytes.write(text, 0x200);
-      return bytes;
-    };
-    const parts = [[0x01000007, 'first words\0second words\0'], [0x0100000c, 'other words\0']].map((part) => slice(...part));
-    const file = Buffer.alloc(0x3000);
-    [0xcafebabe, 2, 0x01000007, 3, 0x1000, parts[0].length, 12, 0x0100000c, 0, 0x2000, parts[1].length, 12]
-      .forEach((value, i) => file.writeUInt32BE(value, i * 4));
-    parts.forEach((part, i) => part.copy(file, 0x1000 * (i + 1)));
-    rz.open('/fat', file);
+    rz.open('/fat', fat());
     assert.deepEqual(JSON.parse(rz.text('izj')).map((row) => [row.string, row.vaddr, row.paddr, row.section]), [
       ['first words', 0x100000200, 0x1200, '0.__TEXT.__cstring'],
       ['second words', 0x10000020c, 0x120c, '0.__TEXT.__cstring'],
     ]);
+  },
+  // the slice that somebody chose stays when the file is opened again.
+  'reopened-slice'(rz) {
+    rz.open('/fat', fat());
+    const arch = () => JSON.parse(rz.text('ij')).bin.arch;
+    assert.equal(arch(), 'x86');
+    rz.text('oa arm 64');
+    assert.equal(arch(), 'arm');
+    rz.text('o /fat');
+    assert.equal(arch(), 'arm');
+    assert.deepEqual(JSON.parse(rz.text('izj')).map((row) => [row.string, row.paddr]), [['other words', 0x2200]]);
+  },
+  // an elf gives offsets of the file already, also when its first segment starts behind the beginning.
+  'string-offsets'(rz) {
+    for (const address of [0, 0x8000]) {
+      rz.open('/segment', segment(address));
+      const strings = [['first words', address + 0x10, 0x1010], ['second words', address + 0x1c, 0x101c]];
+      const rows = (command) => JSON.parse(rz.text(command)).map((row) => [row.string, row.vaddr, row.paddr]);
+      assert.deepEqual(rows('izj'), strings);
+      assert.deepEqual(rows('izzj').filter(([text]) => text.endsWith('words')), strings);
+      assert.equal(Number(rz.text('%v str.first_words')), address + 0x10);
+      assert.equal(rz.text('ps @ str.second_words'), 'second words\n');
+      rz.text(`af @ ${address}`);
+      assert.deepEqual(JSON.parse(rz.text('axtj @ str.first_words')).map((row) => row.from), [address]);
+    }
+  },
+  // an instruction can be there for its flags alone.
+  'zero-register'(rz) {
+    // each behind a comparison that sets the carry
+    rz.raw('/flags', Buffer.from('1f0000eb3f0103fa1f0000eb3f01033a', 'hex'), 'arm', 64, '0');
+    assert.equal(rz.text('pi 4'), 'cmp x0, x0\nsbcs xzr, x9, x3\ncmp x0, x0\nadcs wzr, w9, w3\n');
+    assert.doesNotMatch(rz.text('aoip 4'), /unk_|null/);
+    const flags = (address, x9, x3) => {
+      rz.text(`s ${address}`);
+      rz.text('aezi');
+      rz.text(`aezv x9 ${x9}`);
+      rz.text(`aezv x3 ${x3}`);
+      rz.text('aezs 2');
+      return ['zf', 'nf', 'cf'].filter((name) => rz.text(`aezv ${name}`).includes('true')).join(' ');
+    };
+    assert.deepEqual([[5, 5], [3, 5], [7, 5]].map((values) => flags(0, ...values)), ['zf cf', 'nf', 'cf']);
+    assert.deepEqual([['0xfffffffe', 1], [1, 2]].map((values) => flags(8, ...values)), ['zf cf', '']);
+  },
+  // mdt claims an elf by its flags and refuses it by its name.
+  'refused-files'(rz) {
+    const format = () => JSON.parse(rz.text('ij')).core.format;
+    rz.open('/amss.bin', segment(0x8000, 0x7000005));
+    assert.equal(format(), 'elf');
+    assert.equal(rz.text('pi 1 @ entry0').trim(), 'push str.first_words');
+    // a name alone claims too.
+    rz.open('/notes.mdt', Buffer.from('nothing but words'));
+    assert.equal(format(), 'any');
+    // a loader that nobody can stand in for still fails.
+    const broken = segment(0x8000).subarray(0, 40);
+    rz.open('/broken', broken);
+    assert.equal(format(), undefined);
   },
   // new settings and official projects bring back what the session had changed.
   settings(rz) {
@@ -2146,6 +2456,8 @@ const checks = {
     rz.restore('/tiny');
     assert.equal(rz.text('aflj'), low[1]);
   },
+  'jsdec-x86'(rz) { decompile(rz, 'x86', 0, x86); },
+  'jsdec-ppc'(rz) { decompile(rz, 'ppc', 1, powerpc); },
 };
 
 // rizin does this by itself now.
@@ -2159,7 +2471,9 @@ async function check(name) {
 }
 
 async function main() {
-  const patches = readFileSync(join(__dirname, 'patches/series'), 'utf8').split(/\s+/).filter(Boolean).map((name) => name.replace('.patch', ''));
+  const { variant } = JSON.parse(readFileSync(join(directory, 'manifest.json'), 'utf8'));
+  const patches = ['series', ...variant === 'jsdec' ? ['jsdec'] : []].flatMap((name) => readFileSync(join(__dirname, 'patches', name), 'utf8')
+    .split(/\s+/).filter(Boolean)).map((name) => name.replace('.patch', ''));
   const missing = patches.filter((name) => !checks[name] && !name.startsWith('speed-'));
   const queue = [...patches.filter((name) => checks[name]), ...fixed, ...session];
   const failed = [];
