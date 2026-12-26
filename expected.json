@@ -1584,5 +1584,74 @@
     }
    }
   }
+ },
+ "A complete crash dump of Windows shows the memory it holds": {
+  "owner": "damaged-input",
+  "review": "0.11.0",
+  "answers": {
+   "kinds": {
+    "memory.dmp": {
+     "open": {
+      "ihj": "0098bafb17b01cae461fb1bb0cf1a7fa08fd45a11532c4add0b32f4aa470c4a2"
+     }
+    }
+   }
+  }
+ },
+ "The model of an instruction gives the result of the processor, or there is none": {
+  "owner": "results-x86, results-mips, results-ppc, results-msp430, results-arm, results-6502",
+  "review": "0.11.0",
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "scene": {
+      "plF @ main": "ecaf8fcc27a0ad1a16a1a03c2e22d6c7917992a9966377a3e5c0790ab2666f43"
+     },
+     "aaa": {
+      "aO": "75fc7cee03bd0e53d98e7ea32082d3ff5f692cd09e9f407a60e2bea985e80ef2",
+      "aOj": "5f741cf67474e334f5351df081a9a7fc5495de351071b54d4c64a198e2b6db7c",
+      "plf": "3c18349e57a675763809d5fdce38e90110f07088ea438ac8141c120787e1baa6",
+      "pdr.j": "71400da1e749ea3b8da0c4a1b0335f56dd48f50a7663c97ef9af027a8bde6ded",
+      "pdrj": "71400da1e749ea3b8da0c4a1b0335f56dd48f50a7663c97ef9af027a8bde6ded"
+     }
+    }
+   },
+   "reports": {
+    "random.bin": {
+     "open": {
+      "dcpu16 16 little": "bc9e998bf2375489319e276179f2c0d1f8937ce755efc4e83e9ba80a1277e223",
+      "dcpu16 16 big": "bc9e998bf2375489319e276179f2c0d1f8937ce755efc4e83e9ba80a1277e223",
+      "lanai 32 little": "2b49fc0e2699d18a0c7d09bb11119ab7433e283c75ac1761e2c69c3edbebca8c",
+      "lanai 32 big": "2b49fc0e2699d18a0c7d09bb11119ab7433e283c75ac1761e2c69c3edbebca8c",
+      "lh5801 8 little": "294f292de51cf044d2acfcf0a9de0aaf8b070a949bb8a10754fe495e4e38910f",
+      "lh5801 8 big": "294f292de51cf044d2acfcf0a9de0aaf8b070a949bb8a10754fe495e4e38910f",
+      "lm32 32 little": "724dba106789ecb600de592ce456c8039eff9654641b6f68cb8813a1f1dde6c2",
+      "lm32 32 big": "724dba106789ecb600de592ce456c8039eff9654641b6f68cb8813a1f1dde6c2",
+      "processor jaguar-gpu 32 little": "66a944cd98cc59e9d3fa620a2aa65c8ab24fc208426c0e11e593fba527c665c8",
+      "processor jaguar-gpu 32 big": "66a944cd98cc59e9d3fa620a2aa65c8ab24fc208426c0e11e593fba527c665c8",
+      "processor zpu 32 little": "21c51d8766e946390bddb82396d4cf1da325931c8fec34059d75ddd8c8211302",
+      "processor zpu 32 big": "21c51d8766e946390bddb82396d4cf1da325931c8fec34059d75ddd8c8211302",
+      "6502 8 little": "a375f7efc97a8ef8222dcefb2a621bd9e7eb0039de307e8c54dc242edb5050ef",
+      "6502 8 big": "a375f7efc97a8ef8222dcefb2a621bd9e7eb0039de307e8c54dc242edb5050ef",
+      "6502 16 little": "a375f7efc97a8ef8222dcefb2a621bd9e7eb0039de307e8c54dc242edb5050ef",
+      "6502 16 big": "a375f7efc97a8ef8222dcefb2a621bd9e7eb0039de307e8c54dc242edb5050ef"
+     }
+    }
+   }
+  }
+ },
+ "The registers of the coprocessor of 32-bit x86 are complete": {
+  "owner": "results-x86",
+  "review": "0.11.0",
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "aaa": {
+      "arp": "79d64f7c4117e1dcaa0ca5d57382995499a9493355195e531bd892cf171e7840",
+      "arpj": "26da599f195fa3448622fb30076ad9b6dc148b9a90560ed15f150fbf4d78f3dc"
+     }
+    }
+   }
+  }
  }
 }
