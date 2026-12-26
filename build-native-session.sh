@@ -9,7 +9,7 @@ headers="$root/include/librz"
 driver() {
     "${CC:-musl-gcc}" -static -O2 -I"$headers" -I"$headers/sdb" \
         native-session.c patches/rzweb_session_api.c "${@:2}" \
-        -Wl,--wrap=rz_interrupt_is_breaked -Wl,--eh-frame-hdr \
+        -Wl,--wrap=rz_interrupt_is_breaked \
         -Wl,--start-group "$root"/lib/librz_*.a -Wl,--end-group \
         -pthread -ldl -lm -lrt -lutil -o "$1"
 }
