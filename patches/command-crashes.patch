@@ -792,26 +792,6 @@ index da7fa49..700e747 100644
  	const char *h_line = opts->unicode ? RUNE_LONG_LINE_HORIZ : "-";
  	const char *block = opts->unicode ? UTF_BLOCK : "#";
  	int mul = (max - min) / cols;
-diff --git a/librz/cons/cons.c b/librz/cons/cons.c
-index f64d657d..39ab184b 100644
---- a/librz/cons/cons.c
-+++ b/librz/cons/cons.c
-@@ -95,6 +95,7 @@ static void cons_stack_free(void *ptr) {
- static RzConsStack *cons_stack_dump(RzCons *cons, bool recreate) {
- 	RzConsStack *data = RZ_NEW0(RzConsStack);
- 	if (data) {
-+		data->cons = cons;
- 		if (cons->context->buffer) {
- 			data->buf = cons->context->buffer;
- 			data->buf_len = cons->context->buffer_len;
-@@ -851,7 +852,6 @@ RZ_API void rz_cons_pop(RZ_NONNULL RZ_BORROW RzCons *cons) {
- 		return;
- 	}
- 	RzConsStack *data = (RzConsStack *)rz_stack_pop(cons->context->cons_stack);
--	data->cons = cons;
- 	if (!data) {
- 		return;
- 	}
 diff --git a/librz/core/agraph.c b/librz/core/agraph.c
 index e6f819b..4fd2314 100644
 --- a/librz/core/agraph.c

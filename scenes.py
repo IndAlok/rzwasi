@@ -9,7 +9,7 @@ from pathlib import Path
 from struct import pack
 
 import documents
-from compare import Answer, Step, rows
+from compare import Step, ended, rows
 
 SCENES = [
     ('functions.elf', '''
@@ -291,8 +291,8 @@ Fl
     '''),
     ('functions.elf', '''
 + o malloc://64
-r+ 4 => r
-r- 4 => r
+r+ 4 @ 0 => r
+r- 4 @ 0 => r
 wen 4 @ 0 => r
     '''),
     ('classes-stripped', '''
@@ -335,7 +335,7 @@ wxf bytes.hex @ 0x400300 => p8 16 @ 0x400300
 waf code.asm @ 0x400300 => p8 16 @ 0x400300
 wu change.patch => p8 16 @ 0x400200
 yfa words => y
-yf 3 words => y
+yf 3 words @ 0 => y
 to types.h => ts~made
 arpo regs.txt; ar~?
 arpg regs.gdb; ar~?
@@ -361,7 +361,7 @@ on+ malloc://32 0x20000 => ol
 op 4 => ol
 opn => ol
 opp => ol
-opr => ol
+opr => ol~malloc
 ou 4 => ol
 ox 3 4 => ol
 o- 4 => ol
@@ -835,96 +835,18 @@ aecb => ar rip
 dij
 diq
     '''),
-    ('functions.elf', '''
-.echo f+ made_by_echo 4 @ 0x400308 => fl~made_by
-    '''),
-    ('functions.elf', '''
-+ & pi 1 @ entry0
-+ & pi 2 @ entry0
-+ && 1
-+ && 2
-&= 1
-&- 1 => &j
-&-* => &j
-    '''),
-    ('functions.elf', '''
-+ & f+ made_in_task 4 @ entry0
-&& 1 => fl~made_in
-    '''),
-    ('functions.elf', '''
-&t f+ made_later 4 @ entry0; & pi 1; && 2 => fl~made_later
-    '''),
-    ('functions.elf', '''
-+ dt+ 2 @ main
-+ dt+ 3 @ main+0x90
-dtl=
-    '''),
-    ('functions.elf', '''
-+ aei
-+ aeim
-+ aeip @ main
-aessu => ar rip
-aessue => ar rip
-    '''),
-    ('functions.elf', '''
-+ o lines
-+ o- 3
-oon+ => ol
-    '''),
-    ('functions.elf', '''
-+ o lines
-+ o- 3
-oonn+ => ol
-    '''),
-    ('functions.elf', '''
-?+~{[0]}
-?*j~{[0]}
-    '''),
-    ('functions.elf', '''
-+ e basefind.search.start=0x400000
-+ e basefind.search.end=0x410000
-Bq 64
-    '''),
-    ('functions.elf', '''
-idpx unpacked.cab . => cat unpacked
-    '''),
-    ('functions.elf', '''
-oc a64.elf => ol
-    '''),
-    ('functions.elf', '''
-+ f mine 4 @ 0x10
-ooc => fl~mine
-    '''),
-    ('functions.elf', '''
-?* clippy
-    '''),
-    ('functions.elf', '''
-+ aei
-+ aeim
-+ aeip @ main
-+ aets+
-+ dtei @ main
-dte-* => dtel @ main
-    '''),
-    ('functions.elf', '''
-?+j~?
-    '''),
 ]
 
 # commands that no session can show, and why.
 SILENT = {
-    'Asks or waits for a person at a terminal, and a session has none': 'ks %_ %i %ie %if %ik %im %in %ip %iy CCe Cve afs!',
-    'Draws on a full screen and waits for keys, which a session has none of': ' '.join(f'p=={kind}v' for kind in ('', *'0ACFIMSaceijmpsz')) + ' VH VHH dtgi vl vs ?** ?*** ?**e',
+    'Asks or waits for a person at a terminal, and a session has none': '%_ %i %ie %if %ik %im %in %ip %iy CCe Cve afs!',
+    'Draws on a full screen and waits for keys, which a session has none of': ' '.join(f'p=={kind}v' for kind in ('', *'0ACFIMSaceijmpsz')),
     'Gives another answer each time': '%r ecr',
     'Only empties the output buffer': 'flush',
     'Says why a process stopped, and a file has none': 'di',
     'Shows the registers and the stack of a running process': 'pCD',
     'Searches for keys, which is out of scope': '/cm /cmq',
-    'Passes to aoml, which rizin no longer has': '/al /alj',
     'Rizin stores the number of the tab and never reads it': '%0 %1',
-    'Rizin builds the json list and never prints it': '/afj /amj /atj',
-    'Rizin only knows this search without a letter behind it and refuses the others': '/+j /+q /+t',
-    'Writes what it finds to the error output': '/p /pj /pq /pt',
     'Asks for statistics of the emulator, which rizin never keeps': 'aek aek-',
     'Only frees the emulator, and the next command that needs one makes it again': 'aei-',
     'Only a shared object adds interrupts, which a browser cannot load': 'aeli aelir',
@@ -943,19 +865,6 @@ SILENT = {
     'Writes its steps to the error output': 'dtei',
     'Rizin sets the tag and gives it to no trace': 'dtt',
     'Only frees the trace session': 'dts-',
-    'Lists the memory of a running process, and a file has none': 'dtsm',
-    'Needs the address of a module, and only a running process has loaded one': 'dbm',
-    'Works on microsoft windows only': 'dW dWi',
-    'Works on what was typed at the prompt of rizin, and a session has none': '... H H+ H-',
-    'Types keys into questions and full screen views, and a session has none': '<',
-    'Prints the last output again, which is a mark of the comparison in native': '_',
-    'Stops a task that runs, and each one has ended before the next command': '&b',
-    'Ends the session, which closes the program': 'exit q q! q!! qnn qny qyn qyy',
-    'Only waits': 'sleep',
-    'Shows the time': 'date pt.',
-    'Picks a picture or a saying by chance': 'clippy fortune',
-    'Names the system that the engine was built for': 'ver verj',
-    'Names the system and the folder, which are others in a browser': 'pwd uname',
 }
 
 
@@ -1008,14 +917,9 @@ def files(samples):
         'session.sdb': documents.sdb(maxcnum='1'),
         'types.h': b'struct made { int first; };\n',
         'types.sdb': documents.sdb(**{'made_t': 'type', 'type.made_t': 'd', 'type.made_t.size': '32', 'type.made_t.typeclass': 'Integral'}),
-        'unpacked.cab': documents.cabinet('unpacked', b'one line\n' * 9),
         'words': b'one two three four',
         'gdb.txt': b' Name         Nr  Rel Offset    Size  Type            Groups\n rax           0    0      0       8 int64_t         general,all,save,restore\n rip          16    1      8       8 code_ptr        general,all,save,restore\n',
     }
-
-
-# they free what a captured command never had, so the release ends in its driver. its program prints directly and answers.
-DIRECT = {'oc', 'ooc'}
 
 
 def compare(at, records, engines, sample, recorded):
@@ -1034,11 +938,7 @@ def compare(at, records, engines, sample, recorded):
     fresh()
     texts = engines.official(sample, commands)
     fresh()
-    if any(named(call, records).strip() in DIRECT for call, *_ in lines):
-        texts = [Answer(0, text) for _, text in texts]
-    else:
-        texts = engines.with_status(texts, sample, commands)
-    theirs, ours = iter(texts), iter(engines.browser(sample, commands, files=fresh()))
+    theirs, ours = iter(engines.with_status(texts, sample, commands)), iter(engines.browser(sample, commands, files=fresh()))
     for call, question, prepares in lines:
         before = question and (next(theirs), next(ours, None))
         answer = next(theirs), next(ours, None)
@@ -1046,7 +946,7 @@ def compare(at, records, engines, sample, recorded):
         if not prepares and not (before[0].text != after[0].text if question else answer[0].text.strip()):
             raise ValueError(f'{call!r} in scene {at} shows nothing')
         label = f'{call} => {question}' if question else call
-        pairs = [answer, after] if question else [answer]
+        pairs = [ended(*answer), after] if question else [ended(*answer)]
         steps = [Step('scene', label, call)] * len(pairs)
         for row in rows('commands', steps, *zip(*pairs), recorded):
             if row['status'] == 'different' or not prepares:

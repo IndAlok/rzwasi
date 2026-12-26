@@ -6,7 +6,7 @@ import unittest
 from commands import with_plain_names
 from compare import REGISTER
 import released
-from inventory import (HOST, KNOWN, NETWORK, subject, architecture_records, assertions, assign, classify, compare_previous, comparisons, coverage, declarations,
+from inventory import (HOST, KNOWN, subject, architecture_records, assertions, assign, classify, compare_previous, comparisons, coverage, declarations,
                        records, totals)
 from verify_runtime import TOOLS
 
@@ -73,9 +73,9 @@ class InventoryTests(unittest.TestCase):
                          'Random bytes are decoded as in native in 1 combinations of bits, byte order and processor: 8 little. '
                          'Its instructions are assembled as in native with bits and byte order 8 little')
         self.assertEqual(classify('architecture/x86.as', {}, {}, [])[0], 'unsupported')
-        self.assertEqual(classify('command/R!', {}, {}, []), ('unsupported', NETWORK))
+        self.assertEqual(classify('command/R!', {}, {}, []), ('unverified', 'Not compared: host files, environment, shell or network'))
         self.assertEqual(classify('command/dc', {}, {}, [check('unavailable', reason='No process.')]), ('unsupported', 'No process.'))
-        for key in ('command/!', 'command/L', 'command/..', 'plugin.debugger/native'):
+        for key in ('command/!', 'command/L', 'plugin.debugger/native'):
             self.assertEqual(classify(key, {}, {}, []), ('unsupported', HOST))
 
     def test_a_command_that_nothing_shows_has_its_reason(self):
