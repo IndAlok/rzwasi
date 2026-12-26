@@ -1,6 +1,7 @@
-"""sessions.py commands|orders|kept … : sessions for answers.py, one json line for each: name, file, steps and, when a build that runs on this machine may see it, native.
+"""sessions.py commands|limits|orders|kept … : sessions for answers.py, one json line for each: name, file, steps and, when a build that runs on this machine may see it, native.
 
 commands <rizin> <seed>                 every command of the help with senseless arguments
+limits <rizin>                          every number of every command at the edges of 32 and 64 bits
 orders <rizin> <seed> <count> <length>  commands in random order, some with senseless arguments. every other session may write to its file
 kept <folder of run.sh> <reader>…       the inputs that the readers kept
 """
@@ -16,6 +17,9 @@ from commands import SETUP, SKIPPED, calls, value, with_plain_names
 
 NUMBERS = ['0', '-1', '1', '-0x8000000000000000', '0x7fffffffffffffff', '0xffffffffffffffff', '0x10000000000000000', '4294967295', '2147483648', '-2147483649',
            '0x7fffffff', '65536', '1e400', '0x', '08', '1/0', '1+', '((1)', '$$-$$-1', '~0', '1.5', '-0', '0b2', "'a'", 'entry0-1', '-1+-1', '3000000000', '1000000']
+# where a count, or a count times 2, 4, 8 or 16, no longer fits
+LIMITS = ['-1', '-2147483648', '2147483647', '2147483649', '3000000000', '4294967295', '4294967297', '0x10000000', '0x10000001', '0x20000001', '0x40000001', '0x3200000',
+          '0x7fffffffffffffff', '0x8000000000000000', '0x2000000000000001']
 TEXTS = ['""', '" "', "''", '%s%n%x%99999d', '*', '**', '?', '\\', '\\x', '\\xzz', '\u00e9\u4e16', '\u202e\u200b', '\x01\x7f\x1b[31m', './x', '/', '.', ',', ',,,', ':', '=', '==', '[',
          ']', '{', '}', ')', '0;0', 'a=b', 'a:b:c', '+', '-', '--', '-*', '$', '$$', '%', '^', '&', '_', '0 0 0', 'nan', 'true', 'a b c d e f g h i j', '\udcff\udcfe', '\udcc3', '\udced\udca0\udc80']
 SYNTAX = ['@', '@ ', '@@', '@@@', '@@@ ', '@ -1', '@ 0xffffffffffffffff', '@a:', '@a:zz', '@b:0', '@b:-1', '@b:0x7fffffff', '@{', '@{1', '@{0 0xffffffffffffffff}', '@(', '@!0', '@!-1',
@@ -73,6 +77,18 @@ def commands(rizin, seed):
     yield session('pipes', [line for line in lines if re.search('[|!>]', line)], False)
 
 
+def limits(rizin):
+    lines = []
+    for name, record in ask(rizin).items():
+        words = [value(arg) or '0' for arg in record['args']]
+        if ELSEWHERE.match(name) or not words:
+            continue
+        first = '' if record['args'][0].get('nospace') else ' '
+        lines += [name + first + ' '.join([*words[:at], limit, *words[at + 1:]]) for at, arg in enumerate(record['args']) if arg['type'] in ('expression', 'number') for limit in LIMITS]
+    for at in range(0, len(lines), 90):
+        yield session(f'limits {lines[at].split()[0]} {at // 90}', lines[at:at + 90])
+
+
 def orders(rizin, seed, count, length):
     # what follows a random answer would be random too.
     records = {name: record for name, record in ask(rizin).items() if not ELSEWHERE.match(name) and not CHANGING.match(name)}
@@ -121,5 +137,5 @@ def kept(folder, *readers):
 
 
 if __name__ == '__main__':
-    for made in dict(commands=commands, orders=orders, kept=kept)[sys.argv[1]](*sys.argv[2:]):
+    for made in dict(commands=commands, limits=limits, orders=orders, kept=kept)[sys.argv[1]](*sys.argv[2:]):
         print(json.dumps(made))

@@ -5,6 +5,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 which=$1; shift
 asks() { sudo unshare -n sudo -u "$USER" "PATH=$PATH" "RZWEB_FIXTURES=$RZWEB_FIXTURES" python3 "$@"; }
+# rz-find looks for its magic files where the reference was built.
+if [ -n "${NATIVE:-}" ] && built=$(strings "$NATIVE/bin/rz-find" | grep -m1 -E '^/.+/native$') && [ ! -e "$built" ]; then mkdir -p "$(dirname "$built")" && ln -s "$NATIVE" "$built"; fi
 if [ "$1" != options ]; then python3 fuzz/sessions.py "$@" > "$OUT/sessions.jsonl"; fi
 if [ "$which $1" = 'package options' ]; then
     asks fuzz/options.py --package "$RZWEB_WASM_DIR" --reference "$NATIVE/bin" "$OUT" "${@:2}"

@@ -1,0 +1,599 @@
+diff --git a/GoReSym/main.go b/GoReSym/main.go
+index 9958f55..ca9569b 100644
+--- a/GoReSym/main.go
++++ b/GoReSym/main.go
+@@ -9,6 +9,7 @@ import (
+ 	"fmt"
+ 	"log"
+ 	"os"
++	"sort"
+ 	"strings"
+ 
+ 	// we copy the go src directly, then change every include to github.com/mandiant/GoReSym/<whatever>
+@@ -287,6 +288,7 @@ restartParseWithRealTextBase:
+ 		for k := range finalTab.ParsedPclntab.Files {
+ 			extractMetadata.Files = append(extractMetadata.Files, k)
+ 		}
++		sort.Strings(extractMetadata.Files)
+ 	}
+ 
+ 	if printStrings {
+@@ -298,7 +300,16 @@ restartParseWithRealTextBase:
+ 	}
+ 
+ 	if !noPrintFunctions {
++		info, err := os.Stat(fileName)
++		if err != nil {
++			return ExtractMetadata{}, err
++		}
++		names := int64(0)
+ 		for _, elem := range finalTab.ParsedPclntab.Funcs {
++			// only a damaged file has many functions that share one long name.
++			if names += int64(len(elem.Name)); names > info.Size() {
++				return ExtractMetadata{}, fmt.Errorf("the tables of this program are damaged, the names of its functions are longer than the file")
++			}
+ 			if isStdPackage(elem.PackageName()) {
+ 				if printStdPkgs {
+ 					extractMetadata.StdFunctions = append(extractMetadata.StdFunctions, FuncMetadata{
+@@ -451,6 +462,7 @@ func main() {
+ 	versionOverride := flag.String("v", "", "Override the automated version detection, ex: 1.17. If this is wrong, parsing may fail or produce nonsense")
+ 	humanView := flag.Bool("human", false, "Human view, print information flat rather than json, some information is omitted for clarity")
+ 	printStrings := flag.Bool("strings", false, "Extract embedded Go strings from binary")
++	rizinView := flag.Bool("rizin", false, "Print the functions and structs as commands of rizin")
+ 	flag.Parse()
+ 
+ 	if *about {
+@@ -471,11 +483,14 @@ func main() {
+ 
+ 	metadata, err := main_impl(flag.Arg(0), *printStdPkgs, *printFilePaths, *printTypes, *noPrintFunctions, *typeAddress, *versionOverride, *printStrings)
+ 	if err != nil {
++		fmt.Fprintln(os.Stderr, err)
+ 		fmt.Println(TextToJson("error", fmt.Sprintf("Failed to parse file: %s", err)))
+ 		os.Exit(1)
+ 	} else {
+ 		if *humanView {
+ 			printForHuman(metadata)
++		} else if *rizinView {
++			printForRizin(stdout, metadata)
+ 		} else {
+ 			fmt.Println(DataToJson((metadata)))
+ 		}
+diff --git a/GoReSym/objfile/internals.go b/GoReSym/objfile/internals.go
+index 3ac77cc..e07cea6 100644
+--- a/GoReSym/objfile/internals.go
++++ b/GoReSym/objfile/internals.go
+@@ -146,6 +146,19 @@ type Type struct {
+ 	baseSize uint16
+ 	kindEnum Kind
+ 	flags    tflag
++
++	// what the reconstructed text loses: which type an element or a field has, and where it lies.
++	Size   uint64  `json:"-"`
++	Elem   uint64  `json:"-"`
++	Len    uint64  `json:"-"`
++	Fields []Field `json:"-"`
++}
++
++// Field of a struct. VA is that of its type.
++type Field struct {
++	Name   string
++	VA     uint64
++	Offset uint64
+ }
+ 
+ // This is a general structure that just holds the fields I care about
+diff --git a/GoReSym/objfile/objfile.go b/GoReSym/objfile/objfile.go
+index 078d1b3..603d091 100644
+--- a/GoReSym/objfile/objfile.go
++++ b/GoReSym/objfile/objfile.go
+@@ -12,7 +12,6 @@ import (
+ 	"encoding/binary"
+ 	"fmt"
+ 	"io"
+-	"math/rand"
+ 	"os"
+ 	"sort"
+ 	"strconv"
+@@ -630,6 +629,9 @@ func typename_to_c(typename string) string {
+ 	return result
+ }
+ 
++// fields without a name, counted, so that a program has the same answer each time
++var anonymous int
++
+ // not exhaustive, just the likely ones to be in Go
+ func replace_cpp_keywords(fieldname string) string {
+ 	switch fieldname {
+@@ -662,7 +664,8 @@ func replace_cpp_keywords(fieldname string) string {
+ 	case "class":
+ 		return "_" + fieldname
+ 	case "_":
+-		return "_anon" + fmt.Sprint(rand.Intn(1000))
++		anonymous++
++		return "_anon" + fmt.Sprint(anonymous)
+ 	}
+ 	return fieldname
+ }
+@@ -726,6 +729,7 @@ func (e *Entry) ParseType_impl(runtimeVersion string, moduleData *ModuleData, ty
+ 		baseSize: uint16(baseSize),
+ 		kindEnum: ((Kind)(rtype.Kind & 0x1f)),
+ 		flags:    rtype.Tflag,
++		Size:     rtype.Size,
+ 	}
+ 
+ 	// insert into seen list
+@@ -924,6 +928,7 @@ func (e *Entry) ParseType_impl(runtimeVersion string, moduleData *ModuleData, ty
+ 		parsed, _ := e.ParseType_impl(runtimeVersion, moduleData, elemTypeAddress, is64bit, littleendian, parsedTypesIn)
+ 		elemType, found := parsedTypesIn.Get(elemTypeAddress)
+ 		if found {
++			(*_type).Elem, (*_type).Len = elemTypeAddress, arrayLen
+ 			(*_type).Reconstructed = (*_type).Str // ends up being the same for an array
+ 			(*_type).CReconstructed = "typedef " + elemType.(Type).CStr + " " + (*_type).CStr + "[" + strconv.Itoa(int(arrayLen)) + "];"
+ 			parsed.Set(typeAddress, *_type)
+@@ -1012,6 +1017,7 @@ func (e *Entry) ParseType_impl(runtimeVersion string, moduleData *ModuleData, ty
+ 
+ 		elemType, found := parsedTypesIn.Get(elemTypeAddress)
+ 		if found {
++			(*_type).Elem = elemTypeAddress
+ 			(*_type).Reconstructed = "type " + (*_type).Str + " = " + elemType.(Type).CStr
+ 			(*_type).CReconstructed = "typedef " + elemType.(Type).CStr + "* " + (*_type).CStr + ";"
+ 			parsedTypesIn.Set(typeAddress, *_type)
+@@ -1106,7 +1112,7 @@ func (e *Entry) ParseType_impl(runtimeVersion string, moduleData *ModuleData, ty
+ 			for i := 0; i < int(methods.Len); i++ {
+ 				imethoddata, err := e.raw.read_memory(uint64(methods.Data)+(uint64(i)*3*ptrSize), 3*ptrSize)
+ 				if err != nil {
+-					continue
++					break // behind the end, and a damaged file can say any number
+ 				}
+ 
+ 				typeAddr := decodePtrSizeBytes(imethoddata[ptrSize*2:ptrSize*3], is64bit, littleendian)
+@@ -1207,7 +1213,7 @@ func (e *Entry) ParseType_impl(runtimeVersion string, moduleData *ModuleData, ty
+ 			for i := 0; i < int(methods.Len); i++ {
+ 				imethoddata, err := e.raw.read_memory(uint64(methods.Data)+entrySize*uint64(i), entrySize)
+ 				if err != nil {
+-					continue
++					break // behind the end, and a damaged file can say any number
+ 				}
+ 
+ 				methodNameOff := readInt32(imethoddata, 0, littleendian)
+@@ -1280,7 +1286,7 @@ func (e *Entry) ParseType_impl(runtimeVersion string, moduleData *ModuleData, ty
+ 			for i := 0; i < int(fields.Len); i++ {
+ 				data, err := e.raw.read_memory(uint64(fields.Data)+(uint64(i)*(ptrSize*5)), ptrSize*5)
+ 				if err != nil {
+-					continue
++					break // behind the end, and a damaged file can say any number
+ 				}
+ 
+ 				typeAddr := decodePtrSizeBytes(data[ptrSize*2:ptrSize*3], is64bit, littleendian)
+@@ -1290,6 +1296,7 @@ func (e *Entry) ParseType_impl(runtimeVersion string, moduleData *ModuleData, ty
+ 					typeNameAddr := decodePtrSizeBytes(data[0:ptrSize], is64bit, littleendian)
+ 					typeName, _, err := e.readRTypeName(runtimeVersion, 0, typeNameAddr, is64bit, littleendian)
+ 					if err == nil {
++						(*_type).Fields = append((*_type).Fields, Field{typeName, typeAddr, decodePtrSizeBytes(data[ptrSize*4:ptrSize*5], is64bit, littleendian)})
+ 						structDef += fmt.Sprintf("\n    %-10s %s", typeName, field.(Type).Str)
+ 						cstructDef += fmt.Sprintf("    %-10s %s;\n", field.(Type).CStr, replace_cpp_keywords(typeName))
+ 					}
+@@ -1384,7 +1391,7 @@ func (e *Entry) ParseType_impl(runtimeVersion string, moduleData *ModuleData, ty
+ 			for i := 0; i < int(fields.Len); i++ {
+ 				data, err := e.raw.read_memory(uint64(fields.Data)+(uint64(i)*(ptrSize*3)), ptrSize*3)
+ 				if err != nil {
+-					continue
++					break // behind the end, and a damaged file can say any number
+ 				}
+ 
+ 				typeAddr := decodePtrSizeBytes(data[ptrSize:ptrSize*2], is64bit, littleendian)
+@@ -1395,6 +1402,12 @@ func (e *Entry) ParseType_impl(runtimeVersion string, moduleData *ModuleData, ty
+ 					typeNameAddr := decodePtrSizeBytes(data[0:ptrSize], is64bit, littleendian)
+ 					typeName, tag, err := e.readRTypeName(runtimeVersion, 0, typeNameAddr, is64bit, littleendian)
+ 					if err == nil {
++						offset := decodePtrSizeBytes(data[ptrSize*2:ptrSize*3], is64bit, littleendian)
++						switch runtimeVersion {
++						case "1.9", "1.10", "1.11", "1.12", "1.13", "1.14", "1.15", "1.16", "1.17", "1.18":
++							offset >>= 1 // the lowest bit says that the field is embedded
++						}
++						(*_type).Fields = append((*_type).Fields, Field{typeName, typeAddr, offset})
+ 						if tag != "" {
+ 							structDef += fmt.Sprintf("\n    %-10s %s `%s`", typeName, field.(Type).Str, tag)
+ 						} else {
+@@ -1524,7 +1537,7 @@ func (e *Entry) ParseTypeLinks(runtimeVersion string, moduleData *ModuleData, is
+ 		for i := 0; i < int(moduleData.LegacyTypes.Len); i++ {
+ 			typeAddress, err := e.ReadPointerSizeMem(uint64(moduleData.LegacyTypes.Data)+ptrSize*uint64(i), is64bit, littleendian)
+ 			if err != nil {
+-				continue
++				break // behind the end, and a damaged file can say any number
+ 			}
+ 
+ 			parsed, err := e.ParseType(runtimeVersion, moduleData, typeAddress, is64bit, littleendian)
+@@ -1540,7 +1553,7 @@ func (e *Entry) ParseTypeLinks(runtimeVersion string, moduleData *ModuleData, is
+ 		// array of int32 offsets into moduleData.Types
+ 		offset, err := e.raw.read_memory(uint64(moduleData.Typelinks.Data)+uint64(i)*4, 4)
+ 		if err != nil {
+-			continue
++			break // behind the end, and a damaged file can say any number
+ 		}
+ 
+ 		var typeAddress uint64 = 0
+@@ -1577,7 +1590,7 @@ func (e *Entry) ParseITabLinks(runtimeVersion string, moduleData *ModuleData, is
+ 	for i := 0; i < int(moduleData.ITablinks.Len); i++ {
+ 		itabAddr, err := e.ReadPointerSizeMem(uint64(moduleData.ITablinks.Data)+ptrSize*uint64(i), is64bit, littleendian)
+ 		if err != nil {
+-			continue
++			break // behind the end, and a damaged file can say any number
+ 		}
+ 
+ 		interfaceAddr, err := e.ReadPointerSizeMem(itabAddr, is64bit, littleendian)
+diff --git a/GoReSym/rizin.go b/GoReSym/rizin.go
+new file mode 100644
+index 0000000..c871a3b
+--- /dev/null
++++ b/GoReSym/rizin.go
+@@ -0,0 +1,227 @@
++package main
++
++import (
++	"fmt"
++	"io"
++	"regexp"
++	"sort"
++	"strconv"
++	"strings"
++
++	"github.com/mandiant/GoReSym/objfile"
++)
++
++var outsideFlag = regexp.MustCompile(`[^A-Za-z0-9_.:]`)
++var outsideC = regexp.MustCompile(`[^A-Za-z0-9_]`)
++
++var wordsOfC = map[string]bool{}
++
++func init() {
++	for _, word := range strings.Fields("auto bool break case char const continue default do double else enum extern float for goto if inline int " +
++		"long register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while") {
++		wordsOfC[word] = true
++	}
++}
++
++// unique gives a name that is already taken a number.
++func unique(taken map[string]int, name string) string {
++	free := name
++	for taken[free] > 0 {
++		free = name + "_" + strconv.Itoa(taken[name])
++		taken[name]++
++	}
++	taken[free] = 1
++	return free
++}
++
++// structs writes the types of a program in c. rizin puts one member behind the other, so every gap is a member too.
++type structs struct {
++	bits    int
++	types   map[uint64]objfile.Type
++	names   map[uint64]string
++	written map[uint64]error
++	out     []string
++}
++
++func (s *structs) member(va uint64, name string) (string, error) {
++	typ, found := s.types[va]
++	if !found {
++		return "", fmt.Errorf("%s has no known type", name)
++	}
++	switch typ.Kind {
++	case "Bool":
++		return "bool " + name, nil
++	case "Int", "Uint", "Uintptr":
++		return fmt.Sprintf("%s%d_t %s", strings.ToLower(strings.TrimSuffix(typ.Kind, "ptr")), s.bits, name), nil
++	case "Int8", "Int16", "Int32", "Int64", "Uint8", "Uint16", "Uint32", "Uint64":
++		return strings.ToLower(typ.Kind) + "_t " + name, nil
++	case "Float32":
++		return "float " + name, nil
++	case "Float64":
++		return "double " + name, nil
++	case "Complex64", "Complex128", "String", "Slice", "Interface":
++		return "struct go_" + strings.ToLower(typ.Kind) + " " + name, nil
++	case "Pointer":
++		if _, isStruct := s.names[typ.Elem]; isStruct && s.types[typ.Elem].Size > 0 {
++			return "struct " + s.names[typ.Elem] + " *" + name, nil
++		}
++		return "void *" + name, nil
++	case "Array":
++		if err := s.written[va]; err != nil {
++			return "", err
++		}
++		s.written[va] = fmt.Errorf("%q contains itself", typ.Str)
++		text, err := s.member(typ.Elem, fmt.Sprintf("%s[%d]", name, typ.Len))
++		s.written[va] = err
++		return text, err
++	case "Struct":
++		if err := s.write(va); err != nil {
++			return "", err
++		}
++		return "struct " + s.names[va] + " " + name, nil
++	}
++	return "void *" + name, nil // a map, channel, function or pointer without a type
++}
++
++// write defines a struct after those that lie in it.
++func (s *structs) write(va uint64) error {
++	if err, done := s.written[va]; done {
++		return err
++	}
++	typ := s.types[va]
++	s.written[va] = fmt.Errorf("%q contains itself", typ.Str) // damaged. a second visit finds it before the first one ends
++	s.written[va] = s.define(typ)
++	return s.written[va]
++}
++
++func (s *structs) define(typ objfile.Type) error {
++	var body strings.Builder
++	taken, end := map[string]int{}, uint64(0)
++	fill := func(to uint64) {
++		if to > end {
++			fmt.Fprintf(&body, " uint8_t %s[%d];", unique(taken, fmt.Sprintf("gap_%x", end)), to-end)
++		}
++	}
++	for i, field := range typ.Fields {
++		size := s.types[field.VA].Size
++		if size == 0 {
++			continue
++		}
++		if field.Offset < end || field.Offset > typ.Size || size > typ.Size-field.Offset {
++			return fmt.Errorf("the field %q of %q does not lie in it", field.Name, typ.Str)
++		}
++		name := strings.Trim(outsideC.ReplaceAllString(field.Name, "_"), "_")
++		if name == "" || name[0] >= '0' && name[0] <= '9' || wordsOfC[name] {
++			name = strings.TrimSuffix(fmt.Sprintf("_%d_%s", i, name), "_")
++		}
++		fill(field.Offset)
++		member, err := s.member(field.VA, unique(taken, name))
++		if err != nil {
++			return err
++		}
++		body.WriteString(" " + member + ";")
++		end = field.Offset + size
++	}
++	fill(typ.Size)
++	s.out = append(s.out, fmt.Sprintf("td \"struct %s {%s };\"", s.names[typ.VA], body.String()))
++	return nil
++}
++
++// printForRizin writes the functions as flags and names, and the structs as types of c.
++func printForRizin(out io.Writer, metadata ExtractMetadata) {
++	s := structs{int(metadata.TabMeta.PointerSize) * 8, map[uint64]objfile.Type{}, map[uint64]string{}, map[uint64]error{}, nil}
++	for _, list := range [][]objfile.Type{metadata.Types, metadata.Interfaces} {
++		for _, typ := range list {
++			// the first of them can come from a visit that did not see all of its fields.
++			if old, found := s.types[typ.VA]; !found || len(typ.Fields) > len(old.Fields) || old.Elem == 0 {
++				s.types[typ.VA] = typ
++			}
++		}
++	}
++	var order []uint64
++	for va, typ := range s.types {
++		if typ.Kind == "Struct" {
++			order = append(order, va)
++		}
++	}
++	sort.Slice(order, func(i, j int) bool { return order[i] < order[j] })
++	taken := map[string]int{"go_string": 1, "go_slice": 1, "go_interface": 1, "go_complex64": 1, "go_complex128": 1}
++	for _, va := range order {
++		name := strings.Trim(outsideC.ReplaceAllString(s.types[va].Str, "_"), "_")
++		if strings.HasPrefix(s.types[va].Str, "struct {") || name == "" || name[0] >= '0' && name[0] <= '9' {
++			name = fmt.Sprintf("go_struct_%x", va)
++		}
++		s.names[va] = unique(taken, name)
++	}
++	var left []string
++	for _, va := range order {
++		if s.types[va].Size == 0 {
++			continue
++		}
++		if err := s.write(va); err != nil {
++			left = append(left, fmt.Sprintf("# %s is left out: %s", s.names[va], err))
++		}
++	}
++
++	type function struct {
++		start uint64
++		name  string
++	}
++	var functions []function
++	taken = map[string]int{}
++	for _, list := range [][]FuncMetadata{metadata.UserFunctions, metadata.StdFunctions} {
++		for _, fn := range list {
++			if name := strings.Trim(outsideFlag.ReplaceAllString(fn.FullName, "_"), "_"); name != "" {
++				functions = append(functions, function{fn.Start, "sym.go." + unique(taken, name)})
++			}
++		}
++	}
++	// every line is a command, so no text of the file gets into one as it is.
++	fmt.Fprintf(out, "# go %s for %s, %d functions, %d structs\n", outsideFlag.ReplaceAllString(metadata.Version, "_"),
++		outsideFlag.ReplaceAllString(metadata.Arch, "_"), len(functions), len(s.out))
++
++	if len(functions) > 0 {
++		fmt.Fprintln(out, "fss+ symbols")
++		for _, fn := range functions {
++			fmt.Fprintf(out, "f+ %s 1 @ 0x%x\n", fn.name, fn.start)
++		}
++		fmt.Fprintln(out, "fss-")
++		convention := conventionOf(metadata.Arch, metadata.Version)
++		if convention != "" {
++			fmt.Fprintf(out, "e analysis.cc=%s\n", convention)
++		}
++		fmt.Fprintln(out, "aF @@f:sym.go.*")
++		for _, fn := range functions {
++			fmt.Fprintf(out, "afn %s @ 0x%x\n", fn.name, fn.start)
++		}
++		if convention != "" {
++			fmt.Fprintf(out, "afc %s @@f:sym.go.*\n", convention)
++		}
++	}
++	if len(s.out) > 0 {
++		fmt.Fprintf(out, "td \"struct go_string { char *ptr; int%[1]d_t len; };\"\n"+
++			"td \"struct go_slice { void *ptr; int%[1]d_t len; int%[1]d_t cap; };\"\n"+
++			"td \"struct go_interface { void *type; void *data; };\"\n"+
++			"td \"struct go_complex64 { float re; float im; };\"\n"+
++			"td \"struct go_complex128 { double re; double im; };\"\n", s.bits)
++	}
++	for _, line := range append(s.out, left...) {
++		fmt.Fprintln(out, line)
++	}
++}
++
++// conventionOf names how functions get their arguments, for the processors where rizin knows it.
++func conventionOf(arch string, version string) string {
++	numbers := strings.SplitN(version+".", ".", 3)
++	minor := 0
++	if len(numbers) > 1 {
++		minor, _ = strconv.Atoi(numbers[1])
++	}
++	switch {
++	case arch == "amd64" && minor < 17, arch == "arm64" && minor < 18:
++		return "golang_abi0"
++	case arch == "amd64", arch == "arm64", arch == "386":
++		return "golang"
++	}
++	return ""
++}
+diff --git a/rz_goresym.c b/rz_goresym.c
+new file mode 100644
+index 0000000..fffaa98
+--- /dev/null
++++ b/rz_goresym.c
+@@ -0,0 +1,136 @@
++// SPDX-License-Identifier: MIT
++// SPDX-FileCopyrightText: 2026 doomedraven
++// commands for GoReSym, which is a program of its own beside rizin. rizin.go in it writes what is applied here.
++
++#include <rz_cmd.h>
++#include <rz_cons.h>
++#include <rz_core.h>
++#include <rz_lib.h>
++#include <rz_type.h>
++#include "rzweb_programs.h"
++
++static const RzCmdDescArg goresym_args[] = { { 0 } };
++
++static const RzCmdDescHelp goresym_help = {
++	.summary = "Names, functions and types of a go program from its own tables, also without symbols (GoReSym)",
++	.args = goresym_args,
++};
++
++static const RzCmdDescHelp goresym_commands_help = {
++	.summary = "The commands that goresym applies",
++	.args = goresym_args,
++};
++
++// a second run finds the types of the first.
++static bool is_known_struct(RzCore *core, const char *line) {
++	const char *name = rz_str_startswith(line, "td \"struct ") ? line + strlen("td \"struct ") : NULL;
++	const char *end = name ? strchr(name, ' ') : NULL;
++	char *copy = end ? rz_str_ndup(name, end - name) : NULL;
++	const bool known = copy && rz_type_db_get_base_type(rz_analysis_get_type_db(core->analysis), copy);
++	free(copy);
++	return known;
++}
++
++static RzCmdStatus apply(RzCore *core, char *text) {
++	RzList *lines = rz_str_split_duplist(text, "\n", false);
++	if (!lines) {
++		return RZ_CMD_STATUS_ERROR;
++	}
++	RzListIter *it;
++	const char *line;
++	bool stopped = false;
++	rz_interrupt_break_push(core->intr, NULL, NULL);
++	rz_list_foreach (lines, it, line) {
++		if ((stopped = rz_interrupt_is_breaked(core->intr))) {
++			break;
++		}
++		if (*line == '#') {
++			rz_cons_println(core->cons, line + 2);
++		} else if (*line && !is_known_struct(core, line)) {
++			// rizin says itself what it cannot do, the rest is of use without it.
++			rz_core_cmd0_rzshell(core, line);
++		}
++	}
++	rz_interrupt_break_pop(core->intr);
++	rz_list_free(lines);
++	if (stopped) {
++		RZ_LOG_ERROR("goresym: stopped, not everything is applied\n");
++	}
++	return stopped ? RZ_CMD_STATUS_ERROR : RZ_CMD_STATUS_OK;
++}
++
++typedef enum {
++	APPLY,
++	COMMANDS,
++	JSON,
++} Answer;
++
++static RzCmdStatus answer(RzCore *core, Answer what) {
++	RzBinFile *file = rz_bin_cur(core->bin);
++	if (!file || RZ_STR_ISEMPTY(file->file)) {
++		RZ_LOG_ERROR("goresym: no file is open\n");
++		return RZ_CMD_STATUS_ERROR;
++	}
++	const char *words[] = { "-t", "-p", "-d", file->file, NULL };
++	int count = 4;
++	if (what != JSON) {
++		words[3] = "-rizin";
++		words[count++] = file->file;
++	}
++	ut8 *output;
++	size_t size;
++	char *errors;
++	const int code = rzweb_program_run("goresym", count, words, NULL, 0, &output, &size, &errors);
++	RzCmdStatus status = RZ_CMD_STATUS_OK;
++	if (code || !output) {
++		// a table that ends too early stops it with a trace of its own calls.
++		const bool damaged = errors && rz_str_startswith(errors, "panic:");
++		if (errors) {
++			errors[strcspn(errors, "\n")] = 0;
++		}
++		RZ_LOG_ERROR("goresym: %s%s\n", damaged ? "the tables of this program are damaged, " : "", RZ_STR_ISEMPTY(errors) ? "it ended without a result" : errors);
++		status = RZ_CMD_STATUS_ERROR;
++	} else if (what == APPLY) {
++		status = apply(core, (char *)output);
++	} else {
++		rz_cons_memcat(core->cons, (char *)output, size);
++	}
++	free(output);
++	free(errors);
++	return status;
++}
++
++static RzCmdStatus goresym_handler(RzCore *core, int argc, const char **argv, RzOutputMode mode) {
++	return answer(core, mode == RZ_OUTPUT_MODE_JSON ? JSON : APPLY);
++}
++
++static RzCmdStatus goresym_commands_handler(RzCore *core, int argc, const char **argv) {
++	return answer(core, COMMANDS);
++}
++
++static bool goresym_init(RzCore *core, void **user) {
++	RzCmdDesc *root = rz_cmd_get_root(core->rcmd);
++	return rz_cmd_desc_argv_modes_new(core->rcmd, root, "goresym", RZ_OUTPUT_MODE_STANDARD | RZ_OUTPUT_MODE_JSON, goresym_handler, &goresym_help) &&
++		rz_cmd_desc_argv_new(core->rcmd, root, "goresym*", goresym_commands_handler, &goresym_commands_help);
++}
++
++static bool goresym_fini(RzCore *core, void *user) {
++	return rz_cmd_desc_remove(core->rcmd, rz_cmd_get_desc(core->rcmd, "goresym*")) &&
++		rz_cmd_desc_remove(core->rcmd, rz_cmd_get_desc(core->rcmd, "goresym"));
++}
++
++static RzCorePlugin rz_core_plugin_goresym = {
++	.name = "goresym",
++	.desc = "Names, functions and types of go programs (GoReSym)",
++	.license = "MIT",
++	.author = "doomedraven, Mandiant",
++	.version = "3.4.1",
++	.init = goresym_init,
++	.fini = goresym_fini,
++};
++
++RZ_API RzLibStruct rizin_plugin = {
++	.type = RZ_LIB_TYPE_CORE,
++	.data = &rz_core_plugin_goresym,
++	.version = RZ_VERSION,
++};

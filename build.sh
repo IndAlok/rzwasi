@@ -201,6 +201,7 @@ if [ -n "$NATIVE" ]; then
         for tool in rizin rz-bin rz-asm rz-hash rz-diff rz-find rz-ax; do cp "build/binrz/$tool/$tool" "$OUTPUT_DIR/full/bin/"; done
         cp build/plugins/{librz_plugins.a,rizin.o} "$OUTPUT_DIR/full/"
         python3 "${SCRIPT_DIR}/build_plugins.py" data build "$OUTPUT_DIR/share/rizin"
+        if [ -d build/plugins/programs ]; then mkdir -p "$OUTPUT_DIR/share/rizin/plugins" && cp build/plugins/programs/* "$OUTPUT_DIR/share/rizin/plugins/"; fi
     fi
     print_success "Native programs: ${OUTPUT_DIR}"
     exit 0
