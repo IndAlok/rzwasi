@@ -561,6 +561,9 @@ const step7 = Buffer.from(`70700101010800010000008e00000000034a1228373002e16c8c2
 3003000d4b806500010000140000000205020502050205020502050505050505050e052001002200000000000000000000000000000000000000000000000000
 000010004de50000000000000000`.replace(/\n/g, ''), 'hex');
 
+// eight bundles: a branch, a call, a jump back, one that no processor takes, registers of 256 bits.
+const kvx = '009e00e00c0204b8158d040041010088400009710800009800f0037f0000d00f42000df54c000f27fdffff170c0204b80c020438842004810400053e0000d00f'
+  + '';
 const checks = {
   'callable-index'(rz) {
     rz.open('/tiny', readFileSync(sample));
@@ -2864,6 +2867,23 @@ const checks = {
     const blocks = JSON.parse(rz.text('afbj @ 0')).map(({ addr }) => addr);
     for (const start of [0, 8, 12, 16]) assert.ok(blocks.includes(start), `${start} of ${blocks}`);
     assert.ok(!blocks.includes(6), `${blocks}`);
+  },
+  'kvx/bundles'(rz) {
+    rz.raw('/code', Buffer.from(kvx, 'hex'), 'kvx', 64, '0');
+    assert.equal(rz.text('pi 6'), 'make $r0 = 0x12345678\nld $r1 = 0x8[$r12] ;;\ncb.dnez $r1? 0x20\naddd $r2 = $r0, $r1 ;;\ncall 0x34\nnop ;;\n');
+    rz.text('af @ 0');
+    assert.deepEqual(JSON.parse(rz.text('afbj @ 0')).map(({ addr }) => addr).sort((a, b) => a - b), [0, 0x14, 0x1c, 0x20]);
+    // two loads want the same unit.
+    assert.equal(rz.text('pi 1 @ 0x2c'), 'invalid\n');
+    assert.equal(JSON.parse(rz.text('aoj 1 @ 0x2c'))[0].type, 'ill');
+    // the second instruction of a bundle that is known already.
+    rz.text('pi 2 @ 0xc; e io.cache=true; wx 4000cd71 @ 0x10');
+    assert.equal(rz.text('pi 1 @ 0x10'), 'addd $r51 = $r0, $r1 ;;\n');
+  },
+  'kvx/names'(rz) {
+    rz.raw('/code', Buffer.from(kvx, 'hex'), 'kvx', 64, '0');
+    assert.equal(rz.text('pi 2 @ 0x34'), 'alignv $a1 = $a2, $a3, 0x4\ncopyo $r0r1r2r3 = $r4r5r6r7 ;;\n');
+    assert.deepEqual(JSON.parse(rz.text('aoj 2 @ 0x20')).map(({ type }) => type), ['sub', 'store']);
   },
   'zpu/names'(rz) {
     rz.raw('/code', Buffer.from('1521505270717385', 'hex'), 'zpu', 32, '0', 1);
