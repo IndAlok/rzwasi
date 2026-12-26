@@ -1,0 +1,261 @@
+# runs single instructions on the emulator of qemu through unicorn, those of the msp430 on mspdebug.
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unicorn as uc
+from unicorn import arm_const as arm, arm64_const as a64, mips_const as mips, ppc_const as ppc
+
+WINDOW = 0x20000
+LOW, HIGH = 0x20000, 0x120000000
+CODE = 0x10000
+
+
+def byte_at(address):
+    mixed = (address * 0x9e3779b1) & 0xffffffff
+    return (mixed >> 13 ^ mixed >> 24) & 255
+
+
+def bits(value, at, width=1):
+    return value >> at & ((1 << width) - 1)
+
+
+class Arm:
+    kind = uc.UC_ARCH_ARM
+    windows = [LOW]
+    names = [f'r{n}' for n in range(13)] + ['sp', 'lr', 'pc'] + [f'd{n}' for n in range(32)] + ['nf', 'zf', 'cf', 'vf', 'qf', 'gef']
+    flags = {'nf': 31, 'zf': 30, 'cf': 29, 'vf': 28, 'qf': 27}
+
+    def __init__(self, thumb=False):
+        self.thumb = thumb
+        self.mode = uc.UC_MODE_THUMB if thumb else uc.UC_MODE_ARM
+        self.rows = {name: getattr(arm, 'UC_ARM_REG_' + name.upper()) for name in self.names[:48]}
+
+    def prepare(self, cpu):
+        cpu.ctl_set_cpu_model(arm.UC_CPU_ARM_MAX)
+        cpu.reg_write(arm.UC_ARM_REG_CPSR, 0x10 | (0x20 if self.thumb else 0))
+        cpu.reg_write(arm.UC_ARM_REG_C1_C0_2, 0xf << 20)
+        cpu.reg_write(arm.UC_ARM_REG_FPEXC, 1 << 30)
+
+    def put(self, cpu, values):
+        flags = 0x10 | (0x20 if self.thumb else 0) | values['gef'] << 16
+        for name, at in self.flags.items():
+            flags |= values[name] << at
+        cpu.reg_write(arm.UC_ARM_REG_CPSR, flags)
+        for name, row in self.rows.items():
+            if name != 'pc':
+                cpu.reg_write(row, values[name])
+
+    def get(self, cpu):
+        flags = cpu.reg_read(arm.UC_ARM_REG_CPSR)
+        values = {name: cpu.reg_read(row) for name, row in self.rows.items()}
+        values.update({name: bits(flags, at) for name, at in self.flags.items()}, gef=bits(flags, 16, 4))
+        return values
+
+    def start(self):
+        return CODE | self.thumb
+
+
+class Arm64(Arm):
+    kind = uc.UC_ARCH_ARM64
+    mode = uc.UC_MODE_ARM
+    windows = [LOW, HIGH]
+    names = [f'x{n}' for n in range(31)] + ['sp', 'pc', 'nf', 'zf', 'cf', 'vf']
+    flags = {'nf': 31, 'zf': 30, 'cf': 29, 'vf': 28}
+    thumb = False
+
+    def __init__(self):
+        self.rows = {name: getattr(a64, 'UC_ARM64_REG_' + name.upper()) for name in self.names[:33]}
+
+    def prepare(self, cpu):
+        cpu.ctl_set_cpu_model(a64.UC_CPU_ARM64_MAX)
+        cpu.reg_write(a64.UC_ARM64_REG_CPACR_EL1, 3 << 20)
+
+    def put(self, cpu, values):
+        cpu.reg_write(a64.UC_ARM64_REG_NZCV, sum(values[name] << at for name, at in self.flags.items()))
+        for name, row in self.rows.items():
+            if name != 'pc':
+                cpu.reg_write(row, values[name])
+
+    def get(self, cpu):
+        flags = cpu.reg_read(a64.UC_ARM64_REG_NZCV)
+        return {**{name: cpu.reg_read(row) for name, row in self.rows.items()}, **{name: bits(flags, at) for name, at in self.flags.items()}}
+
+
+class Mips:
+    kind = uc.UC_ARCH_MIPS
+    gpr = 'zero at v0 v1 a0 a1 a2 a3 t0 t1 t2 t3 t4 t5 t6 t7 s0 s1 s2 s3 s4 s5 s6 s7 t8 t9 k0 k1 gp sp fp ra'.split()
+    names = gpr + ['hi', 'lo', 'pc'] + [f'f{n}' for n in range(32)] + ['fcsr']
+
+    def __init__(self, wide, big, model):
+        self.windows = [LOW, HIGH] if wide else [LOW]
+        self.wide, self.model = wide, model
+        self.mode = (uc.UC_MODE_MIPS64 if wide else uc.UC_MODE_MIPS32) | (uc.UC_MODE_BIG_ENDIAN if big else 0)
+        self.rows = {name: getattr(mips, f'UC_MIPS_REG_{n}') for n, name in enumerate(self.gpr)}
+        self.rows.update({name: getattr(mips, 'UC_MIPS_REG_' + name.upper()) for name in ['hi', 'lo', 'pc']})
+        self.rows.update({f'f{n}': getattr(mips, f'UC_MIPS_REG_F{n}') for n in range(32)})
+        self.order = 'big' if big else 'little'
+
+    def prepare(self, cpu):
+        cpu.ctl_set_cpu_model(self.model)
+
+    def place(self, cpu):
+        # ctc1 at, fcsr and cfc1 at, fcsr: unicorn has no name for this register.
+        cpu.mem_write(CODE + 0x800, b''.join(word.to_bytes(4, self.order) for word in [0x44c1f800, 0, 0x4441f800, 0]))
+
+    def put(self, cpu, values):
+        # the floating point unit, and 64-bit code outside the kernel.
+        cpu.reg_write(mips.UC_MIPS_REG_CP0_STATUS, 0x20000000 | (0x04000000 | 0xe0 if self.wide else 0))
+        cpu.reg_write(self.rows['at'], values['fcsr'])
+        cpu.emu_start(CODE + 0x800, 0xfffffff0, count=1)
+        for name, row in self.rows.items():
+            if name not in ('pc', 'zero'):
+                cpu.reg_write(row, values[name])
+
+    def get(self, cpu):
+        values = {name: cpu.reg_read(row) for name, row in self.rows.items()}
+        cpu.emu_start(CODE + 0x808, 0xfffffff0, count=1)
+        values['fcsr'] = cpu.reg_read(self.rows['at']) & 0xffffffff
+        return values
+
+    def start(self):
+        return CODE
+
+
+class Ppc:
+    kind = uc.UC_ARCH_PPC
+    names = [f'r{n}' for n in range(32)] + ['ctr', 'lr', 'pc', 'so', 'ov', 'ca'] + [f'cr{n}' for n in range(8)] + [f'f{n}' for n in range(32)]
+
+    def __init__(self, wide):
+        self.wide = wide
+        self.windows = [LOW, HIGH] if wide else [LOW]
+        self.mode = (uc.UC_MODE_PPC64 if wide else uc.UC_MODE_PPC32) | uc.UC_MODE_BIG_ENDIAN
+        self.rows = {f'r{n}': getattr(ppc, f'UC_PPC_REG_{n}') for n in range(32)}
+        self.rows.update({f'f{n}': getattr(ppc, f'UC_PPC_REG_FPR{n}') for n in range(32)})
+        self.rows.update(ctr=ppc.UC_PPC_REG_CTR, lr=ppc.UC_PPC_REG_LR, pc=ppc.UC_PPC_REG_PC)
+        self.rows.update({f'cr{n}': getattr(ppc, f'UC_PPC_REG_CR{n}') for n in range(8)})
+
+    def prepare(self, cpu):
+        # user code with floating point and vectors.
+        cpu.reg_write(ppc.UC_PPC_REG_MSR, 0x2000 | 0x2000000 | 0x800000 | (1 << 63 if self.wide else 0))
+
+    def put(self, cpu, values):
+        for name, row in self.rows.items():
+            if name != 'pc':
+                cpu.reg_write(row, values[name])
+        cpu.reg_write(ppc.UC_PPC_REG_XER, values['so'] << 31 | values['ov'] << 30 | values['ca'] << 29)
+
+    def get(self, cpu):
+        values = {name: cpu.reg_read(row) for name, row in self.rows.items()}
+        xer = cpu.reg_read(ppc.UC_PPC_REG_XER)
+        values.update(so=bits(xer, 31), ov=bits(xer, 30), ca=bits(xer, 29))
+        return values
+
+    def start(self):
+        return CODE
+
+
+TARGETS = {
+    'arm': lambda: Arm(), 'thumb': lambda: Arm(True), 'aarch64': lambda: Arm64(),
+    'mips-32-be': lambda: Mips(False, True, mips.UC_CPU_MIPS32_74KF), 'mips-32-le': lambda: Mips(False, False, mips.UC_CPU_MIPS32_74KF),
+    'mips-32r6-be': lambda: Mips(False, True, mips.UC_CPU_MIPS32_MIPS32R6_GENERIC),
+    'mips-64-be': lambda: Mips(True, True, mips.UC_CPU_MIPS64_MIPS64R2_GENERIC), 'mips-64-le': lambda: Mips(True, False, mips.UC_CPU_MIPS64_MIPS64R2_GENERIC),
+    'mips-64r6-be': lambda: Mips(True, True, mips.UC_CPU_MIPS64_I6500),
+    'ppc-32-be': lambda: Ppc(False), 'ppc-64-be': lambda: Ppc(True),
+}
+
+
+class Msp430:
+    """the simulator of mspdebug, asked over its command line."""
+    names = ['pc', 'sp', 'sr'] + [f'r{n}' for n in range(4, 16)]
+
+    def __init__(self):
+        self.folder = tempfile.mkdtemp()
+        self.memory = bytes(byte_at(at) if 0x2000 <= at < 0xe000 else 0 for at in range(0x10000))
+        with open(self.folder + '/fresh', 'wb') as file:
+            file.write(self.memory)
+        self.child = subprocess.Popen(['stdbuf', '-oL', 'mspdebug', '-q', 'sim'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+    def run(self, code, _steps, rows):
+        lines = []
+        for at, values in enumerate(rows):
+            lines += [f'load_raw {self.folder}/fresh 0', 'mw 0x1000 ' + ' '.join(code[n:n + 2] for n in range(0, len(code), 2))]
+            lines += [f'set {name if name[0] == "r" else ["pc", "sp", "sr"].index(name)} 0x{value:x}' for name, value in values.items()]
+            lines += ['step', 'regs', f'save_raw 0 0x10000 {self.folder}/after{at}', f'last{at}']
+        self.child.stdin.write('\n'.join(lines) + '\n')
+        self.child.stdin.flush()
+        for at in range(len(rows)):
+            said = ''
+            while f'last{at}' not in said:
+                line = self.child.stdout.readline()
+                if not line:
+                    raise SystemExit('mspdebug ended: ' + said)
+                said += line
+            found = dict((name.lower(), int(value, 16)) for name, value in re.findall(r'\(\s*(\w+):\s*([0-9a-fA-F]+)\)', said))
+            if not found or os.environ.get('SHOW'):
+                sys.stderr.write(said)
+            with open(f'{self.folder}/after{at}', 'rb') as file:
+                after = file.read()
+            changes = {place: after[place] for place in range(0x10000) if after[place] != self.memory[place] and not 0x1000 <= place < 0x1010} if after[:0x1000] + after[0x1010:] != self.memory[:0x1000] + self.memory[0x1010:] else {}
+            yield 'invalid' if re.search(r'illegal|invalid|unaligned|error', said, re.I) else 'ok', found, changes
+
+
+def simulator(target):
+    print(' '.join(target.names), flush=True)
+    while line := sys.stdin.readline():
+        count, code, steps = line.split()
+        rows = [dict(zip(target.names, (int(word, 16) for word in sys.stdin.readline().split()))) for _ in range(int(count))]
+        for status, after, changes in target.run(code, steps, rows):
+            print(status, *(f'{after.get(name, 0):x}' for name in target.names), '|', *(f'{at:x}:{byte:02x}' for at, byte in changes.items()))
+        sys.stdout.flush()
+
+
+def main():
+    if sys.argv[1] == 'msp430':
+        return simulator(Msp430())
+    target = TARGETS[sys.argv[1]]()
+    cpu = uc.Uc(target.kind, target.mode)
+    target.prepare(cpu)
+    cpu.mem_map(CODE, 0x1000)
+    getattr(target, 'place', lambda _: None)(cpu)
+    fresh = {}
+    for start in target.windows:
+        cpu.mem_map(start, WINDOW, uc.UC_PROT_READ | uc.UC_PROT_WRITE)
+        fresh[start] = bytes(byte_at(start + at) for at in range(WINDOW))
+        cpu.mem_write(start, fresh[start])
+    written, trapped = [], []
+    cpu.hook_add(uc.UC_HOOK_MEM_WRITE, lambda _cpu, _access, address, size, _value, _data: written.append((address, size)))
+    cpu.hook_add(uc.UC_HOOK_INTR, lambda _cpu, number, _data: (trapped.append(number), _cpu.emu_stop()))
+    print(' '.join(target.names), flush=True)
+    while line := sys.stdin.readline():
+        count, code, steps = line.split()
+        cpu.mem_write(CODE, bytes.fromhex(code).ljust(64, b'\0'))
+        answers = []
+        for _ in range(int(count)):
+            values = dict(zip(target.names, (int(word, 16) for word in sys.stdin.readline().split())))
+            written.clear()
+            trapped.clear()
+            status = 'ok'
+            target.put(cpu, values)
+            try:
+                cpu.emu_start(target.start(), 0xfffffff0, count=int(steps))
+            except uc.UcError as error:
+                status = 'invalid' if error.errno == uc.UC_ERR_INSN_INVALID else 'trap' if error.errno == uc.UC_ERR_EXCEPTION else 'memory'
+            if trapped and status == 'ok':
+                status = f'trap{trapped[0]}'
+            after = target.get(cpu)
+            changes = []
+            for address, size in written:
+                for start, before in fresh.items():
+                    if start <= address < start + WINDOW:
+                        size = min(size, start + WINDOW - address)
+                        now, old = cpu.mem_read(address, size), before[address - start:address - start + size]
+                        changes += [f'{address + at:x}:{now[at]:02x}' for at in range(size) if now[at] != old[at]]
+                        cpu.mem_write(address, old)
+            answers.append(f"{status} {' '.join(f'{after[name]:x}' for name in target.names)} | {' '.join(changes)}\n")
+        sys.stdout.write(''.join(answers))
+        sys.stdout.flush()
+
+
+main()
