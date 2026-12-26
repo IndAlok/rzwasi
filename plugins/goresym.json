@@ -1,0 +1,49 @@
+{
+  "name": "goresym",
+  "url": "https://github.com/doomedraven/rz-goresym.git",
+  "commit": "19d462347fee3a99cf529e8cf7e3a0a3587975c3",
+  "license": "MIT",
+  "needs": [
+    {
+      "name": "GoReSym",
+      "url": "https://github.com/mandiant/GoReSym.git",
+      "commit": "c12751d0abda8eab15dd2463f66a638d8f400285",
+      "license": "MIT",
+      "folder": "GoReSym",
+      "fetch": [
+        "GOMODCACHE=$PWD/.go GOFLAGS=-modcacherw GOTOOLCHAIN=go1.26.12 go mod download"
+      ]
+    }
+  ],
+  "patches": [
+    "goresym.patch"
+  ],
+  "sources": [
+    {
+      "library": "goresym",
+      "kind": "core",
+      "files": [
+        "rz_goresym.c"
+      ]
+    }
+  ],
+  "programs": [
+    {
+      "name": "goresym",
+      "folder": "GoReSym",
+      "build": [
+        "GOOS=wasip1 GOARCH=wasm bash $PATCHES/plugins/goresym/build.sh goresym.wasm"
+      ],
+      "file": "goresym.wasm",
+      "native": [
+        "bash $PATCHES/plugins/goresym/build.sh goresym"
+      ]
+    }
+  ],
+  "commands": [
+    "goresym",
+    "goresymj",
+    "goresym*"
+  ],
+  "settings": {}
+}
