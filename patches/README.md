@@ -116,6 +116,8 @@ done
 | `jsdec/ppc.patch` | conditional branches written `bt eq` or `bf 4*cr7+lt` stay assembly and their conditions are lost | open |
 | `jsdec/reads.patch` | decompiling writes a guessed type for each imported function into the project | open |
 | `jsdec/names.patch` | the decompiler goes on calling a renamed function by the name out of the file | open |
+| `jsdec/stop.patch` | a decompilation cannot be stopped: the script never asks, so a large function runs to its end and everything else waits | open |
+| `jsdec/data-names.patch` | the decompiler shows data that somebody gave a name without a dot as a number | open |
 | `mc7/header.patch` | the time of a block is made from its days, so it is wrong. the sections start with the interface and local data, but the code comes first and local data is not in the file | open |
 | `mc7/jumps.patch` | jumps count bytes and not words, so they lead into the middle of instructions. `JU` goes on behind itself, `BLD` ends a function, `BE`, `BEU` and `BEC` are no returns | open |
 | `svd/reader.patch` | registers without `displayName` or a size of their own are left out, which are most, registers of one name replace each other, addresses from 0x80000000 on are wrong, copies, clusters and derived peripherals are not read, a missing or damaged file is a success | open |

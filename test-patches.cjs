@@ -2919,6 +2919,28 @@ const checks = {
     rz.text('afn loc.imp.one @ 0x200');
     assert.match(rz.text('pdd @ sym.go'), /eax = one \(/);
   },
+  // lea rax, [rip + 0x100]; mov ecx, [rip + 0x100]; ret.
+  'jsdec/data-names'(rz) {
+    rz.raw('/data', [0x48, 0x8d, 0x05, 0, 1, 0, 0, 0x8b, 0x0d, 0, 1, 0, 0, 0xc3, ...Array(0x200).fill(0)], 'x86', 64, '0x1000');
+    rz.text('af; f table 4 @ 0x1107; f count 4 @ 0x110d');
+    const named = rz.text('pdd');
+    assert.match(named, /rax = table;/);
+    assert.match(named, /ecx = .*\bcount\b/);
+  },
+  // the script takes seconds for a large function.
+  'jsdec/stop'(rz) {
+    const block = [0x83, 0xf8, 0x05, 0x74, 0x02, 0x01, 0xd8];
+    rz.raw('/branches', [...Array(200).fill(block).flat(), 0xc3], 'x86', 64, '0');
+    rz.text('af');
+    const whole = rz.text('pdd');
+    assert.equal(whole.match(/if \(/g)?.length, 200);
+    let asked = 0;
+    rz.stop(() => ++asked > 2);
+    const stopped = rz.text('pdd');
+    rz.stop(undefined);
+    assert.ok(!stopped.includes('if ('), 'jsdec went on after the stop');
+    assert.equal(rz.text('pdd'), whole);
+  },
 };
 
 // rizin does this by itself now.
