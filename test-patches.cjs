@@ -274,6 +274,26 @@ function lua(levels) {
     0, 0, 0, 0, 0, 0x28, 0x77, 0x40, 1, ...times(levels, () => [...start, ...word(1)]), ...start, ...word(0), ...Array((levels + 1) * 12).fill(0)]);
 }
 
+// python 3.13: two functions with the same constants, a closure over two variables, and one more function.
+const sharedPython = Buffer.from(
+  '8w0NCgEAAACSrg9WYiwifuMAAAAAAAAAAAAAAAABAAAAAAAAAPMcAAAAlQBTABoAcgBTARoAcgFTAhoAcgJTAxoAcgNnBCkFYwEAAAAAAAAAAAAAAAQAAAADAAAA8xQAAACVAFUAUwEtBQAAUwJTA1MENAQkAKkF' +
+  'TmcAAAAAAAD4Py5sBQAAACMB3huvJjwrNBJsAwAAAAByC1QEAKkAqQHaAXhzAQAAACDaCXNoYXJlZC5wedoFc2NhbGVyCAAAAAEAAADzFgAAAIAA2AsMiHOJN5BD0BkusArQCzrQBDrzAAAAAGMBAAAAAAAAAAAA' +
+  'AAAEAAAAAwAAAPMUAAAAlQBVAFMBLQUAAFMCUwNTBDQEJAByAwAAAHIEAAAAcgUAAABzAQAAACByBwAAANoFYWdhaW5yDAAAAAUAAAByCQAAAHIKAAAAYwIAAAAAAAAAAAAAAAIAAAADAAAA8xgAAABeAF4BlQBV' +
+  'AFUBNAJTARoAaghuAlUCJAApAk5jAQAAAAAAAAAAAAAABAAAABMAAADzFgAAAD4ClQBUAVQCVQBTATsAAABTAjQEJAApA06+AgAAANoDb25l2gN0d2/5AAAAAAAAAAAAAAAAAAAEQHIEAAAAKQPaAWPaAWHaAWJz' +
+  'AwAAACCAgHIHAAAA2gVpbm5lctoUb3V0ZXIuPGxvY2Fscz4uaW5uZXIKAAAAcxcAAAD4gADYDxCQIZBRmC7RFSioJNAPLtAILnIKAAAAcgQAAAApA3IUAAAAchUAAAByFgAAAHMDAAAAYGAgcgcAAADaBW91dGVy' +
+  'chgAAAAJAAAAcw8AAAD5gAD2AgEFL/AGAAwRgExyCgAAAGMBAAAAAAAAAAAAAAAEAAAAAwAAAPMUAAAAlQBVAFMBOwAAAFMCUwNTBDQEJAApBU5yDwAAAHISAAAA9AIAAADDqXMCAAAAAAFyBAAAACkB2gFkcwEA' +
+  'AAAgcgcAAADaBGxhc3RyHAAAABAAAABzFgAAAIAA2AsMkA7RCx6gBKBkqEfQCzPQBDNyCgAAAE4pBHIIAAAAcgwAAAByGAAAAHIcAAAAcgQAAAByCgAAAHIHAAAA2gg8bW9kdWxlPnIdAAAAAQAAAHMZAAAA8AMB' +
+  'AQHyAgEBO/IIAQE78ggEARHzDgEBNHIKAAAA',
+  'base64');
+
+// python 3.8: one function for each entry of `functions`, all in the constants of the module. a number stands for the function with that index.
+function linkedPython(functions) {
+  const name = (flag) => [0x7a | flag, 1, 0x66];
+  const code = (constants, flag) => [0x63 | flag, ...Array(24).fill(0), 0x73, ...word(2), 0x53, 0, ...constants, ...times(4, () => [0x29, 0]), ...name(0), ...name(0), ...word(1), 0x73, ...word(0)];
+  const all = functions.map((constants) => code([0x28, ...word(constants.length), ...constants.flatMap((index) => [0x72, ...word(index)])], 0x80));
+  return Uint8Array.from([0x55, 13, 13, 10, ...Array(12).fill(0), ...code([0x28, ...word(all.length), ...all.flat()], 0)]);
+}
+
 // compiled python 3.8 with tuples inside each other as constant.
 const python = (levels) => Uint8Array.from([0x55, 13, 13, 10, ...Array(12).fill(0), 0x63, ...Array(24).fill(0), 0x73, ...word(0),
   ...times(levels, () => [0x29, 1]), 0x4e, ...times(4, () => [0x29, 0]), 0x7a, 1, 0x61, 0x7a, 1, 0x61, ...word(1), 0x73, ...word(0)]);
@@ -561,6 +581,9 @@ const step7 = Buffer.from(`70700101010800010000008e00000000034a1228373002e16c8c2
 3003000d4b806500010000140000000205020502050205020502050505050505050e052001002200000000000000000000000000000000000000000000000000
 000010004de50000000000000000`.replace(/\n/g, ''), 'hex');
 
+// eight bundles: a branch, a call, a jump back, one that no processor takes, registers of 256 bits.
+const kvx = '009e00e00c0204b8158d040041010088400009710800009800f0037f0000d00f42000df54c000f27fdffff170c0204b80c020438842004810400053e0000d00f'
+  + '';
 const checks = {
   'callable-index'(rz) {
     rz.open('/tiny', readFileSync(sample));
@@ -1758,6 +1781,27 @@ const checks = {
     assert.equal(rz.run(`iD msvc "${doubled}"`).text.trim(), doubled);
     assert.ok(Date.now() - before < 10000, 'a name that doubles takes too long');
     assert.match(rz.text('iD msvc "?f@@YAXP6AXHH@ZP6AX00@Z@Z"'), /^void __cdecl f\(void \(__cdecl \*\)\(int, int\), /);
+    // a count of drivers or pages that no file can hold.
+    for (const name of ['drivers', 'pages']) {
+      rz.open('/crash.dmp', known(`bin/crash-${name}-without-an-end`));
+      works(`${name} without an end`);
+    }
+    // each page of a dump lies at its address, the bits of the last ones do not fill a byte.
+    const crash = (kind, words, at, start) => {
+      const file = Buffer.alloc(start + 4 * 0x1000);
+      file.write('PAGEDU64');
+      file.writeUInt32LE(0x8664, 0x30);
+      file.writeUInt32LE(kind, 0xf98);
+      words.forEach((word, index) => file.writeBigUInt64LE(BigInt(word), at + 8 * index));
+      for (let page = 0; page < 4; page++) file.fill(page + 1, start + page * 0x1000, start + (page + 1) * 0x1000);
+      return file;
+    };
+    const bitmap = crash(6, [0x3000, 4, 10, 0b1100000110], 0x2020, 0x3000);
+    bitmap.write('SDMPDUMP', 0x2000);
+    for (const file of [crash(1, [2, 4, 1, 2, 8, 2], 0x88, 0x2000), bitmap]) {
+      rz.open('/whole.dmp', file);
+      assert.deepEqual(['0x1000', '0x2fff', '0x8000', '0x9fff'].map((place) => rz.text(`p8 1 @ ${place}`).trim()), ['01', '02', '03', '04']);
+    }
     // a function of a project without a name.
     rz.open('/tiny', readFileSync(sample));
     rz.text('af @ main');
@@ -1780,7 +1824,7 @@ const checks = {
     for (const command of [...lengths.map((name) => `${name} 64`), `cx ${'.'.repeat(128)}`]) {
       assert.equal(sized(16, command), sized(1024, command), command);
     }
-    for (const command of ['pc -1', 'pu 0x7fffffff', 'pxe 0x7fffffff']) assert.match(rz.log(command), /Size exceeds max size/, command);
+    for (const command of ['pc -1', 'pu 0x7fffffff', 'pxe 0x7fffffff', 'pB 3000000000', 'pB -3000000000']) assert.match(rz.log(command), /Size exceeds max size/, command);
     for (const command of ['wox 9', 'pox 9', 'wm 9', 'aex 9']) {
       assert.match(rz.log(command), /Cannot convert '9' to hex data/, command);
     }
@@ -1823,7 +1867,7 @@ const checks = {
     assert.match(sh('mov r1, r2'), /^[0-9a-f]{4}\n$/);
     assert.equal(sh(`mov r1,${' '.repeat(300)}r2`), sh('mov r1, r2'));
     // enough steps for more than five questions, few enough to end without an answer to them.
-    for (const command of ['pxe 0x100000', 'pxa 0x100000', 'pCx 0x4000', 'Cd 1 0x100000', 'Cd- 1 0x100000', '%s 0 0x100000 1', 'pDt 0x10000', 'pds 0x10000', 'pdj 0x10000', '/o 0x10000', 'sleep 5', '100000echo a', 'pf 4096xxxx']) {
+    for (const command of ['pxe 0x100000', 'pxa 0x100000', 'pCx 0x4000', 'Cd 1 0x100000', 'Cd- 1 0x100000', '%s 0 0x100000 1', 'pDt 0x10000', 'pds 0x10000', 'pdj 0x10000', '/o 0x10000', '/p 0x10 @e:search.in=range,search.from=0,search.to=0x1000000', 'ccd entry0 @!0x100000', 'pxj 0x400000', 'sleep 5', '100000echo a', 'pf 4096xxxx']) {
       const start = Date.now();
       let asked = 0;
       rz.stop(() => ++asked >= 5);
@@ -1842,6 +1886,34 @@ const checks = {
     const found = execFileSync(process.execPath, [join(__dirname, 'run-tool.cjs'), directory, 'rz-find', file, '--', '-X', '-x', readFileSync(file).subarray(-4).toString('hex'), '/input/0']);
     assert.equal(found.toString().match(/^.*0x[0-9a-f]{8}/gm).length, 1);
     assert.match(rz.text('p8 1 @ entry0').trim(), /^[0-9a-f]{2}$/);
+  },
+  'python-constants'(rz) {
+    rz.open('/shared.pyc', sharedPython);
+    const functions = () => rz.text('is~FUNC').trim().split('\n').map((line) => line.trim().split(/ +/)).map((row) => [row[1], row.at(-1)]);
+    assert.deepEqual(functions().map(([, name]) => name.replace('<module>', 'module')), ['module', 'module.scale', 'module.again', 'module.outer', 'module.outer.inner', 'module.last']);
+    // the operands python itself gives.
+    const operands = (index) => rz.text(`pi 12 @ ${functions()[index][0]}`).split('\n').filter((line) => /^LOAD_(CONST|DEREF)/.test(line)).map((line) => line.split(/ +/)[1]);
+    assert.deepEqual(operands(1).slice(0, 3), ['1.5', 'Ellipsis', '0x123456789abcdef0123']);
+    assert.deepEqual(operands(2), operands(1));
+    assert.deepEqual(operands(4), ['a', 'b', '(one,two)', '0+2.5j']);
+    assert.deepEqual(operands(5).slice(0, 3), ['(one,two)', '0+2.5j', "'\u00e9'"]);
+    assert.doesNotMatch(rz.log('o /shared.pyc'), /not implemented|Undefined type/);
+    // python 2.7: the name of a function that calls itself is a reference to the text among its names.
+    const old = (names, name, constants) => [0x63, ...Array(16).fill(0), 0x73, ...word(1), 0x53, ...constants, ...names, ...times(3, () => [0x28, ...word(0)]), 0x73, ...word(1), 0x61, ...name, ...word(1), 0x73, ...word(0)];
+    const text = (value) => [0x74, ...word(value.length), ...Buffer.from(value)];
+    rz.open('/old.pyc', Uint8Array.from([3, 0xf3, 13, 10, ...word(0), ...old([0x28, ...word(0)], text('main'), [0x28, ...word(1), ...old([0x28, ...word(1), ...text('fact')], [0x52, ...word(0)], [0x28, ...word(0)])])]));
+    assert.deepEqual(functions().map(([, name]) => name), ['main', 'main.fact']);
+    // functions that name the one before twice: each is listed once.
+    rz.open('/doubled.pyc', linkedPython([[], ...times(40, (i) => [[i, i]])]));
+    assert.equal(functions().length, 42);
+    // thousands behind each other are refused like nested ones.
+    rz.open('/linked.pyc', linkedPython([[], ...times(5000, (i) => [[i]])]));
+    assert.match(rz.log('o /linked.pyc'), /nested too deeply/);
+    // a tuple of a list that ends early is named again.
+    const nothing = [0x29, 0];
+    rz.open('/freed.pyc', Uint8Array.from([0x55, 13, 13, 10, ...Array(12).fill(0), 0x63, ...Array(24).fill(0), 0x29, 2, 0xa9, 2, 0x4e, 0x4e, 0x3f, 0x72, ...word(0),
+      ...times(4, () => nothing), 0x7a, 1, 0x61, 0x7a, 1, 0x66, ...word(1), 0x73, ...word(0)]));
+    assert.equal(functions().length, 1);
   },
   'analysis-stops'(rz) {
     const look = () => JSON.parse(rz.text('aflj')).map((fn) => [fn.offset, fn.realsz, fn.nbbs]);
@@ -2865,6 +2937,23 @@ const checks = {
     for (const start of [0, 8, 12, 16]) assert.ok(blocks.includes(start), `${start} of ${blocks}`);
     assert.ok(!blocks.includes(6), `${blocks}`);
   },
+  'kvx/bundles'(rz) {
+    rz.raw('/code', Buffer.from(kvx, 'hex'), 'kvx', 64, '0');
+    assert.equal(rz.text('pi 6'), 'make $r0 = 0x12345678\nld $r1 = 0x8[$r12] ;;\ncb.dnez $r1? 0x20\naddd $r2 = $r0, $r1 ;;\ncall 0x34\nnop ;;\n');
+    rz.text('af @ 0');
+    assert.deepEqual(JSON.parse(rz.text('afbj @ 0')).map(({ addr }) => addr).sort((a, b) => a - b), [0, 0x14, 0x1c, 0x20]);
+    // two loads want the same unit.
+    assert.equal(rz.text('pi 1 @ 0x2c'), 'invalid\n');
+    assert.equal(JSON.parse(rz.text('aoj 1 @ 0x2c'))[0].type, 'ill');
+    // the second instruction of a bundle that is known already.
+    rz.text('pi 2 @ 0xc; e io.cache=true; wx 4000cd71 @ 0x10');
+    assert.equal(rz.text('pi 1 @ 0x10'), 'addd $r51 = $r0, $r1 ;;\n');
+  },
+  'kvx/names'(rz) {
+    rz.raw('/code', Buffer.from(kvx, 'hex'), 'kvx', 64, '0');
+    assert.equal(rz.text('pi 2 @ 0x34'), 'alignv $a1 = $a2, $a3, 0x4\ncopyo $r0r1r2r3 = $r4r5r6r7 ;;\n');
+    assert.deepEqual(JSON.parse(rz.text('aoj 2 @ 0x20')).map(({ type }) => type), ['sub', 'store']);
+  },
   'zpu/names'(rz) {
     rz.raw('/code', Buffer.from('1521505270717385', 'hex'), 'zpu', 32, '0', 1);
     assert.equal(rz.text('pi 8'), 'ADDTOP 5\nEMULATE 1\nPOP\nSTORESP 2\nDUP\nDUPSTACKB\nLOADSP 3\nIM 5\n');
@@ -2918,6 +3007,20 @@ const checks = {
     assert.match(rz.text('pdd @ sym.go'), /eax = step \(/);
     rz.text('afn loc.imp.one @ 0x200');
     assert.match(rz.text('pdd @ sym.go'), /eax = one \(/);
+  },
+  // the script takes seconds for a large function.
+  'jsdec/stop'(rz) {
+    const block = [0x83, 0xf8, 0x05, 0x74, 0x02, 0x01, 0xd8];
+    rz.raw('/branches', [...Array(200).fill(block).flat(), 0xc3], 'x86', 64, '0');
+    rz.text('af');
+    const whole = rz.text('pdd');
+    assert.equal(whole.match(/if \(/g)?.length, 200);
+    let asked = 0;
+    rz.stop(() => ++asked > 2);
+    const stopped = rz.text('pdd');
+    rz.stop(undefined);
+    assert.ok(!stopped.includes('if ('), 'jsdec went on after the stop');
+    assert.equal(rz.text('pdd'), whole);
   },
 };
 
