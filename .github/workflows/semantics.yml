@@ -1,0 +1,77 @@
+name: Semantics
+
+# compares what the package computes for single instructions with processors and emulators that are not part of rizin.
+on:
+  schedule:
+    - cron: '41 3 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    uses: ./.github/workflows/package.yml
+    with:
+      variant: full
+
+  compare:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        targets:
+          - x86-64 share=1/4
+          - x86-64 share=2/4
+          - x86-64 share=3/4
+          - x86-64 share=4/4
+          - x86-32 share=1/4
+          - x86-32 share=2/4
+          - x86-32 share=3/4
+          - x86-32 share=4/4
+          - arm
+          - thumb thumb-it
+          - aarch64
+          - mips-32-be mips-32-le
+          - mips-64-be mips-64-le
+          - mips-32r6-be mips-64r6-be
+          - ppc-32-be ppc-64-be ppc-64-le
+          - msp430 6502
+    env:
+      TARGETS: ${{ matrix.targets }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: rizin-${{ needs.package.outputs.version }}-wasm
+          path: dist
+
+      - name: Install the other side
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-unicorn gcc-multilib mspdebug cc65
+
+      - name: Compare
+        run: |
+          # shellcheck disable=SC2086
+          bash semantics/run.sh dist out $TARGETS
+
+      - name: Report
+        if: ${{ !cancelled() }}
+        run: node semantics/report.cjs out >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: semantics-${{ strategy.job-index }}
+          path: |
+            out
+            !out/processor-*
+          retention-days: 30

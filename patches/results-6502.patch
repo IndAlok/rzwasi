@@ -1,0 +1,312 @@
+diff --git a/librz/arch/isa/6502/6502_il.inc b/librz/arch/isa/6502/6502_il.inc
+index 48c4ffd..5e953b1 100644
+--- a/librz/arch/isa/6502/6502_il.inc
++++ b/librz/arch/isa/6502/6502_il.inc
+@@ -231,35 +231,41 @@ static RzILOpEffect *_6502_il_op_eor(_6502ILAddr *addr) {
+  * adc
+  */
+ static RzILOpEffect *_6502_il_op_adc(_6502ILAddr *addr) {
+-	// TODO: bcd if D
+-	return SEQ6(
+-		SETL("src", do_load(addr)),
+-		SETL("res", ADD(ITE(VARG("C"), U8(1), U8(0)), ADD(VARG("a"), VARL("src")))),
+-		update_flags_nz(VARL("res")),
+-		SETG("C", ITE(VARG("C"), ULE(VARL("res"), VARG("a")), ULT(VARL("res"), VARG("a")))),
+-		SETG("V",
+-			AND(
+-				INV(XOR(MSB(VARG("a")), MSB(VARL("src")))),
+-				XOR(MSB(VARG("a")), MSB(VARL("res"))))),
+-		SETG("a", VARL("res")));
++	// with D each digit is corrected by itself. N and V come from the sum before the upper digit is, Z from the plain one.
++	return SEQN(12,
++		SETL("src", UNSIGNED(16, do_load(addr))),
++		SETL("acc", UNSIGNED(16, VARG("a"))),
++		SETL("carry", ITE(VARG("C"), U16(1), U16(0))),
++		SETL("sum", ADD(ADD(VARL("acc"), VARL("src")), VARL("carry"))),
++		SETG("Z", IS_ZERO(UNSIGNED(8, VARL("sum")))),
++		SETL("low", ADD(ADD(LOGAND(VARL("acc"), U16(0xf)), LOGAND(VARL("src"), U16(0xf))), VARL("carry"))),
++		SETL("low", ITE(UGE(VARL("low"), U16(10)), ADD(LOGAND(ADD(VARL("low"), U16(6)), U16(0xf)), U16(0x10)), VARL("low"))),
++		SETL("sum", ITE(VARG("D"), ADD(ADD(LOGAND(VARL("acc"), U16(0xf0)), LOGAND(VARL("src"), U16(0xf0))), VARL("low")), VARL("sum"))),
++		SETG("N", MSB(UNSIGNED(8, VARL("sum")))),
++		SETG("V", MSB(UNSIGNED(8, LOGAND(LOGXOR(VARL("acc"), VARL("sum")), LOGXOR(VARL("src"), VARL("sum")))))),
++		SETL("sum", ITE(AND(VARG("D"), UGE(VARL("sum"), U16(0xa0))), ADD(VARL("sum"), U16(0x60)), VARL("sum"))),
++		SEQ2(
++			SETG("C", UGE(VARL("sum"), U16(0x100))),
++			SETG("a", UNSIGNED(8, VARL("sum")))));
+ }
+ 
+ /**
+  * sbc
+  */
+ static RzILOpEffect *_6502_il_op_sbc(_6502ILAddr *addr) {
+-	// TODO: bcd if D
+-	return SEQ7(
+-		SETL("src", do_load(addr)),
+-		SETL("res", SUB(SUB(UNSIGNED(9, VARG("a")), UNSIGNED(9, VARL("src"))), ITE(VARG("C"), UN(9, 0), UN(9, 1)))),
+-		SETG("C", INV(MSB(VARL("res")))),
+-		SETL("res8", UNSIGNED(8, VARL("res"))),
+-		update_flags_nz(VARL("res8")),
+-		SETG("V",
+-			AND(
+-				XOR(MSB(VARG("a")), MSB(VARL("res8"))),
+-				XOR(MSB(VARG("a")), MSB(VARL("src"))))),
+-		SETG("a", VARL("res8")));
++	// the flags are those of the plain difference, also with D.
++	return SEQN(11,
++		SETL("src", UNSIGNED(16, do_load(addr))),
++		SETL("acc", UNSIGNED(16, VARG("a"))),
++		SETL("borrow", ITE(VARG("C"), U16(0), U16(1))),
++		SETL("sum", SUB(SUB(VARL("acc"), VARL("src")), VARL("borrow"))),
++		SETG("C", INV(MSB(VARL("sum")))),
++		update_flags_nz(UNSIGNED(8, VARL("sum"))),
++		SETG("V", MSB(UNSIGNED(8, LOGAND(LOGXOR(VARL("acc"), VARL("sum")), LOGXOR(VARL("acc"), VARL("src")))))),
++		SETL("low", SUB(SUB(LOGAND(VARL("acc"), U16(0xf)), LOGAND(VARL("src"), U16(0xf))), VARL("borrow"))),
++		SETL("low", ITE(MSB(VARL("low")), SUB(LOGAND(SUB(VARL("low"), U16(6)), U16(0xf)), U16(0x10)), VARL("low"))),
++		SETL("low", ADD(SUB(LOGAND(VARL("acc"), U16(0xf0)), LOGAND(VARL("src"), U16(0xf0))), VARL("low"))),
++		SETG("a", UNSIGNED(8, ITE(VARG("D"), ITE(MSB(VARL("low")), SUB(VARL("low"), U16(0x60)), VARL("low")), VARL("sum")))));
+ }
+ 
+ /**
+@@ -348,8 +354,11 @@ static RzILOpEffect *_6502_il_op_branch(_6502BranchCond cond, ut16 target) {
+  * jmp
+  */
+ static RzILOpEffect *_6502_il_op_jmp(ut16 target, bool indir) {
+-	RzILOpBitVector *addr = U16(target);
+-	return JMP(indir ? LOADW(16, addr) : addr);
++	if (indir) {
++		// the second byte comes from the same page.
++		return JMP(APPEND(LOAD(U16((target & 0xff00) | ((target + 1) & 0xff))), LOAD(U16(target))));
++	}
++	return JMP(U16(target));
+ }
+ 
+ /**
+@@ -357,11 +366,10 @@ static RzILOpEffect *_6502_il_op_jmp(ut16 target, bool indir) {
+  */
+ static RzILOpEffect *_6502_il_op_brk(ut16 offset) {
+ 	offset += 2;
+-	return SEQ6(
++	return SEQ5(
+ 		stack_push(U8((ut8)(offset >> 8))),
+ 		stack_push(U8((ut8)offset)),
+ 		stack_push(status_byte(true)),
+-		SETG("D", IL_FALSE),
+ 		SETG("I", IL_TRUE),
+ 		JMP(LOADW(16, U16(0xfffe))));
+ }
+@@ -666,89 +674,20 @@ static RzILOpEffect *_6502_il_op_alr(_6502ILAddr *addr) {
+ 	return SEQ2(and_, lsr);
+ }
+ 
+-/**
+- * ARR (AND,ROR)
+- */
+-static RzILOpEffect *_6502_il_op_arr(_6502ILAddr *addr) {
+-	RzILOpEffect *and_ = _6502_il_op_and(addr);
+-	_6502ILAddr acc;
+-	_6502_il_accumulator(&acc);
+-	RzILOpEffect *ror = _6502_il_op_ror(&acc);
+-	return SEQ2(and_, ror);
+-}
+-
+ /**
+  * SBX (CMP,DEX)
+  */
+ static RzILOpEffect *_6502_il_op_sbx(_6502ILAddr *addr) {
+ 	RzILOpEffect *load = SETL("tmp", do_load(addr));
+-	return SEQ5(
++	return SEQ6(
+ 		load,
+ 		SETL("ax", LOGAND(VARG("a"), VARG("x"))),
++		SETG("C", UGE(VARL("ax"), VARL("tmp"))),
+ 		SETL("ax", SUB(VARL("ax"), VARL("tmp"))),
+ 		SETG("x", VARL("ax")),
+ 		update_flags_nz(VARG("x")));
+ }
+ 
+-/**
+- * LAS
+- */
+-static RzILOpEffect *_6502_il_op_las(_6502ILAddr *addr) {
+-	RzILOpBitVector *v = do_load(addr);
+-	RzILOpEffect *tsx = _6502_il_op_transfer("x", "sp", false);
+-	RzILOpEffect *tsa = _6502_il_op_transfer("a", "sp", false);
+-	return SEQ4(
+-		SETG("sp", LOGAND(VARG("sp"), v)),
+-		update_flags_nz(VARG("sp")),
+-		tsx,
+-		tsa);
+-}
+-
+-/**
+- * JAM
+- */
+-static RzILOpEffect *_6502_il_op_jam(_6502ILAddr *addr) {
+-	// RzILOpBitVector *v = do_load(addr);
+-	return EMPTY();
+-}
+-
+-/**
+- * SHA
+- */
+-static RzILOpEffect *_6502_il_op_sha(_6502ILAddr *addr) {
+-	return SEQ2(
+-		SETL("tmp", LOGAND(LOGAND(VARG("a"), VARG("x")), ADD(UNSIGNED(8, SHIFTR0(DUP(addr->addr), U8(8))), U8(1)))),
+-		do_store(addr, VARL("tmp")));
+-}
+-
+-/**
+- * SHX
+- */
+-static RzILOpEffect *_6502_il_op_shx(_6502ILAddr *addr) {
+-	return SEQ2(
+-		SETL("tmp", LOGAND(VARG("x"), ADD(UNSIGNED(8, SHIFTR0(DUP(addr->addr), U8(8))), U8(1)))),
+-		do_store(addr, VARL("tmp")));
+-}
+-
+-/**
+- * SHY
+- */
+-static RzILOpEffect *_6502_il_op_shy(_6502ILAddr *addr) {
+-	return SEQ2(
+-		SETL("tmp", LOGAND(VARG("y"), ADD(UNSIGNED(8, SHIFTR0(DUP(addr->addr), U8(8))), U8(1)))),
+-		do_store(addr, VARL("tmp")));
+-}
+-
+-/**
+- * TAS
+- */
+-static RzILOpEffect *_6502_il_op_tas(_6502ILAddr *addr) {
+-	return SEQ3(
+-		SETG("sp", LOGAND(VARG("a"), VARG("x"))),
+-		SETL("tmp", LOGAND(LOGAND(VARG("a"), VARG("x")), ADD(UNSIGNED(8, SHIFTR0(DUP(addr->addr), U8(8))), U8(1)))),
+-		do_store(addr, VARL("tmp")));
+-}
+-
+ /**
+  * ANE
+  */
+diff --git a/librz/arch/p/analysis/analysis_6502.c b/librz/arch/p/analysis/analysis_6502.c
+index d6f9641..a79aec2 100644
+--- a/librz/arch/p/analysis/analysis_6502.c
++++ b/librz/arch/p/analysis/analysis_6502.c
+@@ -1078,7 +1078,7 @@ static int _6502_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8
+ 			goto oob_read;
+ 		}
+ 		if (mask & RZ_ANALYSIS_OP_MASK_IL) {
+-			_6502_il_addr_reg(&il_addr, data[1], "x");
++			_6502_il_addr_reg(&il_addr, data[1] | data[2] << 8, "x");
+ 			op->il_op = _6502_il_op_isc(&il_addr);
+ 		}
+ 		break;
+@@ -1090,7 +1090,7 @@ static int _6502_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8
+ 			goto oob_read;
+ 		}
+ 		if (mask & RZ_ANALYSIS_OP_MASK_IL) {
+-			_6502_il_addr_reg(&il_addr, data[1], "y");
++			_6502_il_addr_reg(&il_addr, data[1] | data[2] << 8, "y");
+ 			op->il_op = _6502_il_op_isc(&il_addr);
+ 		}
+ 		break;
+@@ -1129,10 +1129,6 @@ static int _6502_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8
+ 		if (op->size > len) {
+ 			goto oob_read;
+ 		}
+-		if (mask & RZ_ANALYSIS_OP_MASK_IL) {
+-			_6502_il_immediate(&il_addr, data[1]);
+-			op->il_op = _6502_il_op_arr(&il_addr);
+-		}
+ 		break;
+ 	// SBX
+ 	case 0xcb: // sbx #$ff
+@@ -1156,10 +1152,6 @@ static int _6502_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8
+ 		if (op->size > len) {
+ 			goto oob_read;
+ 		}
+-		if (mask & RZ_ANALYSIS_OP_MASK_IL) {
+-			_6502_il_addr_reg(&il_addr, data[1] | data[2] << 8, "y");
+-			op->il_op = _6502_il_op_las(&il_addr);
+-		}
+ 		break;
+ 	// JAM
+ 	case 0x02:
+@@ -1182,10 +1174,6 @@ static int _6502_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8
+ 		op->eob = true;
+ 		// data = NEG(0);
+ 		// addrbuf = NEG(0);
+-		if (mask & RZ_ANALYSIS_OP_MASK_IL) {
+-			il_addr_ptr->kind = _6502_ADDR_KIND_ADDR;
+-			op->il_op = _6502_il_op_jam(il_addr_ptr);
+-		}
+ 		break;
+ 	// SHA
+ 	case 0x93: // sha ($ff),y
+@@ -1195,10 +1183,6 @@ static int _6502_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8
+ 			goto oob_read;
+ 		}
+ 		op->cycles = 6;
+-		if (mask & RZ_ANALYSIS_OP_MASK_IL) {
+-			_6502_il_addr_indirect_y(&il_addr, data[1]);
+-			op->il_op = _6502_il_op_sha(&il_addr);
+-		}
+ 		break;
+ 	case 0x9f: // sha $ffff,y
+ 		op->type = RZ_ANALYSIS_OP_TYPE_STORE;
+@@ -1207,11 +1191,6 @@ static int _6502_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8
+ 			goto oob_read;
+ 		}
+ 		op->cycles = 6;
+-		if (mask & RZ_ANALYSIS_OP_MASK_IL) {
+-			ut16 imm = (data[1] | data[2] << 8);
+-			_6502_il_addr_reg(&il_addr, imm, "y");
+-			op->il_op = _6502_il_op_sha(&il_addr);
+-		}
+ 		break;
+ 	// SHX
+ 	case 0x9e: // shx $ffff,y
+@@ -1221,10 +1200,6 @@ static int _6502_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8
+ 			goto oob_read;
+ 		}
+ 		op->cycles = 5;
+-		if (mask & RZ_ANALYSIS_OP_MASK_IL) {
+-			_6502_il_addr_reg(&il_addr, data[1] | data[2] << 8, "y");
+-			op->il_op = _6502_il_op_shx(&il_addr);
+-		}
+ 		break;
+ 	// SHY
+ 	case 0x9c: // shy $ffff,x
+@@ -1234,10 +1209,6 @@ static int _6502_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8
+ 			goto oob_read;
+ 		}
+ 		op->cycles = 5;
+-		if (mask & RZ_ANALYSIS_OP_MASK_IL) {
+-			_6502_il_addr_reg(&il_addr, data[1] | data[2] << 8, "x");
+-			op->il_op = _6502_il_op_shy(&il_addr);
+-		}
+ 		break;
+ 	// TAS
+ 	case 0x9b: // tas $ffff,y
+@@ -1247,10 +1218,6 @@ static int _6502_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8
+ 			goto oob_read;
+ 		}
+ 		op->cycles = 5;
+-		if (mask & RZ_ANALYSIS_OP_MASK_IL) {
+-			_6502_il_addr_reg(&il_addr, data[1] | data[2] << 8, "y");
+-			op->il_op = _6502_il_op_tas(&il_addr);
+-		}
+ 		break;
+ 	// ANE
+ 	case 0x8b: // ane #$ff
+diff --git a/test/db/asm/6502 b/test/db/asm/6502
+index 3a21cdd..d9c6935 100644
+--- a/test/db/asm/6502
++++ b/test/db/asm/6502
+@@ -27,7 +27,7 @@ d "bit 0xcafe" 2cfeca 0x0 (seq (set tmp (load 0 (bv 16 0xcafe))) (set N (msb (va
+ d "bmi 0x02e4" 30d0 0x312 (branch (var N) (jmp (bv 16 0x2e4)) nop)
+ d "bne 0x02e4" d0d0 0x312 (branch (! (var Z)) (jmp (bv 16 0x2e4)) nop)
+ d "bpl 0x02e4" 10d0 0x312 (branch (! (var N)) (jmp (bv 16 0x2e4)) nop)
+-d "brk" 00 0x2040 (seq (store 0 (append (bv 8 0x1) (var sp)) (bv 8 0x20)) (set sp (- (var sp) (bv 8 0x1))) (store 0 (append (bv 8 0x1) (var sp)) (bv 8 0x42)) (set sp (- (var sp) (bv 8 0x1))) (store 0 (append (bv 8 0x1) (var sp)) (| (| (ite (var N) (bv 8 0xb0) (bv 8 0x30)) (| (ite (var V) (bv 8 0x40) (bv 8 0x0)) (| (ite (var D) (bv 8 0x8) (bv 8 0x0)) (| (ite (var I) (bv 8 0x4) (bv 8 0x0)) (| (ite (var Z) (bv 8 0x2) (bv 8 0x0)) (ite (var C) (bv 8 0x1) (bv 8 0x0))))))) (bv 8 0x20))) (set sp (- (var sp) (bv 8 0x1))) (set D false) (set I true) (jmp (loadw 0 16 (bv 16 0xfffe))))
++d "brk" 00 0x2040 (seq (store 0 (append (bv 8 0x1) (var sp)) (bv 8 0x20)) (set sp (- (var sp) (bv 8 0x1))) (store 0 (append (bv 8 0x1) (var sp)) (bv 8 0x42)) (set sp (- (var sp) (bv 8 0x1))) (store 0 (append (bv 8 0x1) (var sp)) (| (| (ite (var N) (bv 8 0xb0) (bv 8 0x30)) (| (ite (var V) (bv 8 0x40) (bv 8 0x0)) (| (ite (var D) (bv 8 0x8) (bv 8 0x0)) (| (ite (var I) (bv 8 0x4) (bv 8 0x0)) (| (ite (var Z) (bv 8 0x2) (bv 8 0x0)) (ite (var C) (bv 8 0x1) (bv 8 0x0))))))) (bv 8 0x20))) (set sp (- (var sp) (bv 8 0x1))) (set I true) (jmp (loadw 0 16 (bv 16 0xfffe))))
+ d "bvc 0x02e4" 50d0 0x312 (branch (! (var V)) (jmp (bv 16 0x2e4)) nop)
+ d "bvs 0x02e4" 70d0 0x312 (branch (var V) (jmp (bv 16 0x2e4)) nop)
+ d "clc" 18 0x0 (set C false)
