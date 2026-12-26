@@ -155,7 +155,10 @@ def examine(session, options):
     slow = lambda *all: any(took >= SECONDS * 1000 for _, took in all)
     for at in sorted(answers['package'].keys() & again.keys()):
         first, second = answers['package'][at], again[at]
-        if not slow(first, second) and not CHANGING.match(steps[at][1:]):
+        if at and slow(first, second):
+            # how far it got when it was stopped decides what follows, the place of an emulation for example.
+            break
+        if not CHANGING.match(steps[at][1:]):
             outcome, where = judge(first[0], second[0])
             if outcome == 'different':
                 # what follows it in the session differs because of it.
