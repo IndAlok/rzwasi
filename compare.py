@@ -248,10 +248,10 @@ class Engines:
         return answers[:len(commands)]
 
     def project(self, answer):
-        """a saved project as text, without the settings of the plugins, which the official program does not have. empty ones are not saved."""
+        """a saved project as text, without the settings of the plugins, which the official program does not have."""
         text = answer.text.decode(errors='replace')
         for plugin in self.plugins:
-            text = text.replace(''.join(f'{name}={value}\n' for name, value in plugin['settings'].items() if value), '')
+            text = text.replace(''.join(f'{name}={value}\n' for name, value in plugin['settings'].items()), '')
         return text
 
     def close(self):
@@ -388,16 +388,6 @@ def schedule(name, functions):
     return steps + [Step('again', cmd, cmd) for cmd in ('aaa', 'aflj', 'ihj')]
 
 
-PLUGINS = 'The package has plugins that the official program does not have'
-
-
-def named(engines, steps, official, driver):
-    """recorded answers for the lists that name a linked plugin: they are those of the native reference with the same plugins."""
-    names = [plugin['name'].encode() for plugin in engines.plugins]
-    return {step[:2]: (written([mine.text]), PLUGINS) for step, theirs, mine in zip(steps, official, driver)
-            if theirs.text != mine.text and any(name in mine.text for name in names)}
-
-
 def reports(engines, sample, recorded):
     """the packaged program, a browser session and the native adapter, each against the official program."""
     listing = engines.official(sample, [cmd for stage in STAGES for cmd in (stage, 'aflj')])[1::2]
@@ -415,11 +405,9 @@ def reports(engines, sample, recorded):
     if sample.name in ('zero.elf', 'stopped.core'):
         recorded = recorded | accepted(engines, in_place(engines, sample))
     official = engines.official(sample, commands)
-    adapter = engines.adapter(sample, commands)
-    listed = named(engines, steps, official, adapter)
-    recorded = recorded | listed
     yield from rows('matrix', steps, moved(official), engines.program(sample, commands), recorded)
-    yield from rows('adapter', steps, official, adapter, listed)
+    adapter = engines.adapter(sample, commands)
+    yield from rows('adapter', steps, official, adapter)
     browser = engines.browser(sample, commands)
     yield from rows('session', steps, [Answer(status, text) for (status, _), (_, text) in zip(adapter, official)], browser, recorded)
     yield from facts(engines, sample, recorded)

@@ -76,7 +76,7 @@ class PagesTest(unittest.TestCase):
             expected |= contents(dist, folder, FILES + self.later(dist)) | self.shared(dist) | contents(dist, f'{self.engine(dist)}/', pages.ENGINE)
             self.assertEqual(self.published(), expected)
 
-    def test_more_files(self):
+    def test_signatures_are_shared(self):
         case = test_verify_runtime.RuntimePackageTest()
         case.setUp()
         case.current()
@@ -93,9 +93,6 @@ class PagesTest(unittest.TestCase):
         for place in ('nightly/', 'engine/'):
             self.assertEqual(published[place + name], (dist / name).read_bytes())
         self.assertNotIn(name, published)
-        # a plugin has to be compiled for the very engine.
-        for place in ('nightly', self.engine(dist)):
-            self.assertEqual(published[f'{place}/plugin-kit.zip'], b'headers')
 
     def test_published_engine_never_changes(self):
         pages.publish(self.first, self.remote)

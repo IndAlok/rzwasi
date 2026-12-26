@@ -6,7 +6,8 @@
   "part": "rz-svd",
   "patches": ["reader.patch"],
   "sources": [
-    {"library": "svd", "kind": "core", "files": ["rz-svd/rz-svd.c", "rz-svd/subprojects/yxml/yxml.c"], "flags": ["-Irz-svd/subprojects/yxml"]}
+    {"library": "svd", "kind": "core", "files": ["rz-svd/rz-svd.c"], "flags": ["-Irz-svd/subprojects/yxml"]},
+    {"files": ["rz-svd/subprojects/yxml/yxml.c"], "flags": []}
   ],
   "commands": ["svd"],
   "settings": {}

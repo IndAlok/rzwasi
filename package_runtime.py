@@ -1,5 +1,5 @@
 """Add Rizin's installed data to each program. The classic glue mounts it before the first core starts."""
-from build_plugins import data as plugin_data, folders, inputs as plugin_inputs, modules, plugins
+from build_plugins import folders, inputs as plugin_inputs, plugins
 from configparser import ConfigParser
 import hashlib
 import json
@@ -10,28 +10,25 @@ import shutil
 import subprocess
 import sys
 
-from plugin_kit import KIT, SOURCES as KIT_SOURCES, write_kit
-
 
 ROOT = Path(__file__).resolve().parent
 # gittip is the source commit that every program prints as part of its version.
-DATA = {"types", "syscall", "opcodes", "reg", "arch", "asm", "format", "flag", "cons", "magic", "fortunes", "hud", "sigdb", "ghidra", "plugins", "gittip"}
+DATA = {"types", "syscall", "opcodes", "reg", "arch", "asm", "format", "flag", "cons", "magic", "fortunes", "hud", "sigdb", "gittip"}
 # what each program reads.
 TOOL_DATA = {
     "rizin": DATA,
     "rz-asm": DATA - {"cons", "format", "magic", "fortunes", "hud", "sigdb"},
     "rz-ax": {"gittip"},
-    "rz-bin": DATA - {"cons", "fortunes", "hud", "sigdb", "ghidra", "plugins"},
+    "rz-bin": DATA - {"cons", "fortunes", "hud", "sigdb"},
     "rz-diff": DATA - {"cons", "fortunes", "hud"},
-    "rz-find": {"magic", "ghidra", "plugins", "gittip"},
+    "rz-find": {"magic", "gittip"},
     "rz-hash": {"gittip"},
 }
 # these lie beside the programs under their digest and are read when rizin opens them. the module has the start of each, which names it in lists.
-LATER = re.compile(r'sigdb/|plugins/|ghidra/(?!.*\.ldefs$)')
+LATER = 'sigdb'
 LATER_FOLDER = 'data'
 LATER_START = 384
 LICENSES = 'LICENSES.txt'
-LIBRARIES = ('compiler-rt', 'libcxx', 'libcxxabi', 'libunwind')
 LICENSE_NAME = re.compile(r'(copying|copyright|licen[cs]e|notice)(?!.*\.(sh|jinja2)$)', re.I)
 # the data travels in a section of the module: the names and sizes as json, then the files. a file for later has its digest and whole size too.
 DATA_SECTION = 'rizin-data'
@@ -109,7 +106,7 @@ def leb(value):
 def data_section(files):
     index, contents = [], []
     for name, content in files.items():
-        start = content[:LATER_START] if LATER.match(name) else content
+        start = content[:LATER_START] if name.split('/')[0] == LATER else content
         index.append([name, len(start)] + [hashlib.sha256(content).hexdigest(), len(content)] * (start is not content))
         contents.append(start)
     index = json.dumps(index, separators=(',', ':')).encode()
@@ -150,7 +147,7 @@ def abi_table():
 def build_inputs():
     """Files of this repository that shape a build."""
     patches = (ROOT / 'patches/series').read_text().split()
-    return ['build.sh', 'package_runtime.py', 'session-abi.json', *plugin_inputs(), 'plugin_kit.py', *KIT_SOURCES, *(f'patches/{name}' for name in (
+    return ['build.sh', 'package_runtime.py', 'session-abi.json', *plugin_inputs(), *(f'patches/{name}' for name in (
         'series', 'rzweb_session_api.c', 'rzweb_emscripten_stubs.c', 'rzweb_mmap.js', 'edit_sources.py',
         'patch_threads.py', 'rz_emscripten_thread_stubs.h', *patches))]
 
@@ -217,7 +214,7 @@ def holders(*folders):
     """spdx texts are templates, so the names come from the tags in the sources."""
     return {'copyright holders named in its sources': '\n'.join(sorted({
         name.strip(' */') for folder in folders for path in folder.rglob('*')
-        if path.suffix in ('.c', '.h', '.cpp', '.inc', '.js') and path.is_file()
+        if path.suffix in ('.c', '.h', '.inc', '.js') and path.is_file()
         for name in re.findall(r'SPDX-FileCopyrightText:(.*)', path.read_text(errors='replace'))}))}
 
 
@@ -237,12 +234,12 @@ def license_text(source, names, plugins, emscripten):
     add('rizin', holders(source / 'librz', source / 'binrz'))
     for name, folder in sorted({**owned, **external}.items()):
         # the signatures name their license in the readme only.
-        files = {'README.md': (folder / 'README.md').read_text()} if name == 'sigdb' else license_files(folder)
+        files = {'README.md': (folder / 'README.md').read_text()} if name == LATER else license_files(folder)
         if not files and name in external:
             raise SystemExit(f'No license text found for {name}')
         add(name, {**files, **holders(folder)})
     add('emscripten', {name: (emscripten / name).read_text()
-                       for name in ('LICENSE', 'system/lib/libc/musl/COPYRIGHT', *(f'system/lib/{part}/LICENSE.TXT' for part in LIBRARIES))})
+                       for name in ('LICENSE', 'system/lib/libc/musl/COPYRIGHT', 'system/lib/compiler-rt/LICENSE.TXT')})
     rule = '=' * 80
     return 'Licenses of the software in this package.\n' + ''.join(
         f'\n{rule}\n' + '\n'.join(sorted(where)) + f'\n{rule}\n\n{text}\n' for text, where in texts.items())
@@ -291,15 +288,12 @@ def package(build, dist, variant):
                     files[name] = entry.read_bytes()
         else:
             files[relative] = path.read_bytes()
-    if variant == 'full':
-        files.update((name, path.read_bytes()) for name, path in plugin_data(build).items())
-        files.update((name, path.read_bytes()) for name, path in modules(build).items())
     for required in ("types/types-atomic.sdb", "types/cc-x86-64.sdb"):
         if required not in files:
             raise SystemExit(f"Missing required Rizin database: {required}")
 
     later = {name: {'sha256': hashlib.sha256(data).hexdigest(), 'bytes': len(data)}
-             for name, data in files.items() if LATER.match(name)}
+             for name, data in files.items() if name.split('/')[0] == LATER}
     shutil.rmtree(dist / LATER_FOLDER, ignore_errors=True)
     (dist / LATER_FOLDER).mkdir()
     for name, entry in later.items():
@@ -312,10 +306,6 @@ def package(build, dist, variant):
         glue.write_bytes(mounted(script).encode())
         with (dist / f"{tool}.wasm").open("ab") as module:
             module.write(data_section({name: files[name] for name in files if name.split("/")[0] in groups}))
-    kit = dist / KIT
-    kit.unlink(missing_ok=True)
-    if variant == 'full':
-        write_kit(installed, sorted(build.parent.glob('COPYING*')), kit)
     version = (dist / "VERSION").read_text().strip()
     origin = provenance(build, variant, version)
     terms = dist / LICENSES
@@ -335,7 +325,6 @@ def package(build, dist, variant):
         "databases": sorted(files),
         "dataSection": DATA_SECTION,
         "later": later,
-        **({"kit": {"sha256": digest(kit), "bytes": kit.stat().st_size}} if kit.exists() else {}),
         "toolData": {tool: sorted(groups) for tool, groups in TOOL_DATA.items()},
         "assets": {p.name: {"sha256": digest(p), "bytes": p.stat().st_size}
                    for p in sorted(dist.iterdir()) if p.suffix in (".wasm", ".js")},
