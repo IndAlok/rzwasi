@@ -286,6 +286,7 @@ static void type(const uint8_t *data, size_t size, char *text) {
 	char *error = NULL;
 	rz_type_parse_string(types, text, &error);
 	free(error);
+	error = NULL;
 	RzType *single = rz_type_parse_string_single(types->parser, text, &error);
 	if (single) {
 		free(rz_type_as_string(types, single));
@@ -375,7 +376,7 @@ static bool harmless(const char *text) {
 	if (strpbrk(text, "|!>") || strstr(text, "://") || strstr(text, "/dev") || strstr(text, "/proc") || strstr(text, "/sys")) {
 		return false;
 	}
-	static const char *words[] = { "d", "R", "V", "v", "L", "rm", "mv", "cp", "mkdir", "cd", "#", "%", "=", "sleep", "clear", "q" };
+	static const char *words[] = { "d", "R", "V", "v", "L", "rm", "mv", "cp", "mkdir", "cd", "#", "%", "=", "sleep", "clear", "q", "ood" };
 	for (const char *p = text; *p; p++) {
 		if (p > text && !strchr(" ;\n`(@{\"'$", p[-1])) {
 			continue;
