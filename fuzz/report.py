@@ -21,7 +21,8 @@ def place(text):
 
 def again(build, seeds, reader, fault):
     with TemporaryDirectory() as work:
-        shutil.copy(seeds / 'sample', work)
+        for name in ('sample', 'modules.yar'):
+            shutil.copy(seeds / name, work)
         options = 'detect_leaks=0:allocator_may_return_null=1:max_allocation_size_mb=2048:handle_abort=1'
         run = subprocess.run([build / 'bin/fuzz', '-timeout=25', '-rss_limit_mb=3000', '-malloc_limit_mb=2048', fault], cwd=work, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=dict(os.environ, TARGET=reader, ASAN_OPTIONS=options))

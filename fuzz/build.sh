@@ -15,6 +15,6 @@ FUZZ_ROOT=$(dirname "$here") CC=$clang CFLAGS="-O1 -gline-tables-only -fno-omit-
 main=()
 if [ -n "${COVERAGE:-}" ]; then main=("$here/replay.c"); fi
 "$clang" -O1 -gline-tables-only -fno-omit-frame-pointer $last -I"$output/include/librz" -I"$output/include/librz/sdb" "$here/targets.c" "${main[@]}" \
-    "$here/../patches/rzweb_session_api.c" -Wl,--start-group "$output"/lib/librz_*.a -Wl,--end-group -pthread -ldl -lm -lrt -lutil -o "$output/bin/fuzz"
+    "$here/../patches/rzweb_session_api.c" "$output/full/rizin.o" -Wl,--start-group "$output/full/librz_plugins.a" "$output"/lib/librz_*.a -Wl,--end-group -pthread -ldl -lm -lrt -lutil -o "$output/bin/fuzz"
 "$clang" -O1 -gline-tables-only -fno-omit-frame-pointer ${last/,fuzzer/} -I"$output/include/librz" -I"$output/include/librz/sdb" "$here/ask.c" \
-    "$here/../patches/rzweb_session_api.c" -Wl,--start-group "$output"/lib/librz_*.a -Wl,--end-group -pthread -ldl -lm -lrt -lutil -o "$output/bin/ask"
+    "$here/../patches/rzweb_session_api.c" "$output/full/rizin.o" -Wl,--start-group "$output/full/librz_plugins.a" "$output"/lib/librz_*.a -Wl,--end-group -pthread -ldl -lm -lrt -lutil -o "$output/bin/ask"

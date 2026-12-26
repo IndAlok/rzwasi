@@ -11,6 +11,7 @@ import caches
 import documents
 import formats
 import kinds
+import plugins
 import records
 import shapes
 import windows
@@ -79,6 +80,9 @@ def generate(fixtures, companions, output, rizin):
         files = {**small(made, fixtures, companions), **shapes.generate(), **records.generate(), **windows.generate(), **caches.generate()}
     write(output / 'bin', files)
     write(output / 'file', files)
+    write(output / 'modules', files)
+    write(output / 'svd', plugins.devices())
+    write(output / 'rules', plugins.rules())
     write(output / 'pdb', {name: data for name, data in files.items() if name.endswith('.pdb')})
     write(output / 'contents', {'certificate': documents.certificate(), 'message': documents.message(), 'key': documents.key(), 'layout': documents.layout(),
                                 'fields': bytes.fromhex('0896011204746573741a03089601')})
@@ -91,6 +95,7 @@ def generate(fixtures, companions, output, rizin):
     # an entry of the dictionary has at most 64 bytes.
     names = sorted({name for name in ask(str(rizin)) if len(name) < 60})
     (output / 'line.dict').write_text(''.join('"' + re.sub(r'[^\w ./:-]', lambda c: f'\\x{ord(c[0]):02x}', f'{name}{end}') + '"\n' for name in names for end in ('', ' ')))
+    (output / 'modules.yar').write_text('\n'.join(plugins.modules().values()))
     (output / 'sample').write_bytes((fixtures / 'tiny').read_bytes())
 
 
