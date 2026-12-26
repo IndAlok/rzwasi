@@ -14,125 +14,85 @@ on:
         default: ''
 
 permissions:
-  contents: write
+  contents: read
 
-# Cancel superseded PR builds, but never interrupt a main-branch deploy.
+# a deploy of main is never cancelled.
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  build:
+  full:
+    uses: ./.github/workflows/package.yml
+    with:
+      variant: full
+      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.rizin_version }}
+
+  # without plugins every answer is the one of the official program.
+  stock:
+    uses: ./.github/workflows/package.yml
+    with:
+      variant: stock
+
+  publish:
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+    needs: [full, stock]
     runs-on: ubuntu-latest
-    
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      RIZIN_VERSION: ${{ needs.full.outputs.version }}
     steps:
       - uses: actions/checkout@v7
 
-      - name: Read VERSION file
-        id: read-version
-        run: echo "FILE_VERSION=$(cat VERSION | tr -d '\r\n')" >> $GITHUB_OUTPUT
-
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y python3-pip ninja-build
-          pip3 install meson
-
-      - name: Setup Emscripten
-        uses: mymindstorm/setup-emsdk@v16
-        with:
-          version: '3.1.50'
-          actions-cache-folder: 'emsdk-cache'
-
-      - name: Verify Emscripten
-        run: emcc --version
-
-      - name: Determine Version
-        id: version
-        run: |
-          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
-            echo "RIZIN_VERSION=${GITHUB_REF#refs/tags/v}" >> $GITHUB_ENV
-          elif [[ -n "${{ github.event.inputs.rizin_version }}" ]]; then
-            echo "RIZIN_VERSION=${{ github.event.inputs.rizin_version }}" >> $GITHUB_ENV
-          else
-            echo "RIZIN_VERSION=${{ steps.read-version.outputs.FILE_VERSION }}" >> $GITHUB_ENV
-          fi
-
-      - name: Build Rizin WASM
-        run: |
-          chmod +x build.sh
-          ./build.sh -v "$RIZIN_VERSION"
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: rizin-${{ env.RIZIN_VERSION }}-wasm
-          path: dist/
-          retention-days: 30
+          path: dist
+
+      - run: python3 verify_runtime.py dist "rizin-${RIZIN_VERSION}-wasm.zip"
+
+      - name: Prepare Nightly Archive
+        if: github.ref == 'refs/heads/main'
+        # another version, asked for by hand, is not the nightly one.
+        run: |
+          if [[ "$RIZIN_VERSION" == "$(tr -d '\r\n' < VERSION)" ]]; then
+            cp -- "rizin-${RIZIN_VERSION}-wasm.zip" rizin-nightly-wasm.zip
+          fi
 
       - name: Update Nightly Release
-        if: github.ref == 'refs/heads/main'
-        uses: softprops/action-gh-release@v3
+        if: github.ref == 'refs/heads/main' && hashFiles('rizin-nightly-wasm.zip') != ''
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
         with:
           name: Nightly Build
           tag_name: nightly
-          files: rizin-nightly-wasm.zip
+          files: |
+            rizin-nightly-wasm.zip
+            dist/rizin.js
+            dist/rizin.wasm
+            dist/VERSION
+            dist/manifest.json
+            dist/inventory.bin
+            dist/LICENSES.txt
+            session-abi.json
+          fail_on_unmatched_files: true
           prerelease: true
           replace_artifacts: true
           overwrite: true
 
-      # Push to gh-pages branch for jsDelivr CDN access
       - name: Deploy to gh-pages for CDN
         if: github.ref == 'refs/heads/main'
         run: |
-          cd dist
-          git init
-          git config user.name "GitHub Actions"
-          git config user.email "actions@github.com"
-          git add .
-          git commit -m "Deploy WASM files to gh-pages"
-          git push --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:gh-pages
+          python3 pages.py dist "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" |
+            tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
 
       - name: Create Versioned Release
         if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
         with:
           files: |
             rizin-*-wasm.zip
+            session-abi.json
           generate_release_notes: true
-
-  # Experimental (non-deploying yet)
-  build-jsdec:
-    runs-on: ubuntu-latest
-    continue-on-error: true
-
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Read VERSION file
-        id: read-version
-        run: echo "FILE_VERSION=$(cat VERSION | tr -d '\r\n')" >> $GITHUB_OUTPUT
-
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y python3-pip ninja-build
-          pip3 install meson
-
-      - name: Setup Emscripten
-        uses: mymindstorm/setup-emsdk@v16
-        with:
-          version: '3.1.50'
-          actions-cache-folder: 'emsdk-cache'
-
-      - name: Build Rizin WASM + jsdec
-        run: |
-          chmod +x build.sh
-          ENABLE_JSDEC=1 ./build.sh -v "${{ steps.read-version.outputs.FILE_VERSION }}"
-
-      - name: Upload jsdec artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: rizin-jsdec-wasm
-          path: dist/
-          retention-days: 14

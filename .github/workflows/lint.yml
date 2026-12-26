@@ -23,13 +23,12 @@ jobs:
       - name: Install shellcheck
         run: sudo apt-get update && sudo apt-get install -y shellcheck
 
-      # severity=error catches genuine bugs / parse errors without failing on
-      # the intentional style of these build scripts.
+      # a lower level fails on the style of these scripts.
       - name: Run shellcheck
-        run: shellcheck --severity=error build.sh setup.sh
+        run: shellcheck --severity=error build.sh setup.sh build-native-session.sh test-profile.sh test-plugins.sh
 
   python:
-    name: Python patches (syntax)
+    name: Python scripts
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -40,5 +39,11 @@ jobs:
         with:
           python-version: '3.x'
 
-      - name: Compile-check patch scripts
-        run: python -m py_compile patches/*.py
+      - name: Install meson, which unpacks the sources that rizin only names
+        run: pip install meson==1.7.0
+
+      - name: Compile-check
+        run: python -m py_compile *.py patches/*.py
+
+      - name: Test
+        run: python -m unittest

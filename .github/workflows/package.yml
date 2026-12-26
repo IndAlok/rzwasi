@@ -1,0 +1,115 @@
+name: Package
+
+on:
+  workflow_call:
+    inputs:
+      variant:
+        description: full or stock
+        type: string
+        required: true
+      version:
+        description: version of rizin or its tag, without it the one of the VERSION file
+        type: string
+        default: ''
+    outputs:
+      version:
+        value: ${{ jobs.package.outputs.version }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  package:
+    name: Build and compare
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Determine Version
+        id: version
+        env:
+          REQUESTED_RIZIN_VERSION: ${{ inputs.version }}
+          SUFFIX: ${{ inputs.variant == 'stock' && '-stock' || '' }}
+        run: |
+          pinned=$(tr -d '\r\n' < VERSION)
+          version=${REQUESTED_RIZIN_VERSION:-$pinned}
+          version=${version#v}
+          if [[ ! "$version" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]; then
+            echo "Invalid Rizin version" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "pinned=$pinned" >> "$GITHUB_OUTPUT"
+          echo "RIZIN_VERSION=$version" >> "$GITHUB_ENV"
+          echo "PACKAGE=rizin-$version$SUFFIX-wasm" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-pip ninja-build libllvm19 musl-tools autoconf automake libtool zlib1g-dev
+          pip3 install meson==1.7.0
+
+      - name: Setup Emscripten
+        uses: mymindstorm/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16
+        with:
+          version: '3.1.50'
+
+      - name: Build
+        run: ./build.sh -o dist -v "$RIZIN_VERSION" ${{ inputs.variant == 'stock' && '--stock' || '' }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Pack it again, with the same bytes
+        run: |
+          python3 verify_runtime.py dist "$RUNNER_TEMP/repacked.zip"
+          cmp "$PACKAGE.zip" "$RUNNER_TEMP/repacked.zip"
+
+      - name: Check the package on small programs
+        if: env.RIZIN_VERSION != steps.version.outputs.pinned
+        run: |
+          python3 fixtures.py samples
+          node smoke.cjs dist samples/tiny
+          node test-tools.cjs dist samples/tiny
+          node test-patches.cjs dist samples/tiny
+
+      - name: Compare with the same sources without patches
+        if: env.RIZIN_VERSION == steps.version.outputs.pinned
+        run: |
+          ./build.sh --native -o reference
+          python3 verify_runtime.py dist --check-sources
+          CC=musl-gcc ./build-native-session.sh reference
+          ./test-profile.sh reference/bin/rizin dist reports
+          python3 verify_runtime.py dist "$PACKAGE.zip" --inventory reports/inventory.json
+
+      - name: Compare the plugins
+        if: inputs.variant == 'full' && env.RIZIN_VERSION == steps.version.outputs.pinned
+        run: ./test-plugins.sh reference dist reports
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && hashFiles('reports/matrix.jsonl') != '' }}
+        with:
+          name: ${{ env.PACKAGE }}-comparison
+          path: |
+            reports/*.jsonl
+            reports/*.json
+            reports/*.csv
+            reports/*.log
+            reports/patches.txt
+            reports/changes.txt
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && hashFiles('dist/manifest.json') != '' }}
+        with:
+          name: ${{ env.PACKAGE }}
+          path: dist/
+          retention-days: 14
