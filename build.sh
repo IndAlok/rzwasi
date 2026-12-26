@@ -200,7 +200,7 @@ if [ -n "$NATIVE" ]; then
         ln -sfn ../share "$OUTPUT_DIR/full/share"
         for tool in rizin rz-bin rz-asm rz-hash rz-diff rz-find rz-ax; do cp "build/binrz/$tool/$tool" "$OUTPUT_DIR/full/bin/"; done
         cp build/plugins/{librz_plugins.a,rizin.o} "$OUTPUT_DIR/full/"
-        python3 "${SCRIPT_DIR}/build_plugins.py" data build "$OUTPUT_DIR/share/rizin"
+        if [ -d build/plugins/programs ]; then mkdir -p "$OUTPUT_DIR/share/rizin/plugins" && cp build/plugins/programs/* "$OUTPUT_DIR/share/rizin/plugins/"; fi
     fi
     print_success "Native programs: ${OUTPUT_DIR}"
     exit 0
@@ -220,7 +220,7 @@ ranlib = 'emranlib'
 
 [built-in options]
 c_args = ['-O2', '-DHAVE_PTY=0', '-DHAVE_FORK=0', '-D__EMSCRIPTEN__=1']
-c_link_args = ['-sALLOW_MEMORY_GROWTH=1', '-sINITIAL_MEMORY=67108864', '-sMAXIMUM_MEMORY=4294967296', '-sTOTAL_STACK=8388608', '-sERROR_ON_UNDEFINED_SYMBOLS=1', '-sPRINTF_LONG_DOUBLE=1', '-sEMULATE_FUNCTION_POINTER_CASTS=1', '-sMODULARIZE=0', '-sEXPORT_ES6=0', '-sEXPORTED_RUNTIME_METHODS=FS,callMain,ccall,cwrap,setValue,getValue', '-sEXPORTED_FUNCTIONS=_main,_malloc,_free', '-sINVOKE_RUN=0', '-sFORCE_FILESYSTEM=1', '-sEXIT_RUNTIME=0', '-sASSERTIONS=0', '-sBINARYEN_EXTRA_PASSES=--simplify-globals,--precompute,--optimize-instructions,--vacuum,--memory-packing', '--js-library=@DIRNAME@/rzweb_mmap.js']
+c_link_args = ['-sALLOW_MEMORY_GROWTH=1', '-sINITIAL_MEMORY=67108864', '-sMAXIMUM_MEMORY=4294967296', '-sTOTAL_STACK=8388608', '-sERROR_ON_UNDEFINED_SYMBOLS=1', '-sEMULATE_FUNCTION_POINTER_CASTS=1', '-sMODULARIZE=0', '-sEXPORT_ES6=0', '-sEXPORTED_RUNTIME_METHODS=FS,callMain,ccall,cwrap,setValue,getValue', '-sEXPORTED_FUNCTIONS=_main,_malloc,_free', '-sINVOKE_RUN=0', '-sFORCE_FILESYSTEM=1', '-sEXIT_RUNTIME=0', '-sASSERTIONS=0', '-sBINARYEN_EXTRA_PASSES=--simplify-globals,--precompute,--optimize-instructions,--vacuum,--memory-packing', '--js-library=@DIRNAME@/rzweb_mmap.js']
 
 [host_machine]
 system = 'emscripten'
