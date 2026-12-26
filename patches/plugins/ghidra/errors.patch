@@ -1,0 +1,396 @@
+diff --git a/src/RizinArchitecture.cpp b/src/RizinArchitecture.cpp
+index bb7a466..c6f5bf2 100644
+--- a/src/RizinArchitecture.cpp
++++ b/src/RizinArchitecture.cpp
+@@ -41,7 +41,7 @@ std::string FilenameFromCore(RzCore *core)
+ }
+ 
+ RizinArchitecture::RizinArchitecture(RzCore *core, const std::string &sleigh_id)
+-	: SleighArchitecture(FilenameFromCore(core), sleigh_id.empty() ? SleighIdFromCore(core) : sleigh_id, &std::cout),
++	: SleighArchitecture(FilenameFromCore(core), sleigh_id.empty() ? SleighIdFromCore(core) : sleigh_id, &std::cerr),
+ 	coreMutex(core)
+ {
+ }
+diff --git a/src/analysis_ghidra.cpp b/src/analysis_ghidra.cpp
+index 293816e..503e649 100644
+--- a/src/analysis_ghidra.cpp
++++ b/src/analysis_ghidra.cpp
+@@ -12,6 +12,7 @@
+ #include <limits>
+ #include "SleighAsm.h"
+ #include "SleighAnalysisValue.h"
++#include "rz_ghidra_internal.h"
+ 
+ #define EANALYSIS(e) ((RzAnalysis *)(esil->panalysis))
+ 
+@@ -34,9 +35,9 @@ static bool setup_sleigh(RzAnalysis *analysis)
+ 	{
+ 		sanalysis.init(cpu, rz_analysis_get_bits(analysis), rz_analysis_is_big_endian_set(analysis), SleighAsm::getConfig(analysis));
+ 	}
+-	catch(const LowlevelError &e)
++	catch(...)
+ 	{
+-		std::cerr << "SleighInit " << e.explain << std::endl;
++		std::cerr << "SleighInit " << WhatWasThrown() << std::endl;
+ 		return false;
+ 	}
+ 	return true;
+@@ -1633,7 +1634,7 @@ static int sleigh_op(RzAnalysis *a, RzAnalysisOp *analysis_op, ut64 addr, const
+ 
+ 		return analysis_op->size;
+ 	}
+-	catch(const LowlevelError &e)
++	catch(...)
+ 	{
+ 		return 0;
+ 	}
+@@ -1663,7 +1664,7 @@ static int get_reg_type(const std::string &name)
+ 	auto p = sanalysis.reg_mapping.cbegin();
+ 	for(; p != sanalysis.reg_mapping.cend() && p->second != name; ++p) {}
+ 	if(p == sanalysis.reg_mapping.cend())
+-		throw LowlevelError("get_reg_type: reg doesn't exist.");
++		return RZ_REG_TYPE_ANY;
+ 
+ 	const std::string &group = sanalysis.reg_group[p->first];
+ 
+@@ -1802,6 +1803,7 @@ static void append_hardcoded_regs(std::stringstream &buf, const std::string &arc
+ }
+ 
+ static char *get_reg_profile(RzAnalysis *analysis)
++try
+ {
+ 	if(!setup_sleigh(analysis))
+ 		return NULL;
+@@ -1867,6 +1869,11 @@ static char *get_reg_profile(RzAnalysis *analysis)
+ 	// fprintf(stderr, "%s\n", res.c_str());
+ 	return strdup(res.c_str());
+ }
++catch(...)
++{
++	std::cerr << "SleighInit " << WhatWasThrown() << std::endl;
++	return NULL;
++}
+ 
+ #define ERR(x)                \
+ 	if(esil->config->verbose) \
+@@ -2775,8 +2782,7 @@ static bool sleigh_esil_reg_num(RzAnalysisEsil *esil)
+ 		}
+ 		else
+ 		{
+-			rz_analysis_esil_get_parm(esil, name, &i);
+-			ret = rz_analysis_esil_pushnum(esil, i);
++			ret = rz_analysis_esil_get_parm(esil, name, &i) && rz_analysis_esil_pushnum(esil, i);
+ 		}
+ 
+ 		rz_mem_free(name);
+diff --git a/src/asm_ghidra.cpp b/src/asm_ghidra.cpp
+index 8014746..59b4593 100644
+--- a/src/asm_ghidra.cpp
++++ b/src/asm_ghidra.cpp
+@@ -28,9 +28,9 @@ static int disassemble(const RzAsm *a, RzAsmOp *op, const ut8 *buf, int len)
+ 		r = sasm.disassemble(op, rz_asm_get_pc(a), buf, len);
+ #ifndef DEBUG_EXCEPTIONS
+ 	}
+-	catch(const LowlevelError &e)
++	catch(...)
+ 	{
+-		rz_strbuf_set(&op->buf_asm, e.explain.c_str());
++		rz_strbuf_set(&op->buf_asm, WhatWasThrown().c_str());
+ 		r = 1;
+ 	}
+ #endif
+diff --git a/src/core_ghidra.cpp b/src/core_ghidra.cpp
+index 94a05b5..483f5c2 100644
+--- a/src/core_ghidra.cpp
++++ b/src/core_ghidra.cpp
+@@ -22,7 +22,9 @@
+ #include <rz_core.h>
+ 
+ #include <vector>
++#include <functional>
+ #include <mutex>
++#include <new>
+ 
+ using namespace ghidra;
+ 
+@@ -199,6 +201,47 @@ class Stoppable
+ 		}
+ };
+ 
++#ifdef __EMSCRIPTEN__
++#include <emscripten/heap.h>
++
++// malloc ends the session when memory is short. what this one throws can be caught.
++void *operator new(size_t size)
++{
++	void *block = emscripten_builtin_malloc(size ? size : 1);
++	if(!block)
++		throw std::bad_alloc();
++	return block;
++}
++#endif
++
++std::string WhatWasThrown()
++{
++	try
++	{
++		throw;
++	}
++	catch(const Stopped &)
++	{
++		return "stopped";
++	}
++	catch(const LowlevelError &error)
++	{
++		return error.explain;
++	}
++	catch(const DecoderError &error)
++	{
++		return error.explain;
++	}
++	catch(const std::bad_alloc &)
++	{
++		return "not enough memory";
++	}
++	catch(const std::exception &error)
++	{
++		return error.what();
++	}
++}
++
+ enum class DecompileMode { DEFAULT, XML, DEBUG_XML, OFFSET, STATEMENTS, JSON };
+ 
+ //#define DEBUG_EXCEPTIONS
+@@ -260,15 +303,10 @@ static void Decompile(RzCore *core, ut64 addr, DecompileMode mode, std::stringst
+ 		res = action->perform(*func);
+ #ifndef DEBUG_EXCEPTIONS
+ 	}
+-	catch(const LowlevelError &error)
++	catch(...)
+ 	{
+ 		arch.getCore()->sleepEndForce();
+-		throw error;
+-	}
+-	catch(const Stopped &)
+-	{
+-		arch.getCore()->sleepEndForce();
+-		throw LowlevelError("stopped");
++		throw;
+ 	}
+ #endif
+ 	arch.getCore()->sleepEnd();
+@@ -342,9 +380,9 @@ RZ_API RzAnnotatedCode *rz_ghidra_decompile_annotated_code(RzCore *core, ut64 ad
+ 		return code;
+ #ifndef DEBUG_EXCEPTIONS
+ 	}
+-	catch(const LowlevelError &error)
++	catch(...)
+ 	{
+-		std::string s = "Ghidra Decompiler Error: " + error.explain;
++		std::string s = "Ghidra Decompiler Error: " + WhatWasThrown();
+ 		char *err = strdup (s.c_str());
+  		code = rz_annotated_code_new(err);
+ 		// Push an annotation with: range = full string, type = error
+@@ -354,7 +392,7 @@ RZ_API RzAnnotatedCode *rz_ghidra_decompile_annotated_code(RzCore *core, ut64 ad
+ #endif
+ }
+ 
+-static void DecompileCmd(RzCore *core, DecompileMode mode)
++static RzCmdStatus DecompileCmd(RzCore *core, DecompileMode mode)
+ {
+ 	DecompilerLock lock(core);
+ 
+@@ -391,16 +429,17 @@ static void DecompileCmd(RzCore *core, DecompileMode mode)
+ 				break;
+ 		}
+ 		rz_annotated_code_free(code);
++		return RZ_CMD_STATUS_OK;
+ #ifndef DEBUG_EXCEPTIONS
+ 	}
+-	catch(const LowlevelError &error)
++	catch(...)
+ 	{
+-		std::string s = "Ghidra Decompiler Error: " + error.explain;
++		std::string s = "Ghidra Decompiler Error: " + WhatWasThrown();
+ 		if(mode == DecompileMode::JSON)
+ 		{
+ 			PJ *pj = pj_new ();
+ 			if(!pj)
+-				return;
++				return RZ_CMD_STATUS_ERROR;
+ 			pj_o(pj);
+ 			pj_k(pj, "errors");
+ 			pj_a(pj);
+@@ -412,6 +451,7 @@ static void DecompileCmd(RzCore *core, DecompileMode mode)
+ 		}
+ 		else
+ 			eprintf("%s\n", s.c_str());
++		return RZ_CMD_STATUS_ERROR;
+ 	}
+ #endif
+ }
+@@ -531,6 +571,7 @@ class PcodeRawOut : public PcodeEmit
+ 
+ static void Disassemble(RzCore *core, ut64 ops)
+ {
++	DecompilerLock lock(core);
+ 	if(!ops)
+ 		ops = 10; // random default value
+ 
+@@ -583,19 +624,13 @@ static void ListSleighLangs(RzCore *core)
+ static void PrintAutoSleighLang(RzCore *core)
+ {
+ 	DecompilerLock lock(core);
+-	try
+-	{
+-		auto id = SleighIdFromCore(core);
+-		rz_cons_printf(core->cons, "%s\n", id.c_str());
+-	}
+-	catch(LowlevelError &e)
+-	{
+-		eprintf("%s\n", e.explain.c_str());
+-	}
++	auto id = SleighIdFromCore(core);
++	rz_cons_printf(core->cons, "%s\n", id.c_str());
+ }
+ 
+ static void EnablePlugin(RzCore *core)
+ {
++	DecompilerLock lock(core);
+ 	auto id = SleighIdFromCore(core);
+ 	rz_config_set(core->config, "ghidra.lang", id.c_str());
+ 	rz_config_set(core->config, "asm.arch", "ghidra");
+@@ -643,6 +678,20 @@ static void SetInitialSleighHome(RzConfig *cfg)
+ 	rz_mem_free (homepath);
+ }
+ 
++static RzCmdStatus Try(const std::function<void()> &run)
++{
++	try
++	{
++		run();
++		return RZ_CMD_STATUS_OK;
++	}
++	catch(...)
++	{
++		eprintf("%s\n", WhatWasThrown().c_str());
++		return RZ_CMD_STATUS_ERROR;
++	}
++}
++
+ #define with(T, ...) ([]{ T ${}; __VA_ARGS__; return $; }())
+ 
+ static const RzCmdDescArg args_none[] = {{}};
+@@ -675,8 +724,7 @@ static const RzCmdDescHelp pdg_help = with(RzCmdDescHelp,
+ );
+ 
+ static RzCmdStatus pdg_handler(RzCore *core, int argc, const char **argv) {
+-	DecompileCmd(core, DecompileMode::DEFAULT);
+-	return RZ_CMD_STATUS_OK;
++	return DecompileCmd(core, DecompileMode::DEFAULT);
+ }
+ 
+ static const RzCmdDescHelp pdgd_help = with(RzCmdDescHelp,
+@@ -685,8 +733,7 @@ static const RzCmdDescHelp pdgd_help = with(RzCmdDescHelp,
+ );
+ 
+ static RzCmdStatus pdgd_handler(RzCore *core, int argc, const char **argv) {
+-	DecompileCmd(core, DecompileMode::DEBUG_XML);
+-	return RZ_CMD_STATUS_OK;
++	return DecompileCmd(core, DecompileMode::DEBUG_XML);
+ }
+ 
+ static const RzCmdDescHelp pdgx_help = with(RzCmdDescHelp,
+@@ -695,8 +742,7 @@ static const RzCmdDescHelp pdgx_help = with(RzCmdDescHelp,
+ );
+ 
+ static RzCmdStatus pdgx_handler(RzCore *core, int argc, const char **argv) {
+-	DecompileCmd(core, DecompileMode::XML);
+-	return RZ_CMD_STATUS_OK;
++	return DecompileCmd(core, DecompileMode::XML);
+ }
+ 
+ static const RzCmdDescHelp pdgj_help = with(RzCmdDescHelp,
+@@ -705,8 +751,7 @@ static const RzCmdDescHelp pdgj_help = with(RzCmdDescHelp,
+ );
+ 
+ static RzCmdStatus pdgj_handler(RzCore *core, int argc, const char **argv) {
+-	DecompileCmd(core, DecompileMode::JSON);
+-	return RZ_CMD_STATUS_OK;
++	return DecompileCmd(core, DecompileMode::JSON);
+ }
+ 
+ static const RzCmdDescHelp pdgo_help = with(RzCmdDescHelp,
+@@ -715,8 +760,7 @@ static const RzCmdDescHelp pdgo_help = with(RzCmdDescHelp,
+ );
+ 
+ static RzCmdStatus pdgo_handler(RzCore *core, int argc, const char **argv) {
+-	DecompileCmd(core, DecompileMode::OFFSET);
+-	return RZ_CMD_STATUS_OK;
++	return DecompileCmd(core, DecompileMode::OFFSET);
+ }
+ 
+ static const RzCmdDescHelp pdgs_help = with(RzCmdDescHelp,
+@@ -725,8 +769,7 @@ static const RzCmdDescHelp pdgs_help = with(RzCmdDescHelp,
+ );
+ 
+ static RzCmdStatus pdgs_handler(RzCore *core, int argc, const char **argv) {
+-	ListSleighLangs(core);
+-	return RZ_CMD_STATUS_OK;
++	return Try([&] { ListSleighLangs(core); });
+ }
+ 
+ static const RzCmdDescHelp pdgss_help = with(RzCmdDescHelp,
+@@ -735,8 +778,7 @@ static const RzCmdDescHelp pdgss_help = with(RzCmdDescHelp,
+ );
+ 
+ static RzCmdStatus pdgss_handler(RzCore *core, int argc, const char **argv) {
+-	PrintAutoSleighLang(core);
+-	return RZ_CMD_STATUS_OK;
++	return Try([&] { PrintAutoSleighLang(core); });
+ }
+ 
+ static const RzCmdDescArg pdgsd_args[] = {
+@@ -755,8 +797,7 @@ static const RzCmdDescHelp pdgsd_help = with(RzCmdDescHelp,
+ 
+ static RzCmdStatus pdgsd_handler(RzCore *core, int argc, const char **argv) {
+ 	ut64 ops = argc > 1 ? (ut64)strtoull(argv[1], nullptr, 0) : 0;
+-	Disassemble(core, ops);
+-	return RZ_CMD_STATUS_OK;
++	return Try([&] { Disassemble(core, ops); });
+ }
+ 
+ static const RzCmdDescHelp pdga_help = with(RzCmdDescHelp,
+@@ -765,8 +806,7 @@ static const RzCmdDescHelp pdga_help = with(RzCmdDescHelp,
+ );
+ 
+ static RzCmdStatus pdga_handler(RzCore *core, int argc, const char **argv) {
+-	EnablePlugin(core);
+-	return RZ_CMD_STATUS_OK;
++	return Try([&] { EnablePlugin(core); });
+ }
+ 
+ static const RzCmdDescHelp pdgstar_help = with(RzCmdDescHelp,
+@@ -775,8 +815,7 @@ static const RzCmdDescHelp pdgstar_help = with(RzCmdDescHelp,
+ );
+ 
+ static RzCmdStatus pdgstar_handler(RzCore *core, int argc, const char **argv) {
+-	DecompileCmd(core, DecompileMode::STATEMENTS);
+-	return RZ_CMD_STATUS_OK;
++	return DecompileCmd(core, DecompileMode::STATEMENTS);
+ }
+ 
+ void rz_ghidra_lib_init(void)
+diff --git a/src/rz_ghidra_internal.h b/src/rz_ghidra_internal.h
+index 5cb0672..88cc9c7 100644
+--- a/src/rz_ghidra_internal.h
++++ b/src/rz_ghidra_internal.h
+@@ -10,6 +10,8 @@ void rz_ghidra_lib_init(void);
+ void rz_ghidra_lib_fini(void);
+ // the descriptions that lie in the share folder of rizin, empty without any.
+ std::string SharedSleighHome();
++// the text of what was thrown, only inside of catch.
++std::string WhatWasThrown();
+ 
+ #endif
+ 

@@ -93,6 +93,24 @@ jobs:
           ./test-profile.sh reference/bin/rizin dist reports
           python3 verify_runtime.py dist "$PACKAGE.zip" --inventory reports/inventory.json
 
+      - name: Compare the tests of rz-ghidra
+        if: inputs.variant == 'full' && env.RIZIN_VERSION == steps.version.outputs.pinned
+        env:
+          RZWEB_WASM_DIR: ${{ github.workspace }}/dist
+          DRIVER: ${{ github.workspace }}/reference/full/bin/rzweb-native-session
+          TESTBINS: 5cbc0b867ecdd1d60939e7fef58be2f036b13f46
+        run: |
+          tests=$(realpath .plugins-src/rz-ghidra-*/test)
+          git init -q "$tests/rizin-testbins"
+          cd "$tests/rizin-testbins"
+          git remote add origin https://github.com/rizinorg/rizin-testbins
+          git fetch -q --depth 1 --filter=blob:none origin "$TESTBINS"
+          # only the programs that the tests name.
+          grep -h '^FILE=rizin-testbins' ../db/extras/* | sed 's/^FILE=rizin-testbins//' | sort -u | git sparse-checkout set --no-cone --stdin
+          git checkout -q FETCH_HEAD
+          cd "$GITHUB_WORKSPACE"
+          python3 test-ghidra.py reports/ghidra-tests tests "$tests"
+
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() && hashFiles('reports/matrix.jsonl') != '' }}
         with:

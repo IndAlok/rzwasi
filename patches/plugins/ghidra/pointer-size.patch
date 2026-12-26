@@ -1,0 +1,116 @@
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/fspec.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/fspec.cc
+index d87eb2f..25c1fe9 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/fspec.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/fspec.cc
+@@ -2114,7 +2114,7 @@ const string FspecSpace::NAME = "fspec";
+ /// \param t is the associated processor translator
+ /// \param ind is the index associated with the space
+ FspecSpace::FspecSpace(AddrSpaceManager *m,const Translate *t,int4 ind)
+-  : AddrSpace(m,t,IPTR_FSPEC,NAME,false,sizeof(void *),1,ind,0,1,1)
++  : AddrSpace(m,t,IPTR_FSPEC,NAME,false,HOST_POINTER_SIZE,1,ind,0,1,1)
+ {
+   clearFlags(heritaged|does_deadcode|big_endian);
+   if (HOST_ENDIAN==1)		// Endianness always set by host
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/funcdata_varnode.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/funcdata_varnode.cc
+index 2232a82..a19a859 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/funcdata_varnode.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/funcdata_varnode.cc
+@@ -176,9 +176,9 @@ Varnode *Funcdata::newVarnode(int4 s,const Address &m,Datatype *ct)
+ Varnode *Funcdata::newVarnodeIop(PcodeOp *op)
+ 
+ {
+-  Datatype *ct = glb->types->getBase(sizeof(op),TYPE_UNKNOWN);
++  Datatype *ct = glb->types->getBase(HOST_POINTER_SIZE,TYPE_UNKNOWN);
+   AddrSpace *cspc = glb->getIopSpace();
+-  Varnode *vn = vbank.create(sizeof(op),Address(cspc,(uintb)(uintp)op),ct);
++  Varnode *vn = vbank.create(HOST_POINTER_SIZE,Address(cspc,(uintb)(uintp)op),ct);
+   assignHigh(vn);
+   return vn;
+ }
+@@ -190,9 +190,9 @@ Varnode *Funcdata::newVarnodeIop(PcodeOp *op)
+ Varnode *Funcdata::newVarnodeSpace(AddrSpace *spc)
+ 
+ {
+-  Datatype *ct = glb->types->getBase(sizeof(spc),TYPE_UNKNOWN);
++  Datatype *ct = glb->types->getBase(HOST_POINTER_SIZE,TYPE_UNKNOWN);
+ 
+-  Varnode *vn = vbank.create(sizeof(spc),glb->createConstFromSpace(spc),ct);
++  Varnode *vn = vbank.create(HOST_POINTER_SIZE,glb->createConstFromSpace(spc),ct);
+   assignHigh(vn);
+   return vn;
+ }
+@@ -205,10 +205,10 @@ Varnode *Funcdata::newVarnodeSpace(AddrSpace *spc)
+ Varnode *Funcdata::newVarnodeCallSpecs(FuncCallSpecs *fc)
+ 
+ {
+-  Datatype *ct = glb->types->getBase(sizeof(fc),TYPE_UNKNOWN);
++  Datatype *ct = glb->types->getBase(HOST_POINTER_SIZE,TYPE_UNKNOWN);
+ 
+   AddrSpace *cspc = glb->getFspecSpace();
+-  Varnode *vn = vbank.create(sizeof(fc),Address(cspc,(uintb)(uintp)fc),ct);
++  Varnode *vn = vbank.create(HOST_POINTER_SIZE,Address(cspc,(uintb)(uintp)fc),ct);
+   assignHigh(vn);
+   return vn;
+ }
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/op.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/op.cc
+index c60abf9..1f9fda2 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/op.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/op.cc
+@@ -31,7 +31,7 @@ const string IopSpace::NAME = "iop";
+ /// \param t is the associated processor translator
+ /// \param ind is the associated index
+ IopSpace::IopSpace(AddrSpaceManager *m,const Translate *t,int4 ind)
+-  : AddrSpace(m,t,IPTR_IOP,NAME,false,sizeof(void *),1,ind,0,1,1)
++  : AddrSpace(m,t,IPTR_IOP,NAME,false,HOST_POINTER_SIZE,1,ind,0,1,1)
+ {
+   clearFlags(heritaged|does_deadcode|big_endian);
+   if (HOST_ENDIAN==1)		// Endianness always set to host
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/pcoderaw.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/pcoderaw.cc
+index 58d50ac..49b0886 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/pcoderaw.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/pcoderaw.cc
+@@ -112,7 +112,7 @@ OpCode PcodeOpRaw::decode(Decoder &decoder,int4 isize,VarnodeData *invar,Varnode
+       decoder.openElement();
+       invar[i].space = decoder.getAddrSpaceManager()->getConstantSpace();
+       invar[i].offset = (uintb)(uintp)decoder.readSpace(ATTRIB_NAME);
+-      invar[i].size = sizeof(void *);
++      invar[i].size = HOST_POINTER_SIZE;
+       decoder.closeElement(subId);
+     }
+     else
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/sleigh.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/sleigh.cc
+index 320416f..5d448cc 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/sleigh.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/sleigh.cc
+@@ -242,7 +242,7 @@ void SleighBuilder::dump(OpTpl *op)
+       AddrSpace *spc = generatePointer(vn,loadvars[1]);
+       loadvars[0].space = const_space;
+       loadvars[0].offset = (uintb)(uintp)spc;
+-      loadvars[0].size = sizeof(spc);
++      loadvars[0].size = HOST_POINTER_SIZE;
+       if (vn->getOffset().getSelect() == ConstTpl::v_offset_plus)
+ 	generatePointerAdd(load_op, vn);
+     }
+@@ -271,7 +271,7 @@ void SleighBuilder::dump(OpTpl *op)
+       AddrSpace *spc = generatePointer(outvn,storevars[1]); // pointer
+       storevars[0].space = const_space;
+       storevars[0].offset = (uintb)(uintp)spc; // space in which to store
+-      storevars[0].size = sizeof(spc);
++      storevars[0].size = HOST_POINTER_SIZE;
+       if (outvn->getOffset().getSelect() == ConstTpl::v_offset_plus)
+ 	generatePointerAdd(store_op,outvn);
+     }
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/space.hh b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/space.hh
+index bc88fcd..ffa30a1 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/space.hh
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/space.hh
+@@ -37,6 +37,9 @@ enum spacetype {
+   IPTR_JOIN = 6		       ///< Special virtual space to represent split variables
+ };
+ 
++/// \brief Size of a constant that holds a pointer of the host. The same on hosts of 32 bits
++const int4 HOST_POINTER_SIZE = 8;
++
+ class AddrSpace;
+ class AddrSpaceManager;
+ struct VarnodeData;
