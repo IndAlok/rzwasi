@@ -2361,6 +2361,42 @@ const checks = {
     assert.equal(rz.text('tsc node'), list);
     rz.text('o--');
   },
+  'whole-texts'(rz) {
+    const texts = ['größe — 名前 wk', 'naïve café 12 €', 'emoji 🚲 bike', '“quoted” → done…', 'Привет мир', '日本語テキスト', 'plain ascii text'];
+    const wide = (text, method) => Buffer.concat([...text].map((sign) => { const unit = Buffer.alloc(4); unit[method](sign.codePointAt(0)); return unit; }));
+    const encodings = {
+      utf8: ['', (text) => Buffer.from(text)],
+      utf16le: ['u', (text) => Buffer.from(text, 'utf16le')],
+      utf16be: ['ub', (text) => Buffer.from(text, 'utf16le').swap16()],
+      utf32le: ['U', (text) => wide(text, 'writeUInt32LE')],
+      utf32be: ['Ub', (text) => wide(text, 'writeUInt32BE')],
+    };
+    for (const [name, [prefix, encode]] of Object.entries(encodings)) {
+      const parts = [Buffer.alloc(64)], places = [];
+      let end = 64;
+      texts.forEach((text, i) => {
+        // lea rdi, [rip + text]
+        parts[0].set([0x48, 0x8d, 0x3d], i * 7);
+        parts[0].writeInt32LE(end - (i + 1) * 7, i * 7 + 3);
+        const bytes = encode(text + '\0'), size = Math.ceil(bytes.length / 4) * 4;
+        parts.push(bytes, Buffer.alloc(size - bytes.length));
+        places.push(end);
+        end += size;
+      });
+      rz.open('/texts.' + name, Buffer.concat(parts));
+      rz.text('e asm.arch=x86; e asm.bits=64');
+      const found = JSON.parse(rz.text('izzj'));
+      assert.deepEqual(found.map(({ string }) => string), texts, name);
+      texts.forEach((text, i) => {
+        // ascii in big endian reads the same in little endian one byte later.
+        if (i < texts.length - 1) assert.deepEqual([found[i].paddr, found[i].type], [places[i], name], text);
+        assert.equal(rz.text('ps @ ' + places[i]), text + '\n', name);
+        assert.equal(JSON.parse(rz.text('psj @ ' + places[i])).string, text, name);
+        const [, type, shown] = /; (\w*)"(.*)"/.exec(rz.text('pd 1 @ ' + i * 7)) ?? [];
+        assert.deepEqual([type, shown], [i === texts.length - 1 && name === 'utf8' ? '' : prefix, text], name);
+      });
+    }
+  },
   'heap-dumps'(rz) {
     // the memory of glibc 2.31: the arena at 0x10000, its heap at 0x20000 with two chunks that wait for a thread, and the heap of a thread at 0x30000.
     const bytes = (size, words) => {
