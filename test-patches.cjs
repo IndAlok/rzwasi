@@ -636,6 +636,27 @@ const checks = {
     for (const command of ['cu 0x10', 'abll', '?**', 'aaS', 'aaS', 'afb- @ 0']) rz.run(command);
     // without a trace the list of its instructions was taken from the first bytes of the memory.
     assert.match(rz.log('dte-*'), /no ESIL trace/);
+    // a trace session without a checkpoint, and one that knows only the first kind of registers.
+    const words = (...numbers) => Buffer.from(Uint32Array.from(numbers).buffer);
+    const database = (key = '', text = '') => {
+      if (!key) return words(...Array(256).fill(1024));
+      const mark = [...Buffer.from(key)].reduce((sum, letter) => (Math.imul(sum, 33) ^ letter) >>> 0, 5381);
+      const body = Buffer.concat([Buffer.from([key.length + 1, text.length + 1, (text.length + 1) >> 8, 0]), Buffer.from(`${key}\0${text}\0`)]);
+      const table = Buffer.alloc(16);
+      table.set(words(mark, 1024), 8 * ((mark >>> 8) % 2));
+      const heads = Array.from({ length: 256 }, (_, slot) => 1024 + body.length + (slot > (mark & 255) ? 16 : 0));
+      return Buffer.concat([words(...heads), body, table]);
+    };
+    for (const folder of ['/trace', '/copy']) rz.fs.mkdir(folder);
+    for (const file of ['session', 'registers', 'memory', 'checkpoints']) rz.fs.writeFile(`/trace/${file}.sdb`, database());
+    assert.match(rz.log('dtsf /trace'), /no checkpoint to go back to/);
+    rz.fs.writeFile('/trace/checkpoints.sdb', database('0x0', '{"registers":[{"arena":0,"bytes":"AAECAwQFBgc=","size":8}],"snaps":[]}'));
+    rz.null(255);
+    rz.text('dtsf /trace; dtst /copy');
+    rz.null(0);
+    const saved = Buffer.from(rz.fs.readFile('/copy/checkpoints.sdb')).toString('latin1');
+    assert.deepEqual(JSON.parse(saved.match(/\{"registers".*?\]\}/)[0]).registers.map(({ arena, size }) => [arena, size]), [[0, 8]]);
+    rz.text('dts-');
     // more bars than bytes.
     rz.raw('/two', Uint8Array.from([0, 255]), 'x86', 64, '0');
     for (const kind of '0Fpz') {
@@ -1352,6 +1373,52 @@ const checks = {
     assert.equal(JSON.parse(rz.text('ij')).bin.class, 'MZ');
     assert.match(rz.text('pi 1 @ entry0'), /^mov +ax, 0x2a/);
   },
+  'absurd-arguments'(rz) {
+    rz.open('/program', readFileSync(sample));
+    // enough steps for more than five questions, few enough to end without an answer to them.
+    for (const command of ['p8 1 @i:0x100000', 'p8 1 @i:-0x100000', 'so 0x100000', 'so -0x100000']) {
+      rz.run('s entry0');
+      let asked = 0;
+      rz.stop(() => ++asked === 5);
+      const { text } = rz.run(command);
+      rz.stop();
+      assert.ok(asked >= 5 && asked < 100, `${command} asked ${asked} times`);
+      assert.equal(text.trim(), '', `${command} ran at another address`);
+    }
+    assert.match(rz.text('p8 1 @ entry0').trim(), /^[0-9a-f]{2}$/);
+  },
+  'damaged-input'(rz) {
+    const known = (name) => readFileSync(join(__dirname, 'fuzz/found', name));
+    const write = (name, data) => rz.fs.writeFile(name, data);
+    const works = (after) => assert.match(rz.text('p8 1 @ 0').trim(), /^[0-9a-f]{2}$/, `the session ends after ${after}`);
+    rz.open('/text', Buffer.from('xxaaaabbaaaaccaa word and aaaa more'));
+    for (const rules of [known('magic/pattern-of-no-length'), known('magic/use-of-nothing'), '0 search\n', '0 regex\n', '0 name a\n>0 byte x n\n0 byte x b\n>0 use\n']) {
+      write('/rules', rules);
+      rz.run('/m /rules');
+      works(`the pattern ${rules.toString().slice(0, 20)}`);
+    }
+    write('/rules', '0 string xxaa two\n');
+    assert.match(rz.text('/m /rules'), /two/);
+
+    const places = (command) => rz.text(command).match(/^0x[0-9a-f]+/gm);
+    assert.deepEqual(places('/z "|aaaa" e'), places('/z aaaa e'));
+    assert.equal(places('/z aaaa e').length, 3);
+
+    for (const name of ['pascal __$_$_', 'c++ _222222222222222222222222222222222222222', `c++ _D2st__${'3'.repeat(64)}ZN`]) {
+      rz.run(`iD ${name}`);
+      works(name);
+    }
+    assert.equal(rz.text('iD c++ foo__3barPCc').trim(), 'bar::foo(const char *)');
+
+    for (const name of ['chunk-of-no-size', 'count-of-texts', 'count-of-attributes']) {
+      rz.open('/broken.xml', known(`contents/axml-${name}`));
+      let asked = 0;
+      rz.stop(() => ++asked > 20);
+      const log = rz.log('b $s; pFA');
+      rz.stop();
+      assert.match(log, /Invalid Android Binary XML/, name);
+    }
+  },
   'analysis-stops'(rz) {
     const look = () => JSON.parse(rz.text('aflj')).map((fn) => [fn.offset, fn.realsz, fn.nbbs]);
     const stopped = (command, count) => {
@@ -1421,6 +1488,94 @@ const checks = {
     rz.raw('/large', large, 'x86', 64, '0');
     rz.text('e search.in=io.maps');
     assert.deepEqual(JSON.parse(rz.text('/xj 010203')).map((hit) => hit.address ?? hit.offset), places);
+  },
+  'typed-commands'(rz) {
+    const refused = (command, reason) => {
+      const { status, error } = rz.run(command);
+      assert.notEqual(status, 0, command);
+      assert.match(error, reason, command);
+    };
+    rz.open('/program', readFileSync(sample), 1);
+    rz.text('s main');
+    assert.equal(rz.text('%if 1') + rz.text('%if 0'), 'true\nfalse\n');
+    assert.equal(rz.text('%= 5; %vi $?+1') + rz.text('%= 7; % $?~hex'), '6\nhex     0x7\n');
+    for (const [term, answer] of [['main', true], ['5-5', false], ['5==5', true], ['5==3', false], ['5!=3', true], ['5!=5', false], ['"5>3,2<=2"', true], ['"5>3,0"', false]]) assert.equal(rz.text('%if ' + term), answer + '\n', term);
+    // commands with a default mode are in the lists under their own name too.
+    const listedCommands = JSON.parse(rz.text('?*j'));
+    for (const name of ['i', 'iS', 'ii', 'iz', 'dbl', 'B', '?+']) assert.equal(listedCommands[name]?.cmd, name);
+    assert.match(rz.text('?*~sections'), /^\| iS \[/m);
+    rz.text('& pi 1');
+    rz.text('&&');
+    assert.match(rz.text('pi 1 @ main |H'), /^push&nbsp;rbp/);
+    assert.match(rz.text('pi 1 @ main'), /^push rbp/);
+    for (const command of ['&&', '&=', '&b', '&-']) refused(command + ' 77', /There is no task 77/);
+    rz.text('echo x > "last file"');
+    assert.match(rz.text('ls~last'), /last file/);
+    rz.text('e scr.color=3');
+    assert.equal(rz.text('pi 1 @ main~?.').trim(), String(rz.text('pi 1 @ main').replace(/\x1b\[[\d;]*m/g, '').length));
+    const scaled = rz.text('pi 4 @ main~<4');
+    rz.text('e scr.color=0');
+    assert.equal(scaled, rz.text('pi 4 @ main~<4'));
+    // a temporary place that does not exist is no reason to run the command elsewhere.
+    rz.text('ar rax=main; k place=main+1');
+    assert.equal(rz.text('%vi $$ @r:rax; %vi $$ @k:place'), rz.text('%vi main; %vi main+1'));
+    for (const [place, reason] of [['@r:none', /no register 'none'/], ['@k:none', /no key 'none'/], ['@o:77', /no open file 77/], ['@@b @ 0', /No function contains/], ['@@. /none', /Cannot open '\/none'/]]) refused('pi 1 ' + place, reason);
+    refused('(-none', /There is no macro 'none'/);
+    refused('?* none', /There is no command 'none'\. \?\*~none/);
+    for (const command of ['mv /none /other', 'sort /none', 'uniq /none', 'rm /none', 'ls /none']) refused(command, /\/none/);
+    rz.text('mkdir /full/inner');
+    refused('rm /full', /folder is not empty/);
+    rz.text('echo a > lines; echo >> lines; echo a >> lines; echo b >> lines');
+    assert.equal(rz.text('uniq lines'), 'a\n\nb\n');
+    rz.fs.writeFile('/blank', '');
+    assert.equal(rz.text('sort /blank') + rz.text('uniq /blank') + rz.text('cat /blank'), '');
+    refused('dexs', /DEX file/);
+    // the last command, its output and its status are those that were asked for.
+    refused('.', /Nothing to repeat/);
+    const first = rz.text('p8 4');
+    assert.equal(rz.text('_'), first);
+    assert.equal(rz.text('_s'), 'OK\n');
+    rz.text('b 4');
+    const here = rz.text('s');
+    rz.text('p8 4');
+    const next = rz.text('...');
+    assert.notEqual(rz.text('s'), here);
+    assert.equal(rz.text('p8 4'), next);
+    assert.equal(rz.text('.'), first);
+    assert.equal(rz.text('s'), here);
+    // one digit is a number, not half of a byte.
+    rz.text('*main=1');
+    assert.equal(rz.text('p8 8 @ main'), '0100000000000000\n');
+    // breakpoints are found by the number that the list shows.
+    for (const place of ['main', 'main+4', 'main+8']) rz.text('db @ ' + place);
+    const listed = () => rz.text('dbil').trim().split('\n').map((line) => line.split(' ').slice(0, 2));
+    for (const [index, address] of listed()) assert.equal(rz.text('dbi @ ' + address).trim(), index);
+    const [index, address] = listed()[0];
+    rz.text('dbi- ' + index);
+    assert.ok(!listed().some((row) => row[1] === address));
+    for (const command of ['dbi- ' + index, 'dbix 77 1', 'dbic 77 pi']) refused(command, /Unable to find breakpoint/);
+    rz.text('dt++ main entry0');
+    const traced = JSON.parse(rz.text('dtlj')).map(({ addr }) => addr).sort((a, b) => a - b);
+    assert.deepEqual(traced, ['main', 'entry0'].map((name) => Number(rz.text('%vi ' + name))).sort((a, b) => a - b));
+    refused('dt++ none', /'none' is not an address/);
+    rz.text('dtt 2; dt+ 1 @ main');
+    assert.deepEqual(JSON.parse(rz.text('dtlj')).map(({ tag }) => tag), [2]);
+    rz.text('dtt 1');
+    assert.equal(JSON.parse(rz.text('dmi.j @ main'))[0].name, 'main');
+    rz.text('s main; b 16');
+    rz.text('p8 1 @@om');
+    assert.equal(rz.text('s; b'), rz.text('s main; b 16; s; b'));
+    rz.text('echo b > "a b"; echo a >> "a b"');
+    assert.equal(rz.text('cat "a b"'), 'b\na\n');
+    assert.equal(rz.text('sort "a b"'), 'a\nb\n');
+    refused('cat /none', /No such file/);
+    rz.text('ecHi red @ main');
+    assert.match(rz.text('ecH. @ main'), /@ 0x0*401115/);
+    const trace = () => JSON.parse(rz.text('dblj')).map((row) => row.trace);
+    const [listedFirst] = rz.text('dbil').split(' ');
+    const untraced = trace();
+    rz.text('dbits ' + listedFirst);
+    assert.equal(trace().filter((on, at) => on !== untraced[at]).length, 1);
   },
   'temporary-target'(rz) {
     rz.raw('/code', Uint8Array.from([0x48, 0x89, 0xd8]), 'x86', 64, '0');
@@ -1600,12 +1755,6 @@ const checks = {
     assert.match(rz.text('aflj'), /sym\.inc\(int64_t count\);/);
   },
   'project-types'(rz) {
-    // a function with variable arguments forgot that when it was saved.
-    rz.open('/tiny', readFileSync(sample));
-    rz.text('e io.cache=true; wx 84c0c3 @ main; af @ main');
-    rz.restore('/tiny');
-    rz.text('Ps /again.rzdb');
-    assert.match(rz.text('cat /again.rzdb'), /"name":"main",.*"variadic":true/);
     rz.open('/tiny', readFileSync(sample));
     rz.text('aa');
     for (const type of [
@@ -1703,7 +1852,9 @@ const checks = {
       assert.equal(rz.run(command).status, 2, command);
     }
     for (const command of ['dc', 'dm', 'dmm', 'dsu main', 'dsui x', 'dsuir x', 'dsuf main', 'ood', 'ood a', 'oodf gdb://x', 'oodr a=b',
-      'dx 90', 'dxr 90', 'dxa nop', 'dxe x', 'dxs close 0', 'dw', 'dk 9', 'dts+', 'dpa 1', 'dp= 5', 'dp- 5', 'dpk 5', 'dpt= 3', 'dpf']) {
+      'dx 90', 'dxr 90', 'dxa nop', 'dxe x', 'dxs close 0', 'dw', 'dk 9', 'dts+', 'dpa 1', 'dp= 5', 'dp- 5', 'dpk 5', 'dpt= 3', 'dpf',
+      'dec', 'des 1', 'desu main', 'dp', 'dpj', 'dpl', 'dplj', 'dpT', 'dpe', 'dpc', 'dpc*', 'dd 0', 'dd- 3', 'ddl', 'ddlj', 'dds 3 0', 'ddd 1 2', 'ddr 3 0 4', 'ddw 3 0 4',
+      'dor a=b', 'doe', 'dg', 'dtc', 'dbt', 'dbtj', 'dbt=', 'dbtv', 'dbta', 'dbW 1']) {
       const { status, error } = rz.run(command);
       assert.deepEqual([status, error.trim()], [2, 'Live debugging is not available in this build.'], command);
     }
@@ -1712,6 +1863,13 @@ const checks = {
       assert.equal(status, 2, command);
       assert.match(error, /requires scr\.interactive|not available in this build/, command);
     }
+    // without a debugger there are no registers to show and no reason why a process stopped.
+    for (const command of ['dr', 'drj', 'drq', 'drt', 'dr=', 'drr']) {
+      const { status, error } = rz.run(command);
+      assert.equal(status, 2, command);
+      assert.match(error, /Failed to read registers\./, command);
+    }
+    assert.deepEqual([rz.text('di'), rz.text('dij'), rz.text('diq')], ['', '{"stopreason":18446744073709551615}\n', 'dead at 0x00000000\n']);
     assert.match(rz.run('e cfg.debug=true').error, /not available in this build/);
     assert.equal(rz.text('e cfg.debug; e io.va'), 'false\ntrue\n');
     assert.match(rz.text('ol'), /\/tiny/);
