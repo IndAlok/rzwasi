@@ -219,6 +219,17 @@ async function smoke(directory, sample, nativeData, driver) {
       assert.equal(mod._rzweb_commit_changes(session), 1);
       assert.equal(mod.FS.readFile('/raw')[4], 0x62);
     }
+    // another file beside it is the current one now, and stays that. the lock belongs to the program.
+    mod.FS.writeFile('/beside', new Uint8Array(64));
+    command(session, 'o /beside 0x5000');
+    for (const writable of [1, 0]) {
+      assert.equal(mod._rzweb_set_write_mode(session, writable), 1);
+      assert.match(command(session, 'ol'), / \* .*\/beside$/m);
+      command(session, writable ? 'wx 64 @ 5' : 'wx 65 @ 5');
+      assert.equal(mod._rzweb_commit_changes(session), 1);
+      assert.equal(mod.FS.readFile('/raw')[5], 0x64);
+    }
+    assert.equal(fileSize(session), 128);
     assert.equal(raw(session, '/raw', 'arm', 32, 0, 16384, 1), 1);
     // decoding at a thumb hint switches the session to it. a query switches back.
     const query = mod.cwrap('rzweb_query', 'number', ['number', 'string', 'number']);
@@ -276,6 +287,22 @@ async function smoke(directory, sample, nativeData, driver) {
     // without an architecture the elf is loaded at this base instead of 0x400000.
     assert.equal(open64(session, '/tiny', '', 0, 0, '0x500000', 0), 1);
     assert.equal(Number(command(session, 's')), entry + 0x100000);
+    const started = mod.cwrap('rzweb_open_with', 'number', ['number', 'string', 'string', 'number', 'number']);
+    const refusal = mod.cwrap('rzweb_get_last_error', 'string', ['number']);
+    for (const wrong of ['anosuch', 'b77', 'm0xzz', 'enosuch.name=1', 'ebin.strings', 'Fnosuch', 'snosuch', 'I/missing', 'Q']) {
+      assert.equal(started(session, '/tiny', wrong, 0, 0), 0, wrong);
+      assert.ok(refusal(session).startsWith(`-${wrong[0]} ${wrong.slice(1)}: `), refusal(session));
+    }
+    assert.equal(started(session, '/raw', 'n\naarm\nb16\nm0x8000\ns0x8004\neio.va=true', 0, 0), 1);
+    assert.equal(command(session, 's').trim(), '0x8004');
+    assert.equal(command(session, 'e asm.arch;e asm.bits').trim(), 'arm\n16');
+    assert.deepEqual(JSON.parse(command(session, 'pxj 2 @ 0x8010')), [16, 17]);
+    for (const writable of [1, 0]) {
+      assert.equal(mod._rzweb_set_write_mode(session, writable), 1);
+      assert.match(command(session, 'ol'), writable ? /rw.* \/raw/ : /r-.* \/raw/);
+    }
+    assert.equal(started(session, '/tiny', '', 0, 0), 1);
+    assert.equal(Number(command(session, 's')), entry);
     console.log(
       `${manifest.version} ${manifest.variant}: ${types.length} types, ${conventions.length} calling conventions, ${functions.length} functions`,
     );
@@ -318,6 +345,7 @@ async function smoke(directory, sample, nativeData, driver) {
       save_project: 'A saved project restores the analyzed main signature',
       load_project: 'A missing project fails, a valid project reopens the ELF and its analysis',
       apply_project: 'Restore analysis onto a freshly opened image',
+      open_with: 'Map raw code with processor, size, address and seek, open an ELF without options, name each refused option',
       open_raw: 'Map and read the last byte at three file sizes',
       map_raw: 'Two noncontiguous regions, fractional and out-of-file refusal',
       open_raw64: 'Preserve the exact high seek, load an ELF at another base and reject invalid or overflowing addresses',
