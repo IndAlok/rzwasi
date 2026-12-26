@@ -19,6 +19,7 @@ function engine(mod) {
   assert.ok(id > 0);
   return {
     fs: mod.FS,
+    own: () => mod.ownPlugins,
     heap: () => mod.HEAPU8.length,
     // the memory at address 0 can be read and is zero, so reading through a null pointer goes unnoticed. 255 makes it trap.
     null(value) { mod.HEAPU8.fill(value, 0, 16); },
@@ -560,6 +561,20 @@ function decompile(rz, arch, big, pieces) {
 const step7 = Buffer.from(`70700101010800010000008e00000000034a1228373002e16c8c2c71001c000600140024c10049300000d080c10049b10000f080c2005400c3006c004c005382
 3003000d4b806500010000140000000205020502050205020502050505050505050e052001002200000000000000000000000000000000000000000000000000
 000010004de50000000000000000`.replace(/\n/g, ''), 'hex');
+
+// eight bundles: a branch, a call, a jump back, one that no processor takes, registers of 256 bits.
+const kvx = '009e00e00c0204b8158d040041010088400009710800009800f0037f0000d00f42000df54c000f27fdffff170c0204b80c020438842004810400053e0000d00f'
+  + '';
+
+// a file of a zip archive.
+function unzip(archive, name) {
+  for (let at = archive.readUInt32LE(archive.length - 6); ; at += 46 + archive.readUInt16LE(at + 28)) {
+    if (archive.toString('latin1', at + 46, at + 46 + archive.readUInt16LE(at + 28)) != name) continue;
+    const place = archive.readUInt32LE(at + 42);
+    const start = place + 30 + archive.readUInt16LE(place + 26) + archive.readUInt16LE(place + 28);
+    return inflateRawSync(archive.subarray(start, start + archive.readUInt32LE(at + 20)));
+  }
+}
 
 const checks = {
   'callable-index'(rz) {
@@ -2392,6 +2407,15 @@ const checks = {
     assert.ok(chunks.includes('0x30b50') && !/corrupted/i.test(chunks), chunks);
   },
   unavailable(rz) {
+    // two plugins of the catalog have no place here, and their commands say so.
+    for (const command of ['Frs', 'Fr?', 'o frida://attach/local//1']) {
+      assert.match(rz.log(command), /rz-frida attaches to running programs/, command);
+      assert.notEqual(rz.run(command).status, 0, command);
+    }
+    for (const command of ['sil', 'sil?']) {
+      assert.match(rz.log(command), /rz-silhouette asks a server/, command);
+      assert.notEqual(rz.run(command).status, 0, command);
+    }
     rz.open('/tiny', readFileSync(sample));
     for (const command of ['V', 'VV', 'Vp', 'Vpp', 'Vv', 'Ve', 'v', 'e scr.interactive=true; VV']) {
       assert.equal(rz.run(command).status, 2, command);
@@ -2831,7 +2855,7 @@ const checks = {
       return readFileSync(join(directory, 'data', digest));
     });
     // a list needs no file, an analysis only those of its processor.
-    assert.equal(rz.text('Fl').match(/\.sig/g).length, Object.keys(later).length);
+    assert.equal(rz.text('Fl').match(/\.sig/g).length, Object.keys(later).filter(name => name.startsWith('sigdb/')).length);
     assert.deepEqual(asked, []);
     rz.text('Fa elf/x86/64/');
     assert.deepEqual(asked.sort(), Object.keys(later).filter(name => name.startsWith('sigdb/elf/x86/64/')).sort());
@@ -2864,6 +2888,23 @@ const checks = {
     const blocks = JSON.parse(rz.text('afbj @ 0')).map(({ addr }) => addr);
     for (const start of [0, 8, 12, 16]) assert.ok(blocks.includes(start), `${start} of ${blocks}`);
     assert.ok(!blocks.includes(6), `${blocks}`);
+  },
+  'kvx/bundles'(rz) {
+    rz.raw('/code', Buffer.from(kvx, 'hex'), 'kvx', 64, '0');
+    assert.equal(rz.text('pi 6'), 'make $r0 = 0x12345678\nld $r1 = 0x8[$r12] ;;\ncb.dnez $r1? 0x20\naddd $r2 = $r0, $r1 ;;\ncall 0x34\nnop ;;\n');
+    rz.text('af @ 0');
+    assert.deepEqual(JSON.parse(rz.text('afbj @ 0')).map(({ addr }) => addr).sort((a, b) => a - b), [0, 0x14, 0x1c, 0x20]);
+    // two loads want the same unit.
+    assert.equal(rz.text('pi 1 @ 0x2c'), 'invalid\n');
+    assert.equal(JSON.parse(rz.text('aoj 1 @ 0x2c'))[0].type, 'ill');
+    // the second instruction of a bundle that is known already.
+    rz.text('pi 2 @ 0xc; e io.cache=true; wx 4000cd71 @ 0x10');
+    assert.equal(rz.text('pi 1 @ 0x10'), 'addd $r51 = $r0, $r1 ;;\n');
+  },
+  'kvx/names'(rz) {
+    rz.raw('/code', Buffer.from(kvx, 'hex'), 'kvx', 64, '0');
+    assert.equal(rz.text('pi 2 @ 0x34'), 'alignv $a1 = $a2, $a3, 0x4\ncopyo $r0r1r2r3 = $r4r5r6r7 ;;\n');
+    assert.deepEqual(JSON.parse(rz.text('aoj 2 @ 0x20')).map(({ type }) => type), ['sub', 'store']);
   },
   'zpu/names'(rz) {
     rz.raw('/code', Buffer.from('1521505270717385', 'hex'), 'zpu', 32, '0', 1);
@@ -2901,6 +2942,14 @@ const checks = {
     refused('<device><a></b>', /line 1: .*not valid XML/);
     refused(file(timer.replace('0x80000000', 'here')), /"here" is not a number for baseAddress/);
     refused(file(timer.replace('<dim>2<', '<dim>5000000<')), /more than 1000000 registers/);
+    let asked = 0;
+    rz.stop(() => ++asked > 2);
+    refused(file(timer.replace('<dim>2<', '<dim>900000<')), /stopped/);
+    rz.stop();
+    // a project keeps the names and their comments.
+    const before = [rz.text('flj'), rz.text('CClj')];
+    rz.text('Ps /device.rzdb; f-*; CC-*; Po /device.rzdb');
+    assert.deepEqual([rz.text('flj'), rz.text('CClj')], before);
   },
   'jsdec/x86'(rz) { decompile(rz, 'x86', 0, x86); },
   'jsdec/ppc'(rz) { decompile(rz, 'ppc', 1, powerpc); },
@@ -2919,11 +2968,120 @@ const checks = {
     rz.text('afn loc.imp.one @ 0x200');
     assert.match(rz.text('pdd @ sym.go'), /eax = one \(/);
   },
+  // the script takes seconds for a large function.
+  'jsdec/stop'(rz) {
+    const block = [0x83, 0xf8, 0x05, 0x74, 0x02, 0x01, 0xd8];
+    rz.raw('/branches', [...Array(200).fill(block).flat(), 0xc3], 'x86', 64, '0');
+    rz.text('af');
+    const whole = rz.text('pdd');
+    assert.equal(whole.match(/if \(/g)?.length, 200);
+    let asked = 0;
+    rz.stop(() => ++asked > 2);
+    const stopped = rz.text('pdd');
+    rz.stop(undefined);
+    assert.ok(!stopped.includes('if ('), 'jsdec went on after the stop');
+    assert.equal(rz.text('pdd'), whole);
+  },
+  'plugin-file'(rz) {
+    rz.open('/words.so', Buffer.from('no plugin'));
+    const failed = (command, reason) => {
+      const { status, error } = rz.run(command);
+      assert.notEqual(status, 0, command);
+      assert.match(error, reason);
+    };
+    failed('L /missing.so', /missing\.so/);
+    failed('L /words.so', /words\.so/);
+    if (!manifest.plugins.length) return;
+    failed('L /missing.so', /no such file/);
+    failed('L /words.so', /no webassembly module/);
+  },
+  'own-plugin'(rz) {
+    if (!manifest.kit) return;
+    const plugin = unzip(readFileSync(join(directory, 'plugin-kit.zip')), 'hello.so');
+    rz.fs.writeFile('/hello.so', plugin);
+    rz.raw('/code', [0x31, 0xc0, 0xc3], 'x86', 64, '0x10');
+    assert.notEqual(rz.run('hello you').status, 0);
+    rz.text('L /hello.so');
+    rz.text('af @ 0x10');
+    assert.equal(rz.text('hello you @ 0x10'), 'hello you, 0x00000010, 1 functions\n');
+    assert.match(rz.text('Lc~hello'), /^hello: An example/);
+    assert.match(rz.text('hello?'), /Say hello/);
+    // a mistake in its arguments is one of the person who types.
+    assert.notEqual(rz.run('hello').status, 0);
+    const failed = (name, bytes, reason) => {
+      rz.fs.writeFile(name, Uint8Array.from(bytes));
+      const { status, error } = rz.run('L ' + name);
+      assert.notEqual(status, 0, name);
+      assert.match(error, reason);
+    };
+    failed('/hello.so', plugin, /already been loaded/);
+    failed('/half.so', plugin.subarray(0, plugin.length / 2), /half\.so/);
+    failed('/native.so', [0x7f, 0x45, 0x4c, 0x46, 2, 1, 1], /operating system/);
+    const version = plugin.indexOf(Buffer.from(manifest.version + '\0'));
+    const older = Buffer.from(plugin);
+    older[version] = 0x39;
+    failed('/older.so', older, /different Rizin version/);
+    // c++ with its library, in the same session.
+    rz.fs.writeFile('/letters.so', unzip(readFileSync(join(directory, 'plugin-kit.zip')), 'letters.so'));
+    rz.text('L /letters.so');
+    assert.equal(rz.text('letters hello'), 'e 1\nh 1\nl 2\no 1\n');
+    // it stays usable after a refused one, and another session begins without it.
+    assert.match(rz.text('hello again'), /hello again/);
+    let own = rz.next();
+    own.raw('/code', [0xc3], 'x86', 64, '0');
+    assert.notEqual(own.run('hello you').status, 0);
+    own.text('L /hello.so');
+    assert.match(own.text('hello you'), /hello you, 0x00000000, 0 functions/);
+    // rizin looks for plugins in a folder of the person too.
+    const folder = '/home/web_user/.local/lib/rizin/plugins';
+    rz.fs.mkdirTree(folder);
+    for (const [name, bytes] of [['hello.so', plugin], ['half.so', plugin.subarray(0, 100)], ['older.so', older], ['readme.txt', plugin]]) rz.fs.writeFile(`${folder}/${name}`, bytes);
+    for (let start = 0; start < 3; start++) {
+      own = own.next();
+      own.raw('/code', [0xc3], 'x86', 64, '0');
+      assert.match(own.text('hello you'), /hello you, 0x00000000, 0 functions/);
+      own.run('oc /code');
+      assert.match(own.text('hello again'), /hello again/);
+    }
+    const { 'hello.so': good, 'half.so': half, 'older.so': old, ...rest } = rz.own();
+    assert.equal(good, '');
+    assert.match(half, /half\.so/);
+    assert.match(old, /different Rizin version/);
+    assert.deepEqual(rest, {});
+  },
+  'later-plugins'(rz) {
+    const files = Object.keys(manifest.later).filter(name => name.startsWith('plugins/'));
+    const read = [];
+    const reading = answer => rz.later((digest, name) => {
+      if (name.startsWith('plugins/')) read.push(name);
+      return answer(join(directory, 'data', digest));
+    }, () => {});
+    // lists and settings know the plugin before its file is there.
+    reading(readFileSync);
+    rz.raw('/code', [0x31, 0xc0, 0xc3], 'x86', 64, '0');
+    rz.text('af @ 0');
+    for (const { name, commands, settings } of manifest.plugins) {
+      assert.match(rz.text('Lc') + rz.text('La'), new RegExp(name));
+      if (commands.length) rz.text(`${commands[0]}?`);
+      for (const setting of Object.keys(settings)) rz.text(`e ${setting}`);
+    }
+    assert.deepEqual(read, []);
+    if (!files.includes('plugins/jsdec.so')) return;
+    // without its file the command fails and says why. it works as soon as the file can be read.
+    reading(() => { throw new Error('no connection'); });
+    const { status, error } = rz.run('pdd @ 0');
+    assert.notEqual(status, 0);
+    assert.match(error, /jsdec cannot be used/);
+    reading(readFileSync);
+    assert.match(rz.text('pdd @ 0'), /return/);
+    rz.text('pdd @ 0');
+    assert.deepEqual(read, ['plugins/jsdec.so', 'plugins/jsdec.so']);
+  },
 };
 
 // rizin does this by itself now.
 const fixed = ['hint-bits', 'emulation-hooks'];
-const session = ['later-files', 'settings', 'out-of-memory', 'refused-memory', 'large-memory'];
+const session = ['later-files', 'later-plugins', 'own-plugin', 'settings', 'out-of-memory', 'refused-memory', 'large-memory'];
 
 async function check(name) {
   const mod = require(resolve(directory, 'rizin.js'));
