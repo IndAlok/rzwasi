@@ -15,6 +15,7 @@ from compare import JSDEC, REGISTER, SETTINGS, STAGES, Answer, Engines, Step, co
 from compare import as_released, as_saved, opened, renamed, rows, run, schedule, settings, settle, through_project, untyped, widened, with_members, without_data, written
 from fixtures import FACTS, MADE_BY, NAMES, STARTED
 from package_runtime import data_section
+from kinds import REFUSED
 from matrix import accept, answered, cause, changes, count, gaps, load, owners, resolve, side_by_side, stale, strays, summary, write_differences, write_tables
 
 HERE = Path(__file__).resolve().parent
@@ -718,7 +719,7 @@ class CommittedTests(unittest.TestCase):
             for samples in entry['answers'].values():
                 for name, stages in samples.items():
                     # the facts of a compiled sample follow from its source.
-                    self.assertTrue(MADE_BY[name] == () or stages.keys() <= {'native', 'package'})
+                    self.assertTrue((MADE_BY | dict.fromkeys(REFUSED, ()))[name] == () or stages.keys() <= {'native', 'package'})
                     self.assertTrue(all(answers and all(isinstance(text, str) for text in answers.values()) for answers in stages.values()))
 
 
