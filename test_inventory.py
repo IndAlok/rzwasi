@@ -64,6 +64,10 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(classify('command/agf', {}, {}, forms)[1], 'Matches native in 2 of the samples: agf, agf json')
         self.assertEqual(classify('command/aflj', {}, {}, [check('equal'), check('expected', fixture='flow.wasm', reason='Ends elsewhere')])[1],
                          'Differs on purpose. Ends elsewhere (flow.wasm)')
+        self.assertEqual(classify('setting/scr.interactive', {'flags': 'readonly'}, {}, [check('equal'), check('expected', reason='Nobody presses a key')])[1],
+                         'The declaration differs from native. Differs on purpose. Nobody presses a key (tiny)')
+        self.assertEqual(classify('plugin.io/debug', {}, {'license': 'LGPL3'}, []),
+                         ('unsupported', 'It attaches to a program that runs, which a browser cannot do'))
         self.assertEqual(classify('setting/asm.arch', {}, {}, [check('equal'), check('equal', stage='changed')])[1],
                          'The first value and a changed one match native')
         self.assertEqual(classify('setting/asm.arch', {}, {}, [check('equal')])[1], 'The first value matches native')
@@ -117,8 +121,9 @@ class InventoryTests(unittest.TestCase):
         rows = {'a': dict(status='verified'), 'b': dict(status='unverified'), 'c': dict(status='unsupported'),
                 'd': dict(status='partial', checks=[check('equal'), check('different', reason=reason)])}
         assign(rows)
+        later = max((each['review'] for each in REGISTER.values()), key=lambda text: [*map(int, text.split('.'))])
         self.assertEqual([(row['owner'], row.get('review')) for row in rows.values()],
-                         [('rzwasi', None), ('rzwasi', '0.10.0'), ('browser', '0.10.0'), ('signatures', entry['review'])])
+                         [('rzwasi', None), ('rzwasi', later), ('browser', later), ('signatures', entry['review'])])
 
     def test_items_use_known_outcomes(self):
         proofs = {'command/a': [check('equal'), check('unavailable'), check('empty')], 'command/b': [check('empty')],
