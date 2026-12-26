@@ -278,10 +278,11 @@ mergeInto(LibraryManager.library, {
     },
 
     find(plugin, name) {
-      if (!Object.hasOwn(plugin.exports, name)) return 0;
+      if (!(name in plugin.exports)) return 0;
       const { [name]: found } = plugin.exports;
       if (found instanceof WebAssembly.Global) return found.value + plugin.base;
-      return plugin.known[name] ||= Plugins.seat(found, plugin.types[name]);
+      if (!plugin.known[name]) plugin.known[name] = Plugins.seat(found, plugin.types[name]);
+      return plugin.known[name];
     },
   },
 
@@ -301,7 +302,8 @@ mergeInto(LibraryManager.library, {
       const file = `/usr/local/share/rizin/plugins/${name}`;
       // a module with a tag. a browser that refuses it takes the file whose exceptions are those of javascript.
       const throws = WebAssembly.validate(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0, 13, 3, 1, 0, 0]));
-      return Plugins.later[name] ||= Plugins.open(!throws && FS.analyzePath(`${file}-js.so`).exists ? `${file}-js.so` : `${file}.so`, names, addresses, true);
+      if (!Plugins.later[name]) Plugins.later[name] = Plugins.open(!throws && FS.analyzePath(`${file}-js.so`).exists ? `${file}-js.so` : `${file}.so`, names, addresses, true);
+      return Plugins.later[name];
     } catch (e) {
       return Plugins.fail(typeof e == 'string' ? e : e.message);
     }
@@ -311,7 +313,8 @@ mergeInto(LibraryManager.library, {
     Plugins.find(Plugins.opened[handle - 1], UTF8ToString(name)) || Plugins.fail(`${UTF8ToString(name)} is not in this plugin`),
   rzweb_plugin_tell__deps: ['$UTF8ToString'],
   rzweb_plugin_tell: (file, reason) => {
-    (Module['ownPlugins'] ||= {})[UTF8ToString(file)] = UTF8ToString(reason);
+    if (!Module['ownPlugins']) Module['ownPlugins'] = {};
+    Module['ownPlugins'][UTF8ToString(file)] = UTF8ToString(reason);
   },
   rzweb_plugin_error__deps: ['$Plugins'],
   rzweb_plugin_error: () => {

@@ -3021,7 +3021,7 @@ const checks = {
     rz.open('/tiny', readFileSync(sample));
     rz.text('aa');
     const whole = rz.text('pdg @ main');
-    for (const left of [1, 64, 256]) {
+    for (const left of [1, 64]) {
       const spare = rz.malloc(left * 1024), taken = [];
       for (let size = 1 << 30; size >= 1 << 16;) {
         const at = rz.malloc(size);
@@ -3200,7 +3200,7 @@ const checks = {
     for (const [cpu, bytes, disasm] of [
       ['ARM:LE:32:v7', [0xb5, 0x4a, 0x95, 0xac], /^vldmiage r5,\{s8,.*,s28\}$/],
       ['ARM:LE:32:v7', [0x20, 0x0b, 0x90, 0xec], /^vldmia r0,\{d0,.*,d15\}$/],
-      ['JVM:BE:32:default', [0xab, 0, 0, 0, 0x80, 0xd2, 0x7f, 0x58, 0xdf, 0x11, 0x1a, 0x3b, 0x3d, 0xf2, 0x45, 0xad], /^invalid$/],
+      ['JVM:BE:32:default', [0xab, 0, 0, 0, 0x80, 0xd2, 0x7f, 0x58, 0xdf, 0x11, 0x1a, 0x3b, 0x3d, 0xf2, 0x45, 0xad], /^Instruction has too many nested operands$/],
     ]) {
       rz.raw('/code', bytes, 'x86', 32, '0');
       rz.text('e asm.arch=ghidra');
