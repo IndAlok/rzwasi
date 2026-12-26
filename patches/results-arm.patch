@@ -1,0 +1,3989 @@
+diff --git a/librz/arch/isa/arm/arm_cs.h b/librz/arch/isa/arm/arm_cs.h
+index 3fc005a..080d9e4 100644
+--- a/librz/arch/isa/arm/arm_cs.h
++++ b/librz/arch/isa/arm/arm_cs.h
+@@ -5,6 +5,7 @@
+ #define RZ_ARM_CS_H
+ 
+ #include "analysis_private.h"
++#include "arm_it.h"
+ 
+ #if CC_SUPPORTS_W_ENUM_COMPARE
+ #pragma GCC diagnostic ignored "-Wenum-compare"
+@@ -42,9 +43,12 @@ RZ_IPI const char *rz_arm32_cs_esil_prefix_cond(RzAnalysisOp *op, arm_cc cond_ty
+ #endif
+ RZ_IPI const char *rz_arm64_cs_esil_prefix_cond(RzAnalysisOp *op, arm64_cc cond_type);
+ 
+-RZ_IPI RzILOpEffect *rz_arm_cs_32_il(csh *handle, cs_insn *insn, bool thumb, bool mclass);
++RZ_IPI RzILOpEffect *rz_arm_cs_32_il(csh *handle, cs_insn *insn, bool thumb, bool mclass, bool big_endian, RzArmITPlace place);
+ RZ_IPI RzAnalysisILConfig *rz_arm_cs_32_il_config(bool big_endian, bool mclass);
+ RZ_IPI RzILOpEffect *rz_arm_cs_64_il(csh *handle, cs_insn *insn);
+ RZ_IPI RzAnalysisILConfig *rz_arm_cs_64_il_config(bool big_endian);
++/// one more than an address has, so that no address equals the value for none
++#define RZ_ARM_IL_EXCLUSIVE_BITS 65
++RZ_IPI bool rz_arm_il_exclusive_init(RzAnalysisILConfig *config);
+ 
+ #endif
+diff --git a/librz/arch/isa/arm/arm_il32.c b/librz/arch/isa/arm/arm_il32.c
+index adf00cb..48b1d3d 100644
+--- a/librz/arch/isa/arm/arm_il32.c
++++ b/librz/arch/isa/arm/arm_il32.c
+@@ -229,46 +229,6 @@ static ut32 reg_bits(arm_reg reg) {
+ 	return 32;
+ }
+ 
+-static bool is_vec_signed(arm_vectordata_type vec_type) {
+-	switch (vec_type) {
+-	case ARM_VECTORDATA_S8:
+-	case ARM_VECTORDATA_S16:
+-	case ARM_VECTORDATA_S32:
+-	case ARM_VECTORDATA_S64:
+-	case ARM_VECTORDATA_I8:
+-	case ARM_VECTORDATA_I16:
+-	case ARM_VECTORDATA_I32:
+-	case ARM_VECTORDATA_I64:
+-#if CS_VERSION_MAJOR > 4
+-	case ARM_VECTORDATA_F16:
+-	case ARM_VECTORDATA_F32:
+-	case ARM_VECTORDATA_F64:
+-#endif
+-		return true;
+-	case ARM_VECTORDATA_U8:
+-	case ARM_VECTORDATA_U16:
+-	case ARM_VECTORDATA_U32:
+-	case ARM_VECTORDATA_U64:
+-		return false;
+-	default:
+-		rz_warn_if_reached();
+-		return 0;
+-	}
+-}
+-
+-static bool is_core_reg(arm_reg reg) {
+-	if (reg >= ARM_REG_S0 && reg <= ARM_REG_S31) {
+-		return false;
+-	}
+-	if (reg >= ARM_REG_D0 && reg <= ARM_REG_D31) {
+-		return false;
+-	}
+-	if (reg >= ARM_REG_Q0 && reg <= ARM_REG_Q15) {
+-		return false;
+-	}
+-	return true;
+-}
+-
+ /**
+  * IL to read the given capstone reg
+  */
+@@ -293,21 +253,6 @@ static RzILOpBitVector *read_reg(ut64 pc, arm_reg reg) {
+ 	return var ? VARG(var) : NULL;
+ }
+ 
+-/**
+- * Return IL of bitvector store in register lane
+- * The length of such bitv is `data_size`
+- */
+-static RzILOpBitVector *read_reg_lane(arm_reg reg, ut32 lane, ut32 data_size) {
+-	if (is_core_reg(reg)) {
+-		rz_warn_if_reached();
+-		return NULL;
+-	}
+-
+-	ut32 shift_dist = lane * data_size;
+-	RzILOpBitVector *reg_val = read_reg(0, reg);
+-	return UNSIGNED(data_size, SHIFTR0(reg_val, UN(8, shift_dist)));
+-}
+-
+ /**
+  * Return the data width of given data type
+  * note: Those data_type which contains 2 type (F16.F64, F32.F16)
+@@ -420,11 +365,11 @@ static RzILOpEffect *write_reg(arm_reg reg, RZ_OWN RZ_NONNULL RzILOpBitVector *v
+ 	if (reg >= ARM_REG_Q0 && reg <= ARM_REG_Q15) {
+ 		arm_reg low_reg = ARM_REG_D0 + ((reg - ARM_REG_Q0) << 1);
+ 		arm_reg high_reg = low_reg + 1;
+-		RzILOpBitVector *low_val = UNSIGNED(64, v);
+-		RzILOpBitVector *high_val = UNSIGNED(64, SHIFTR0(DUP(v), UN(8, 64)));
+-		return SEQ2(
+-			SETG(reg_var_name(low_reg), low_val),
+-			SETG(reg_var_name(high_reg), high_val));
++		// The value can depend on the half that is written first.
++		return SEQ3(
++			SETL("_q", v),
++			SETG(reg_var_name(low_reg), UNSIGNED(64, VARL("_q"))),
++			SETG(reg_var_name(high_reg), UNSIGNED(64, SHIFTR0(VARL("_q"), UN(8, 64)))));
+ 	}
+ 	const char *var = reg_var_name(reg);
+ 	if (!var) {
+@@ -528,12 +473,16 @@ shift(RzILOpBitVector *val, RZ_NULLABLE RzILOpBool **carry_out, arm_shifter type
+ 		if (!dist) {
+ 			return val;
+ 		}
++		if (carry_out) {
++			// all 8 bits of a register count here, 32 places set the flag too
++			*carry_out = IS_ZERO(DUP(dist));
++		}
+ 		if (dist->code == RZ_IL_OP_CAST) {
+ 			// this takes care of the mod 32 for register-based shifts which originally have 8 bits:
+ 			dist->op.cast.length = 5;
+ 		}
+ 		if (carry_out) {
+-			*carry_out = ITE(IS_ZERO(DUP(dist)), VARG("cf"), MSB(SHIFTL0(DUP(val), NEG(DUP(dist)))));
++			*carry_out = ITE(*carry_out, VARG("cf"), MSB(SHIFTL0(DUP(val), NEG(DUP(dist)))));
+ 		}
+ 		return LOGOR(
+ 			SHIFTR0(val, dist),
+@@ -553,67 +502,22 @@ shift(RzILOpBitVector *val, RZ_NULLABLE RzILOpBool **carry_out, arm_shifter type
+ 	}
+ }
+ 
+-static RzILOpBitVector *arg_mem(RzILOpBitVector *base_plus_disp, cs_arm_op *op, RZ_NULLABLE RzILOpBool **carry_out) {
+-	if (op->mem.index != ARM_REG_INVALID && op->mem.index != ARM_REG_PC) {
+-		RzILOpBitVector *index = read_reg(0, op->mem.index);
+-		return ADD(base_plus_disp, shift(index, carry_out, op->shift.type, UN(5, op->shift.value)));
+-	}
+-	return base_plus_disp;
+-}
+-
+-/**
+- * Replicate given value to `dreg_width` length
+- * Note the ownership of `val` will be transfered
+- */
+-static RzILOpBitVector *replicated_val(ut32 val_width, ut32 dreg_width, RZ_OWN RzILOpBitVector *val) {
+-	ut32 repeat_times = dreg_width / val_width;
+-	if (dreg_width % val_width != 0) {
+-		rz_warn_if_reached();
+-		rz_il_op_pure_free(val);
+-		return NULL;
+-	}
+-
+-	RzILOpBitVector *ext_val = UNSIGNED(dreg_width, val);
+-	RzILOpBitVector *rep_val = ext_val;
+-	for (int i = 0; i < repeat_times - 1; ++i) {
+-		rep_val = LOGOR(rep_val, SHIFTL0(DUP(ext_val), UN(8, val_width * i)));
+-	}
+-
+-	return rep_val;
++/// constant distance, asr and lsr reach 32
++static RzILOpBitVector *shift_imm(cs_arm_op *op) {
++	return UN(op->shift.type == ARM_SFT_ASR || op->shift.type == ARM_SFT_LSR ? 6 : 5, op->shift.value);
+ }
+ 
+-/**
+- * For VFP/NEON instruction immediate value
+- * <imm> in Arm ref manual: "A constant of the type specified by <dt>.
+- * This constant is replicated enough times to fill the destination register.
+- */
+-static RzILOpBitVector *repeated_imm(ut32 imm_width, ut32 dreg_width, ut32 imm) {
+-	ut64 final_imm = 0;
+-	ut32 repeat_times = dreg_width / imm_width;
+-	ut64 tmp = imm;
+-
+-	if (dreg_width == 128) {
+-		// for <Qd> registers
+-		ut64 imm_low = tmp;
+-		ut64 imm_high = tmp;
+-
+-		for (int i = 0; i < repeat_times / 2 - 1; ++i) {
+-			imm_low += tmp;
+-			imm_high += tmp;
+-			tmp <<= imm_width;
+-		}
+-
+-		return (APPEND(UN(64, imm_high), UN(64, imm_low)));
++static RzILOpBitVector *arg_mem(RzILOpBitVector *base_plus_disp, cs_arm_op *op, RZ_NULLABLE RzILOpBool **carry_out) {
++	if (op->mem.index == ARM_REG_INVALID) {
++		return base_plus_disp;
+ 	}
+-
+-	// for <Dd> and <Sd>
+-	final_imm = tmp;
+-	for (int i = 0; i < repeat_times - 1; ++i) {
+-		final_imm += tmp;
+-		tmp <<= imm_width;
++	if (op->mem.index == ARM_REG_PC) {
++		// unpredictable
++		rz_il_op_pure_free(base_plus_disp);
++		return NULL;
+ 	}
+-
+-	return UN(dreg_width, final_imm);
++	RzILOpBitVector *index = shift(read_reg(0, op->mem.index), carry_out, op->shift.type, shift_imm(op));
++	return op->subtracted || op->mem.scale < 0 ? SUB(base_plus_disp, index) : ADD(base_plus_disp, index);
+ }
+ 
+ /**
+@@ -623,7 +527,7 @@ static RzILOpBitVector *repeated_imm(ut32 imm_width, ut32 dreg_width, ut32 imm)
+  * \param carry_out carryout value, NULL if ignore
+  * \return return immediate value as ut32
+  */
+-static ut32 get_imm(cs_insn *insn, int n, RZ_NULLABLE RzILOpBool **carry_out) {
++static ut32 get_imm(cs_insn *insn, bool is_thumb, int n, RZ_NULLABLE RzILOpBool **carry_out) {
+ 	if (carry_out) {
+ 		*carry_out = NULL;
+ 	}
+@@ -650,7 +554,10 @@ static ut32 get_imm(cs_insn *insn, int n, RZ_NULLABLE RzILOpBool **carry_out) {
+ 		// * capstone disassembles to something like "movs r0, 0, 2", giving us an explicit third operand
+ 		// * capstone disassembles to something like "movs r0, 0x4000000" without the third operand,
+ 		//   but we can see that the value is larger than 8 bits, so there must be a shift.
+-		if (ISIMM(n + 1) || imm > 0xff) {
++		// thumb also repeats a byte (00XY00XY, XY00XY00, XYXYXYXY), that leaves c alone.
++		ut32 half = imm & 0xffff;
++		bool repeated = is_thumb && imm == (half << 16 | half) && (half <= 0xff || !(half & 0xff) || half >> 8 == (half & 0xff));
++		if (!repeated && (ISIMM(n + 1) || imm > 0xff)) {
+ 			*carry_out = (imm & (1ul << 31)) ? IL_TRUE : IL_FALSE;
+ 		}
+ 	}
+@@ -680,12 +587,12 @@ static RzILOpBitVector *arg(cs_insn *insn, bool is_thumb, int n, RZ_NULLABLE RzI
+ 				dist = UNSIGNED(8, dist);
+ 			}
+ 		} else if (op->shift.type != ARM_SFT_INVALID) {
+-			dist = UN(5, op->shift.value);
++			dist = shift_imm(op);
+ 		}
+ 		return r ? shift(r, carry_out, op->shift.type, dist) : NULL;
+ 	}
+ 	case ARM_OP_IMM: {
+-		ut32 imm = get_imm(insn, n, carry_out);
++		ut32 imm = get_imm(insn, is_thumb, n, carry_out);
+ 		return U32(imm);
+ 	}
+ 	case ARM_OP_MEM: {
+@@ -748,7 +655,7 @@ static RzILOpEffect *bx_write_pc(RZ_OWN RZ_NONNULL RzILOpBitVector *addr) {
+  * ARM: mov, movs, movw, lsl, lsls, lsr, lsrs, asr, asrs, rrx, rrxs, ror, rors, mvn, mvns
+  */
+ static RzILOpEffect *mov(cs_insn *insn, bool is_thumb) {
+-	if (!ISREG(0) || (!ISIMM(1) && !ISREG(1)) || OPCOUNT() < 2) {
++	if (!ISREG(0) || (!ISIMM(1) && !ISREG(1)) || OPCOUNT() < 2 || (insn->id == ARM_INS_MOVW && REGID(0) == ARM_REG_PC)) {
+ 		return NULL;
+ 	}
+ 	size_t base_op = 1;
+@@ -955,22 +862,58 @@ static RzILOpEffect *mul(cs_insn *insn, bool is_thumb) {
+ 	return insn->detail->arm.update_flags ? SEQ2(eff, update_flags_zn(REG(0))) : eff;
+ }
+ 
++/// a base with write-back that is loaded or stored as well is unpredictable
++static bool overlaps_writeback(cs_insn *insn, size_t mem_idx) {
++	arm_reg base = insn->detail->arm.operands[mem_idx].mem.base;
++	return ISWRITEBACK32() && (base == REGID(0) || (mem_idx > 1 && base == REGID(1)));
++}
++
++/// exclusive accesses need a multiple of their size as address
++static RzILOpEffect *when_exclusive(cs_insn *insn, bool is_thumb, size_t mem_idx, RZ_OWN RzILOpEffect *eff) {
++	ut32 bytes = 4;
++	switch (insn->id) {
++	case ARM_INS_LDREXB:
++	case ARM_INS_LDAEXB:
++	case ARM_INS_STREXB:
++	case ARM_INS_STLEXB:
++		return eff;
++	case ARM_INS_LDREXH:
++	case ARM_INS_LDAEXH:
++	case ARM_INS_STREXH:
++	case ARM_INS_STLEXH:
++		bytes = 2;
++		break;
++	case ARM_INS_LDREXD:
++	case ARM_INS_LDAEXD:
++	case ARM_INS_STREXD:
++	case ARM_INS_STLEXD:
++		bytes = 8;
++		break;
++	default: // ARM_INS_LDREX, ARM_INS_LDAEX, ARM_INS_STREX, ARM_INS_STLEX
++		break;
++	}
++	return BRANCH(IS_ZERO(LOGAND(ARG(mem_idx), U32(bytes - 1))), eff, GOTO("unaligned"));
++}
++
+ /**
+  * Capstone: ARM_INS_LDR, ARM_INS_LDRB, ARM_INS_LDRH, ARM_INS_LDRT, ARM_INS_LDRBT, ARM_INS_LDRHT,
+  *           ARM_INS_LDA, ARM_INS_LDAB, ARM_INS_LDAH, ARM_INS_LDAEX, ARM_INS_LDAEXB, ARM_INS_LDAEXH,
+- *           ARM_INS_LDRD, ARM_INS_LDREX, ARM_INS_LDREXD,
++ *           ARM_INS_LDAEXD, ARM_INS_LDRD, ARM_INS_LDREX, ARM_INS_LDREXB, ARM_INS_LDREXH, ARM_INS_LDREXD,
+  *           ARM_INS_LDRSB, ARM_INS_LDRSBT, ARM_INS_LDRSH, ARM_INS_LDRSHT
+- * ARM: ldr, ldrb, ldrh, ldrt, ldrbt, ldrht, lda, ldab, ldah, ldaex, ldaexb, ldaexh, ldrd, ldrexd
++ * ARM: ldr, ldrb, ldrh, ldrt, ldrbt, ldrht, lda, ldab, ldah, ldaex, ldaexb, ldaexh, ldaexd, ldrd, ldrexb, ldrexh, ldrexd
+  */
+ static RzILOpEffect *ldr(cs_insn *insn, bool is_thumb) {
+-	bool is_double = insn->id == ARM_INS_LDRD || insn->id == ARM_INS_LDREXD;
++	bool is_double = insn->id == ARM_INS_LDRD || insn->id == ARM_INS_LDREXD || insn->id == ARM_INS_LDAEXD;
+ 	size_t mem_idx = is_double ? 2 : 1;
+ 	if (!ISREG(0) || !ISMEM(mem_idx) ||
+ 		(is_double && (!ISREG(1) || REGID(0) == ARM_REG_PC || REGID(1) == ARM_REG_PC))) {
+ 		return NULL;
+ 	}
+-	RzILOpBitVector *addr;
+ 	cs_arm_op *memop = &insn->detail->arm.operands[mem_idx];
++	if (overlaps_writeback(insn, mem_idx) || (is_double && (memop->mem.index == REGID(0) || memop->mem.index == REGID(1)))) {
++		return NULL;
++	}
++	RzILOpBitVector *addr;
+ 	if (memop->mem.base == ARM_REG_PC) {
+ 		// LDR (literal) is different in the sense that it aligns the pc value:
+ 		addr = arg_mem(U32(PCALIGN(insn->address, is_thumb) + MEMDISP(mem_idx)), memop, NULL);
+@@ -982,12 +925,19 @@ static RzILOpEffect *ldr(cs_insn *insn, bool is_thumb) {
+ 	}
+ 	bool writeback = ISWRITEBACK32();
+ 
++	RzILOpEffect *before = NULL;
+ 	RzILOpEffect *writeback_eff = NULL;
+ 	bool writeback_post = ISPOSTINDEX32();
+ 	if (writeback) {
+ 		arm_reg base = insn->detail->arm.operands[mem_idx].mem.base;
++		if (writeback_post && memop->mem.index == REGID(0)) {
++			// the load replaces the index before the base moves
++			before = SETL("next", addr);
++			addr = VARL("next");
++		}
+ 		writeback_eff = write_reg(base, addr);
+ 		if (!writeback_eff) {
++			rz_il_op_effect_free(before);
+ 			// 'ldrb r0, [pc, 0x104]!' (0401ffe5) for example is unpredictable. write_reg will return NULL for pc.
+ 			return NULL;
+ 		}
+@@ -995,6 +945,10 @@ static RzILOpEffect *ldr(cs_insn *insn, bool is_thumb) {
+ 	}
+ 	RzILOpEffect *eff;
+ 	if (is_double) {
++		if (memop->mem.base == REGID(0)) {
++			before = SETL("addr", addr);
++			addr = VARL("addr");
++		}
+ 		eff = SEQ2(
+ 			write_reg(REGID(0), LOADW(32, addr)),
+ 			write_reg(REGID(1), LOADW(32, ADD(DUP(addr), U32(4)))));
+@@ -1005,12 +959,14 @@ static RzILOpEffect *ldr(cs_insn *insn, bool is_thumb) {
+ 		case ARM_INS_LDRBT:
+ 		case ARM_INS_LDAB:
+ 		case ARM_INS_LDAEXB:
++		case ARM_INS_LDREXB:
+ 			data = UNSIGNED(32, LOAD(addr));
+ 			break;
+ 		case ARM_INS_LDRH:
+ 		case ARM_INS_LDRHT:
+ 		case ARM_INS_LDAH:
+ 		case ARM_INS_LDAEXH:
++		case ARM_INS_LDREXH:
+ 			data = UNSIGNED(32, LOADW(16, addr));
+ 			break;
+ 		case ARM_INS_LDRSB:
+@@ -1040,9 +996,23 @@ static RzILOpEffect *ldr(cs_insn *insn, bool is_thumb) {
+ 		}
+ 	}
+ 	if (writeback_eff) {
+-		return writeback_post ? SEQ2(eff, writeback_eff) : SEQ2(writeback_eff, eff);
++		eff = writeback_post ? SEQ2(eff, writeback_eff) : SEQ2(writeback_eff, eff);
+ 	}
+-	return eff;
++	switch (insn->id) {
++	case ARM_INS_LDREX:
++	case ARM_INS_LDREXB:
++	case ARM_INS_LDREXH:
++	case ARM_INS_LDREXD:
++	case ARM_INS_LDAEX:
++	case ARM_INS_LDAEXB:
++	case ARM_INS_LDAEXH:
++	case ARM_INS_LDAEXD:
++		before = before ? SEQ2(SETG("exclusive", UNSIGNED(RZ_ARM_IL_EXCLUSIVE_BITS, ARG(mem_idx))), before) : SETG("exclusive", UNSIGNED(RZ_ARM_IL_EXCLUSIVE_BITS, ARG(mem_idx)));
++		return when_exclusive(insn, is_thumb, mem_idx, SEQ2(before, eff));
++	default:
++		break;
++	}
++	return before ? SEQ2(before, eff) : eff;
+ }
+ 
+ /**
+@@ -1052,7 +1022,7 @@ static RzILOpEffect *ldr(cs_insn *insn, bool is_thumb) {
+  */
+ static RzILOpEffect *str(cs_insn *insn, bool is_thumb) {
+ 	size_t mem_idx = insn->id == ARM_INS_STRD ? 2 : 1;
+-	if (!ISREG(0) || !ISMEM(mem_idx)) {
++	if (!ISREG(0) || !ISMEM(mem_idx) || overlaps_writeback(insn, mem_idx)) {
+ 		return NULL;
+ 	}
+ 	RzILOpBitVector *addr = ARG(mem_idx);
+@@ -1119,10 +1089,15 @@ static RzILOpEffect *strex(cs_insn *insn, bool is_thumb) {
+ 	if (!ISREG(0) || !ISMEM(mem_idx)) {
+ 		return NULL;
+ 	}
++	for (size_t i = 1; i <= mem_idx; i++) {
++		// the status in its own address or value is unpredictable
++		if (REGID(0) == (i == mem_idx ? insn->detail->arm.operands[i].mem.base : REGID(i))) {
++			return NULL;
++		}
++	}
+ 	RzILOpBitVector *addr = ARG(mem_idx);
+ 	RzILOpBitVector *val = ARG(1);
+-	// always return success of exclusive access while it's not represented in IL:
+-	RzILOpEffect *ret_eff = write_reg(REGID(0), U32(0));
++	RzILOpEffect *ret_eff = write_reg(REGID(0), ITE(VARL("linked"), U32(0), U32(1)));
+ 	if (!addr || !val || !ret_eff) {
+ 	err:
+ 		rz_il_op_pure_free(addr);
+@@ -1155,7 +1130,12 @@ static RzILOpEffect *strex(cs_insn *insn, bool is_thumb) {
+ 		eff = STOREW(addr, val);
+ 		break;
+ 	}
+-	return SEQ2(eff, ret_eff);
++	// only stores behind a load of the same address
++	return when_exclusive(insn, is_thumb, mem_idx, SEQ4(
++		SETL("linked", EQ(VARG("exclusive"), UNSIGNED(RZ_ARM_IL_EXCLUSIVE_BITS, ARG(mem_idx)))),
++		SETG("exclusive", SN(RZ_ARM_IL_EXCLUSIVE_BITS, -1)),
++		BRANCH(VARL("linked"), eff, NOP()),
++		ret_eff));
+ }
+ 
+ /**
+@@ -1167,9 +1147,18 @@ static RzILOpEffect *bitwise(cs_insn *insn, bool is_thumb) {
+ 		return NULL;
+ 	}
+ 	bool update_flags = insn->detail->arm.update_flags;
+-	RzILOpBitVector *a = ARG(OPCOUNT() - 2);
++	int last = OPCOUNT() - 1;
++	if (last > 1 && ISIMM(last) && ISIMM(last - 1)) {
++		// the rotation of the constant, see get_imm()
++		last--;
++	}
++	if (is_thumb && REGID(last - 1) == ARM_REG_PC) {
++		// unpredictable
++		return NULL;
++	}
++	RzILOpBitVector *a = ARG(last - 1);
+ 	RzILOpBool *carry = NULL;
+-	RzILOpBitVector *b = ARG_C(OPCOUNT() - 1, update_flags ? &carry : NULL);
++	RzILOpBitVector *b = ARG_C(last, update_flags ? &carry : NULL);
+ 	if (!a || !b) {
+ 		rz_il_op_pure_free(a);
+ 		rz_il_op_pure_free(b);
+@@ -1212,9 +1201,11 @@ static RzILOpEffect *bitwise(cs_insn *insn, bool is_thumb) {
+ 	RzILOpEffect *eff = write_reg(REGID(0), res);
+ 	if (update_flags) {
+ 		if (carry) {
+-			return SEQ3(
++			// the result can be written to the register that is shifted
++			return SEQ4(
++				SETL("carry", carry),
+ 				eff,
+-				SETG("cf", carry),
++				SETG("cf", VARL("carry")),
+ 				update_flags_zn(REG(0)));
+ 		} else {
+ 			return SEQ2(eff, update_flags_zn(REG(0)));
+@@ -1237,7 +1228,7 @@ static RzILOpEffect *tst(cs_insn *insn, bool is_thumb) {
+ 		rz_il_op_pure_free(carry);
+ 		return NULL;
+ 	}
+-	RzILOpBitVector *res = insn->id == ARM_INS_TST ? LOGAND(a, b) : LOGOR(a, b);
++	RzILOpBitVector *res = insn->id == ARM_INS_TST ? LOGAND(a, b) : LOGXOR(a, b);
+ 	if (carry) {
+ 		return SEQ2(
+ 			SETG("cf", carry),
+@@ -1384,11 +1375,11 @@ static RzILOpEffect *stm(cs_insn *insn, bool is_thumb) {
+ 	if (!ptr) {
+ 		return NULL;
+ 	}
+-	bool decrement = insn->id == ARM_INS_PUSH || insn->id == ARM_INS_STMDA || insn->id == ARM_INS_STMDB || insn->id == ARM_INS_VSTMDB;
++	bool decrement = insn->id == ARM_INS_PUSH || insn->id == ARM_INS_STMDA || insn->id == ARM_INS_STMDB;
+ #if CS_NEXT_VERSION < 6
+ 	decrement |= insn->id == ARM_INS_VPUSH;
+ #endif
+-	bool before = insn->id == ARM_INS_PUSH || insn->id == ARM_INS_STMDB || insn->id == ARM_INS_VSTMDB || insn->id == ARM_INS_STMIB;
++	bool before = insn->id == ARM_INS_PUSH || insn->id == ARM_INS_STMDB || insn->id == ARM_INS_STMIB;
+ #if CS_NEXT_VERSION < 6
+ 	before |= insn->id == ARM_INS_VPUSH;
+ #endif
+@@ -1470,7 +1461,7 @@ static RzILOpEffect *ldm(cs_insn *insn, bool is_thumb) {
+ 			eff = bx_write_pc(VARL("tgt"));
+ 		}
+ 	}
+-	bool decrement = insn->id == ARM_INS_LDMDA || insn->id == ARM_INS_LDMDB || insn->id == ARM_INS_VLDMDB;
++	bool decrement = insn->id == ARM_INS_LDMDA || insn->id == ARM_INS_LDMDB;
+ 	bool before = insn->id == ARM_INS_LDMDB || insn->id == ARM_INS_LDMIB || insn->id == ARM_INS_VLDMIA;
+ #if CS_NEXT_VERSION >= 6
+ 	before &= !(insn->alias_id == ARM_INS_ALIAS_POP || insn->alias_id == ARM_INS_ALIAS_VPOP);
+@@ -1555,10 +1546,6 @@ static RzILOpEffect *svc(cs_insn *insn, bool is_thumb) {
+ 	return GOTO("svc");
+ }
+ 
+-static void label_svc(RzILVM *vm, RzILOpEffect *op) {
+-	// stub, nothing to do here
+-}
+-
+ /**
+  * Capstone: ARM_INS_HVC
+  * ARM: hvc
+@@ -1567,10 +1554,6 @@ static RzILOpEffect *hvc(cs_insn *insn, bool is_thumb) {
+ 	return GOTO("hvc");
+ }
+ 
+-static void label_hvc(RzILVM *vm, RzILOpEffect *op) {
+-	// stub, nothing to do here
+-}
+-
+ /**
+  * Capstone: ARM_INS_BFC
+  * ARM: bfc
+@@ -2050,17 +2033,17 @@ static RzILOpEffect *pkhbt(cs_insn *insn, bool is_thumb) {
+ 	if (!ISREG(0)) {
+ 		return NULL;
+ 	}
+-	RzILOpBitVector *hv = ARG(1);
+-	RzILOpBitVector *lv = ARG(2);
+-	if (!hv || !lv) {
+-		rz_il_op_pure_free(hv);
+-		rz_il_op_pure_free(lv);
++	RzILOpBitVector *n = ARG(1);
++	RzILOpBitVector *m = ARG(2);
++	if (!n || !m) {
++		rz_il_op_pure_free(n);
++		rz_il_op_pure_free(m);
+ 		return NULL;
+ 	}
+-	hv = UNSIGNED(16, SHIFTR0(hv, UN(5, 16)));
+-	lv = UNSIGNED(16, lv);
+-	bool tbform = insn->id == ARM_INS_PKHTB;
+-	return write_reg(REGID(0), tbform ? APPEND(hv, lv) : APPEND(lv, hv));
++	const bool tbform = insn->id == ARM_INS_PKHTB;
++	RzILOpBitVector *top = UNSIGNED(16, SHIFTR0(tbform ? n : m, UN(5, 16)));
++	RzILOpBitVector *bottom = UNSIGNED(16, tbform ? m : n);
++	return write_reg(REGID(0), APPEND(top, bottom));
+ }
+ 
+ /**
+@@ -2966,7 +2949,7 @@ static RzILOpEffect *smlaw(cs_insn *insn, bool is_thumb) {
+  * ARM: smmla, smmlar, smmls, smmlsr
+  */
+ static RzILOpEffect *smmla(cs_insn *insn, bool is_thumb) {
+-	if (!ISREG(0)) {
++	if (!ISREG(0) || REGID(3) == ARM_REG_PC) {
+ 		return NULL;
+ 	}
+ 	RzILOpBitVector *a = ARG(1);
+@@ -3090,1528 +3073,93 @@ static RzILOpEffect *tbb(cs_insn *insn, bool is_thumb) {
+ 	return JMP(ADD(U32(PC(insn->address, is_thumb)), SHIFTL0(UNSIGNED(32, off), UN(5, 1))));
+ }
+ 
+-static RzILOpEffect *write_reg_lane(arm_reg reg, ut32 lane, ut32 vec_size, RzILOpBitVector *v) {
+-	ut32 reg_size = reg_bits(reg);
+-	ut32 offset = vec_size * lane;
+-
+-	// up bound is reg_bits(<Qd>)
+-	if (offset + vec_size > 128) {
+-		return NULL;
+-	}
+-
+-	RzILOpBitVector *sft_val = SHIFTL0(UNSIGNED(reg_size, v), UN(8, offset));
+-	return write_reg(reg, sft_val);
+-}
+-
+ /**
+  * For Extend Instruction Set
+  * TODO: Split to a separate file and include before arm lifter
+  * VFP and NEON
+  */
+ 
++#if CS_NEXT_VERSION >= 6
+ /**
+- * Capstone: ARM_INS_VMOV
+- * ARM: vmov
++ * \brief Tests if the instruction is part of a float supporting
++ * group (NEON, VFP MVEFloat...).
++ *
++ * \param insn The instruction to test.
++ * \return true The instruction is a float instruction.
++ * \return false The instruction is not a float instruction.
+  */
+-static RzILOpEffect *vmov(cs_insn *insn, bool is_thumb) {
+-	if (OPCOUNT() < 2 || !ISREG(0) || (!ISIMM(1) && !ISREG(1))) {
+-		return NULL;
+-	}
+-
+-	// vmov for immediate must be unconditional
+-	// vmov.<dt> <Qd>, or vmov.<dt> <Dd>
+-	// vmov.F32 <Sd>, or vmov.F64 <Qd>
+-	if (ISIMM(1)) {
+-		// possible : I8, I16, I32, I64, F32 for Q/D register
+-		// possible : F32 for S register
+-		// possible : F64 for D register
+-		ut32 imm_width = DT_WIDTH(insn);
+-		if (!imm_width) {
+-			return NULL;
+-		}
+-		ut32 reg_width = REG_WIDTH(0);
+-		if (reg_width < imm_width) {
+-			return NULL;
+-		}
+-
+-		ut32 imm = get_imm(insn, 1, NULL);
+-		RzILOpBitVector *imm_bv = repeated_imm(imm_width, reg_width, imm);
+-		if (!imm_bv) {
+-			return NULL;
+-		}
+-
+-		// vmvn Dd, imm
+-		if (insn->id == ARM_INS_VMVN) {
+-			imm_bv = LOGNOT(imm_bv);
+-		}
+-
+-		return write_reg(REGID(0), imm_bv);
+-	}
+-
+-	// 2 core registers and 1 double-word register
+-	if (OPCOUNT() == 3) {
+-		if (!is_core_reg(REGID(0))) {
+-			// vmov <Dm> <Rt1> <Rt2>, Dm[low] = Rt1, Dm[high] = Rt2
+-			RzILOpBitVector *rt1_val = REG(1);
+-			RzILOpBitVector *rt2_val = REG(2);
+-			if (!rt1_val || !rt2_val) {
+-				return NULL;
+-			}
+-			return write_reg(REGID(0), APPEND(rt2_val, rt1_val));
+-		}
+-		// vmov <Rt1> <Rt2> <Dm>, Rt1 = Dm[low], Rt2 = Dm[high]
+-		RzILOpBitVector *reg_val = REG(2);
+-		if (!reg_val) {
+-			return NULL;
+-		}
+-		RzILOpBitVector *rt1_val = UNSIGNED(32, DUP(reg_val));
+-		RzILOpBitVector *rt2_val = UNSIGNED(32, SHIFTR0(reg_val, UN(8, 32)));
+-		return SEQ2(write_reg(REGID(0), rt1_val),
+-			write_reg(REGID(1), rt2_val));
+-	}
+-
+-	// 2 core registers and 2 single-word registers
+-	// vmov <Sm1> <Sm2> <Rt1> <Rt2>
+-	// vmov <Rt1> <Rt2> <Sm1> <Sm2>
+-	if (OPCOUNT() == 4) {
+-		RzILOpBitVector *rt1_val = REG(2);
+-		RzILOpBitVector *rt2_val = REG(3);
+-		if (!rt1_val || !rt2_val) {
+-			return NULL;
+-		}
+-		return SEQ2(write_reg(REGID(0), rt1_val),
+-			write_reg(REGID(1), rt2_val));
+-	}
+-
+-	// core register to scalar
+-	if (NEON_LANE(0) != -1 && !is_core_reg(REGID(0)) && is_core_reg(REGID(1))) {
+-		// vmov.<vec_size> <Dd>[lane], <Rt>
+-		// <Dd>[lane] = <Rt>{vecsize - 1 : 0}
+-		if (!VVEC_SIZE(insn) || NEON_LANE(0) == -1) {
+-			return NULL;
+-		}
+-		RzILOpBitVector *rt_val = UNSIGNED(VVEC_SIZE(insn), REG(1));
+-		return write_reg_lane(REGID(0), NEON_LANE(0), VVEC_SIZE(insn), rt_val);
+-	}
+-
+-	// scalar to core register
+-	if (NEON_LANE(1) != -1 && !is_core_reg(REGID(1)) && is_core_reg(REGID(0))) {
+-		// vmov.<dt> <Rt> <Dd>[lane]
+-		// <Rt> = extend_to_32(<Dd>[lane], lane has size of dt)
+-		// unsigned/signed extend is specified by <dt> in capstone
+-		if (VVEC_DT(insn) == ARM_VECTORDATA_INVALID) {
+-			return NULL;
+-		}
+-		bool use_zero_ext = true;
+-		if (VVEC_DT(insn) == ARM_VECTORDATA_S8 || VVEC_DT(insn) == ARM_VECTORDATA_S16) {
+-			use_zero_ext = false;
++RZ_IPI bool rz_arm_cs_is_float_insn(const cs_insn *insn) {
++	rz_return_val_if_fail(insn && insn->detail, false);
++	uint32_t i = 0;
++	arm_insn_group group_it = insn->detail->groups[i];
++	while (group_it) {
++		switch (group_it) {
++		default:
++			break;
++		case ARM_FEATURE_HASNEON:
++		case ARM_FEATURE_HASVFP2:
++		case ARM_FEATURE_HASVFP3:
++		case ARM_FEATURE_HASVFP4:
++		case ARM_FEATURE_HASDPVFP:
++		case ARM_FEATURE_HASMVEFLOAT:
++			return true;
+ 		}
+-		RzILOpBitVector *lane_val = read_reg_lane(REGID(1), NEON_LANE(1), DT_WIDTH(insn));
+-		RzILOpBitVector *ext_lane_val = use_zero_ext ? UNSIGNED(32, lane_val) : SIGNED(32, lane_val);
+-		return write_reg(REGID(0), ext_lane_val);
+-	}
+-
+-	// 1. vmov rd, rn
+-	// 2. core register and single-word register
+-	RzILOpBitVector *val = ARG(1);
+-	if (!val) {
+-		return NULL;
+-	}
+-
+-	// vmvn Qd, Qn
+-	if (insn->id == ARM_INS_VMVN) {
+-		val = LOGNOT(val);
++		group_it = insn->detail->groups[++i];
+ 	}
+-
+-	return write_reg(REGID(0), val);
++	return false;
+ }
++#endif
+ 
+ /**
+- * Capstone: ARM_INS_VMRS
+- * ARM: vmrs
+- * read extension/NEON system register into core register
++ * Lift an ARM instruction to RzIL, without considering its condition
++ *
++ * Currently unimplemented:
++ * - BKPT: causes a breakpoint instruction exception
++ * - CPS changing the mode: needs the banked registers
++ * - CRC32, CRC32C: does crc32, new feature in armv8
++ * - CSDB, DMB, DSB, ESB, ISB, PSSBB, SB, SSBB: synchronization, memory barriers
++ * - DCPS1, DCPS2, DCPS3: for debuggers
++ * - ERET: exception return
++ * - HLT: software breakpoint
++ * - LDC, MCR, MRC, MRRC, STC: coprocessor instructions
++ * - SETEND: switches endianness, but it's out of control of the IL
++ * - SETPAN: not supported by capstone
++ * - SEV, SEVL: multiprocessor event
++ * - SMC: secure monitor call
++ * - SRS: depends on mode, unpredictable in user mode
++ * - UDF: permanently undefined
++ * - WFE, WFI: wait
+  */
+-static RzILOpEffect *vmrs(cs_insn *insn, bool is_thumb) {
+-	if (!ISREG(0) || !ISREG(1)) {
+-		return NULL;
+-	}
+-
+-	// VMRS <Rt>, FPSCR only
+-	if (REGID(1) != ARM_REG_FPSCR) {
+-		return NULL;
+-	}
+-
+-	// if <Rt> is APSR, transfer to flags
+-	if (REGID(0) == ARM_REG_APSR_NZCV) {
+-		RzILOpBitVector *val = VARG("fpscr");
+-		return SEQ4(
+-			SETG("nf", INV(IS_ZERO(LOGAND(val, U32(1ul << 31))))),
+-			SETG("zf", INV(IS_ZERO(LOGAND(DUP(val), U32(1ul << 30))))),
+-			SETG("cf", INV(IS_ZERO(LOGAND(DUP(val), U32(1ul << 29))))),
+-			SETG("vf", INV(IS_ZERO(LOGAND(DUP(val), U32(1ul << 28))))));
+-	}
++#include "arm_il32_vector.inc"
+ 
+-	if (is_core_reg(REGID(0)) && REGID(0) != ARM_REG_PC) {
+-		return write_reg(REGID(0), VARG("fpscr"));
++static RzILOpEffect *il_unconditional(csh *handle, cs_insn *insn, bool is_thumb, bool mclass) {
++	switch (insn->id) {
++	// --
++	// Base Instruction Set
++	case ARM_INS_CLREX:
++		return SETG("exclusive", SN(RZ_ARM_IL_EXCLUSIVE_BITS, -1));
++	case ARM_INS_DBG:
++#if CS_NEXT_VERSION < 6
++	case ARM_INS_NOP:
++#else
++	case ARM_INS_HINT:
++#endif
++	case ARM_INS_PLD:
++	case ARM_INS_PLDW:
++	case ARM_INS_PLI:
++		// barriers/synchronization
++	case ARM_INS_DMB:
++	case ARM_INS_DSB:
++	case ARM_INS_ISB:
++		return NOP();
++	case ARM_INS_B: {
++		RzILOpBitVector *dst = ARG(0);
++		return dst ? JMP(dst) : NULL;
+ 	}
+-
+-	return NULL;
+-}
+-
+-/**
+- * Capstone: ARM_INS_VMSR
+- * ARM: vmsr
+- * write core register value into extension/NEON system register
+- */
+-static RzILOpEffect *vmsr(cs_insn *insn, bool is_thumb) {
+-	if (!ISREG(0) || REGID(0) != ARM_REG_FPSCR) {
+-		return NULL;
+-	}
+-
+-	RzILOpBitVector *val;
+-	if (REGID(1) == ARM_REG_CPSR || REGID(1) == ARM_REG_SPSR || REGID(1) == ARM_REG_APSR) {
+-		val = LOGOR(ITE(VARG("nf"), U32(1ul << 31), U32(0)),
+-			LOGOR(ITE(VARG("zf"), U32(1ul << 30), U32(0)),
+-				LOGOR(ITE(VARG("cf"), U32(1ul << 29), U32(0)),
+-					LOGOR(ITE(VARG("vf"), U32(1ul << 28), U32(0)),
+-						LOGOR(ITE(VARG("qf"), U32(1ul << 27), U32(0)),
+-							SHIFTL0(UNSIGNED(32, VARG("gef")), UN(5, 16)))))));
+-	} else if (REGID(1) == ARM_REG_APSR_NZCV) {
+-		val = LOGOR(ITE(VARG("nf"), U32(1ul << 31), U32(0)),
+-			LOGOR(ITE(VARG("zf"), U32(1ul << 30), U32(0)),
+-				LOGOR(ITE(VARG("cf"), U32(1ul << 29), U32(0)),
+-					LOGOR(ITE(VARG("vf"), U32(1ul << 28), U32(0)),
+-						U32(0)))));
+-	} else {
+-		val = ARG(1);
+-	}
+-
+-	return SETG("fpscr", val);
+-}
+-
+-/**
+- * Capstone: ARM_INS_VAND, ARM_INS_VORR, ARM_INS_VORN, ARM_INS_VEOR, ARM_INS_VBIC,
+- * vand, vorr, vorn, veor, vbic
+- */
+-static RzILOpEffect *vbitwise(cs_insn *insn, bool is_thumb) {
+-	if (!ISREG(0) || OPCOUNT() < 2) {
+-		return NULL;
+-	}
+-
+-	// has following types:
+-	// 1. bitwise_op <dst>, #imm
+-	// 2. bitwise_op <dst>, <src1>, <src2>
+-	RzILOpBitVector *src_a = ARG(OPCOUNT() - 2);
+-	RzILOpBitVector *src_b;
+-
+-	// pseudo-instruction VAND(imm) disassembly produces VBIC(imm)
+-	// pseudo-instruction VORN(imm) disassembly produces VORR(imm)
+-	if ((insn->id == ARM_INS_VBIC || insn->id == ARM_INS_VORR) && ISIMM(OPCOUNT() - 1)) {
+-		ut32 imm = get_imm(insn, OPCOUNT() - 1, NULL);
+-		src_b = repeated_imm(DT_WIDTH(insn), REG_WIDTH(0), imm);
+-	} else {
+-		src_b = REG(OPCOUNT() - 1);
+-	}
+-
+-	if (!src_a || !src_b) {
+-		rz_il_op_pure_free(src_a);
+-		rz_il_op_pure_free(src_b);
+-		return NULL;
+-	}
+-
+-	RzILOpBitVector *res;
+-	switch (insn->id) {
+-	case ARM_INS_VAND:
+-		res = LOGAND(src_a, src_b);
+-		break;
+-	case ARM_INS_VORR:
+-		res = LOGOR(src_a, src_b);
+-		break;
+-	case ARM_INS_VORN:
+-		res = LOGOR(src_a, LOGNOT(src_b));
+-		break;
+-	case ARM_INS_VEOR:
+-		res = LOGXOR(src_a, src_b);
+-		break;
+-	case ARM_INS_VBIC:
+-		res = LOGAND(src_a, LOGNOT(src_b));
+-		break;
+-	default:
+-		rz_il_op_pure_free(src_a);
+-		rz_il_op_pure_free(src_b);
+-		return NULL;
+-	}
+-
+-	return write_reg(REGID(0), res);
+-}
+-
+-/**
+- * Capstone: ARM_INS_VBIT, ARM_INS_VBIF, ARM_INS_VBSL
+- * ARM: vbit, vbif, vbsl
+- */
+-static RzILOpEffect *vbit_insert(cs_insn *insn, bool is_thumb) {
+-	if (!ISREG(0) || OPCOUNT() < 3) {
+-		return NULL;
+-	}
+-
+-	// v<op> <Qd>, <Qn>, <Qm>
+-	// v<op> <Dd>, <Dn>, <Dm>
+-	RzILOpBitVector *d = REG(0);
+-	RzILOpBitVector *n = REG(1);
+-	RzILOpBitVector *m = REG(2);
+-
+-	if (!d || !n || !m) {
+-		rz_il_op_pure_free(d);
+-		rz_il_op_pure_free(n);
+-		rz_il_op_pure_free(m);
+-		return NULL;
+-	}
+-
+-	RzILOpBitVector *res;
+-	switch (insn->id) {
+-	case ARM_INS_VBIF:
+-		// Rd = (d and m) or (n and not(m))
+-		res = LOGOR(LOGAND(d, m), LOGAND(n, LOGNOT(DUP(m))));
+-		break;
+-	case ARM_INS_VBIT:
+-		// Rd = (n and m) or (d and not(m))
+-		res = LOGOR(LOGAND(n, m), LOGAND(d, LOGNOT(DUP(m))));
+-		break;
+-	case ARM_INS_VBSL:
+-		// Rd = (n and d) or (m and not(d))
+-		res = LOGOR(LOGAND(n, d), LOGAND(m, LOGNOT(DUP(d))));
+-		break;
+-	default:
+-		rz_il_op_pure_free(d);
+-		rz_il_op_pure_free(n);
+-		rz_il_op_pure_free(m);
+-		return NULL;
+-	}
+-
+-	return write_reg(REGID(0), res);
+-}
+-
+-/**
+- * Capstone: ARM_INS_VCEQ, ARM_INS_VCGE, ARM_INS_VCGT, ARM_INS_VCLE, ARM_INS_VCLT
+- * ARM_INS_VACGE, ARM_INS_VACGT
+- * ARM: vceq, vcge, vcgt, vcle, vclt, vacge, vacgt, [pseudo: vacle, vaclt]
+- */
+-static RzILOpEffect *vec_cmp(cs_insn *insn, bool is_thumb) {
+-	if (!ISREG(0) && OPCOUNT() < 3) {
+-		return NULL;
+-	}
+-
+-	if (VVEC_DT(insn) == ARM_VECTORDATA_F32) {
+-		ut32 vec_size = 32;
+-		RzILOpEffect *eff = EMPTY();
+-		for (int i = 0; i < REG_WIDTH(0) / vec_size; ++i) {
+-			RzILOpFloat *l_elem = BV2F(RZ_FLOAT_IEEE754_BIN_32,
+-				read_reg_lane(REGID(1), i, vec_size));
+-			RzILOpFloat *r_elem = ISIMM(2) ? F32(0.0f) : BV2F(RZ_FLOAT_IEEE754_BIN_32, read_reg_lane(REGID(2), i, vec_size));
+-			RzILOpBool *cond = NULL;
+-			switch (insn->id) {
+-			case ARM_INS_VCEQ:
+-				cond = FEQ(l_elem, r_elem);
+-				break;
+-			case ARM_INS_VCGE:
+-				cond = INV(FORDER(l_elem, r_elem));
+-				break;
+-			case ARM_INS_VCGT:
+-				cond = FORDER(r_elem, l_elem);
+-				break;
+-			case ARM_INS_VCLE:
+-				cond = INV(FORDER(r_elem, l_elem));
+-				break;
+-			case ARM_INS_VCLT:
+-				cond = FORDER(l_elem, r_elem);
+-				break;
+-			case ARM_INS_VACGE:
+-				cond = INV(FORDER(FABS(l_elem), FABS(r_elem)));
+-				break;
+-			case ARM_INS_VACGT:
+-				cond = FORDER(FABS(r_elem), FABS(l_elem));
+-				break;
+-			default:
+-				rz_il_op_pure_free(l_elem);
+-				rz_il_op_pure_free(r_elem);
+-				rz_il_op_effect_free(eff);
+-				return NULL;
+-			}
+-
+-			eff = SEQ2(eff,
+-				write_reg_lane(REGID(0), i, vec_size,
+-					ITE(cond, LOGNOT(UN(vec_size, 0)), UN(vec_size, 0))));
+-		}
+-		return eff;
+-	}
+-
+-	// for integer number
+-	ut32 vec_size = DT_WIDTH(insn);
+-	if (!vec_size) {
+-		return NULL;
+-	}
+-	RzILOpEffect *eff = EMPTY();
+-	for (int i = 0; i < REG_WIDTH(0) / vec_size; ++i) {
+-		RzILOpBitVector *l_elem = read_reg_lane(REGID(1), i, vec_size);
+-		RzILOpBitVector *r_elem = ISIMM(2) ? UN(vec_size, 0) : read_reg_lane(REGID(2), i, vec_size);
+-
+-		RzILOpBool *cond = NULL;
+-		bool as_signed = is_vec_signed(VVEC_DT(insn));
+-		switch (insn->id) {
+-		case ARM_INS_VCEQ:
+-			cond = EQ(l_elem, r_elem);
+-			break;
+-		case ARM_INS_VCGE:
+-			cond = as_signed ? SGE(l_elem, r_elem) : UGE(l_elem, r_elem);
+-			break;
+-		case ARM_INS_VCGT:
+-			cond = as_signed ? SGT(l_elem, r_elem) : UGT(l_elem, r_elem);
+-			break;
+-		case ARM_INS_VCLE:
+-			cond = as_signed ? SLE(l_elem, r_elem) : ULE(l_elem, r_elem);
+-			break;
+-		case ARM_INS_VCLT:
+-			cond = as_signed ? SLT(l_elem, r_elem) : SLE(l_elem, r_elem);
+-			break;
+-		default:
+-			rz_il_op_pure_free(l_elem);
+-			rz_il_op_pure_free(r_elem);
+-			rz_il_op_effect_free(eff);
+-			return NULL;
+-		}
+-
+-		eff = SEQ2(eff,
+-			write_reg_lane(REGID(0), i, vec_size,
+-				ITE(cond, LOGNOT(UN(vec_size, 0)), UN(vec_size, 0))));
+-	}
+-
+-	return eff;
+-}
+-
+-static RzILOpEffect *vtst(cs_insn *insn, bool is_thumb) {
+-	if (OPCOUNT() < 3) {
+-		return NULL;
+-	}
+-
+-	// vtst <Vd>, <Vn>, <Vm>
+-	// for each lane:
+-	// Vd = iszero((n and m)) ? zero : not(zero)
+-	ut32 vec_size = VVEC_SIZE(insn);
+-	RzILOpEffect *eff = EMPTY();
+-	for (int i = 0; i < REG_WIDTH(0) / vec_size; ++i) {
+-		RzILOpBitVector *n = read_reg_lane(REGID(1), i, vec_size);
+-		RzILOpBitVector *m = read_reg_lane(REGID(2), i, vec_size);
+-		RzILOpBitVector *d = ITE(IS_ZERO(LOGAND(n, m)),
+-			UN(vec_size, 0),
+-			LOGNOT(UN(vec_size, 0)));
+-		eff = SEQ2(eff,
+-			write_reg_lane(REGID(0), i, vec_size, d));
+-	}
+-
+-	return eff;
+-}
+-
+-/**
+- * \brief Whether the register list of a VLDn or VSTn, the operands before the memory one, holds only D registers
+- *
+- * A list running past d31 is unpredictable, and Capstone continues it with
+- * other registers. Writing a lane of those frees the loaded value, while the
+- * multiple element forms go on with its address. Capstone v4 and v5 give a
+- * post-index register after the memory operand.
+- */
+-static bool neon_list_is_dregs(cs_insn *insn) {
+-	ut32 i = 0;
+-	for (; i < OPCOUNT() && !ISMEM(i); i++) {
+-		if (!ISREG(i) || REGID(i) < ARM_REG_D0 || REGID(i) > ARM_REG_D31) {
+-			return false;
+-		}
+-	}
+-	return i > 0;
+-}
+-
+-static RzILOpEffect *vldn_multiple_elem(cs_insn *insn, bool is_thumb) {
+-	ut32 mem_idx;
+-	ut32 regs = 0;
+-	bool wback = ISWRITEBACK32();
+-	bool use_rm_as_wback_offset = false;
+-	ut32 group_sz = insn->id - ARM_INS_VLD1 + 1;
+-
+-	// vldn {list}, [Rn], Rm
+-	if (ISPOSTINDEX32()) {
+-		use_rm_as_wback_offset = true;
+-	}
+-	regs = OPCOUNT() - 1;
+-
+-	// mem_idx
+-	mem_idx = regs;
+-
+-	// assert list_size % n == 0
+-	// assert they were all Dn
+-	ut32 n_groups = regs / group_sz;
+-	ut32 elem_bits = VVEC_SIZE(insn);
+-	ut32 elem_bytes = elem_bits / 8;
+-	ut32 lanes = 64 / elem_bits;
+-	ut32 addr_bits = REG_WIDTH(mem_idx);
+-
+-	RzILOpEffect *wback_eff = NULL;
+-	RzILOpEffect *eff = EMPTY();
+-	RzILOpBitVector *addr = ISPOSTINDEX32() ? MEMBASE(mem_idx) : ARG(mem_idx);
+-
+-	for (int i = 0; i < n_groups; ++i) {
+-		for (int j = 0; j < lanes; ++j) {
+-			RzILOpBitVector *data0, *data1, *data2, *data3;
+-			ut32 vreg_idx = i * group_sz;
+-			switch (group_sz) {
+-			case 1:
+-				data0 = LOADW(elem_bits, addr);
+-				eff = SEQ2(eff,
+-					write_reg_lane(REGID(vreg_idx), j, elem_bits, data0));
+-				break;
+-			case 2:
+-				data0 = LOADW(elem_bits, addr);
+-				addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-				data1 = LOADW(elem_bits, addr);
+-				eff = SEQ3(eff,
+-					write_reg_lane(REGID(vreg_idx), j, elem_bits, data0),
+-					write_reg_lane(REGID(vreg_idx + 1), j, elem_bits, data1));
+-				break;
+-			case 3:
+-				data0 = LOADW(elem_bits, addr);
+-				addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-				data1 = LOADW(elem_bits, addr);
+-				addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-				data2 = LOADW(elem_bits, addr);
+-				eff = SEQ4(eff,
+-					write_reg_lane(REGID(vreg_idx), j, elem_bits, data0),
+-					write_reg_lane(REGID(vreg_idx + 1), j, elem_bits, data1),
+-					write_reg_lane(REGID(vreg_idx + 2), j, elem_bits, data2));
+-				break;
+-			case 4:
+-				data0 = LOADW(elem_bits, addr);
+-				addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-				data1 = LOADW(elem_bits, addr);
+-				addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-				data2 = LOADW(elem_bits, addr);
+-				addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-				data3 = LOADW(elem_bits, addr);
+-				eff = SEQ5(eff,
+-					write_reg_lane(REGID(vreg_idx), j, elem_bits, data0),
+-					write_reg_lane(REGID(vreg_idx + 1), j, elem_bits, data1),
+-					write_reg_lane(REGID(vreg_idx + 2), j, elem_bits, data2),
+-					write_reg_lane(REGID(vreg_idx + 3), j, elem_bits, data3));
+-				break;
+-			default:
+-				rz_warn_if_reached();
+-				return NULL;
+-			}
+-			addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-		}
+-	}
+-
+-	// free last address inc op
+-	rz_il_op_pure_free(addr);
+-
+-	// update Rn
+-	// if write_back then Rn = Rn + (if use_rm then Rm else 8 * regs)
+-	if (wback) {
+-		RzILOpBitVector *new_offset = use_rm_as_wback_offset ? MEMINDEX(mem_idx) : UN(32, 8 * regs);
+-		wback_eff = write_reg(REGBASE(mem_idx), ADD(MEMBASE(mem_idx), new_offset));
+-	} else {
+-		wback_eff = EMPTY();
+-	}
+-
+-	return SEQ2(eff, wback_eff);
+-}
+-
+-static RzILOpEffect *vldn_single_lane(cs_insn *insn, bool is_thumb) {
+-	ut32 mem_idx;
+-	bool use_rm_as_wback_offset = false;
+-	ut32 regs; // number of regs in {list}
+-
+-	if (ISPOSTINDEX32()) {
+-		use_rm_as_wback_offset = true;
+-	}
+-	regs = OPCOUNT() - 1;
+-	mem_idx = regs;
+-
+-	ut32 group_sz = insn->id - ARM_INS_VLD1 + 1;
+-	if (group_sz != regs) {
+-		return NULL;
+-	}
+-
+-	RzILOpBitVector *data0, *data1, *data2, *data3;
+-	RzILOpEffect *eff;
+-	RzILOpBitVector *addr = ISPOSTINDEX32() ? MEMBASE(mem_idx) : ARG(mem_idx);
+-	ut32 vreg_idx = 0;
+-	ut32 elem_bits = VVEC_SIZE(insn);
+-	ut32 elem_bytes = elem_bits / 8;
+-	ut32 addr_bits = REG_WIDTH(mem_idx);
+-
+-	// vld1/vld2/vld3/vld4, max(lane_size) == 4 Bytes
+-	if (group_sz > 4 || elem_bytes > 4) {
+-		return NULL;
+-	}
+-
+-	unsigned char lane = NEON_LANE(0);
+-	switch (group_sz) {
+-	case 1:
+-		data0 = LOADW(elem_bits, addr);
+-		eff = write_reg_lane(REGID(vreg_idx), lane, elem_bits, data0);
+-		break;
+-	case 2:
+-		data0 = LOADW(elem_bits, addr);
+-		addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-		data1 = LOADW(elem_bits, addr);
+-		eff = SEQ2(write_reg_lane(REGID(vreg_idx), lane, elem_bits, data0),
+-			write_reg_lane(REGID(vreg_idx + 1), lane, elem_bits, data1));
+-		break;
+-	case 3:
+-		data0 = LOADW(elem_bits, addr);
+-		addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-		data1 = LOADW(elem_bits, addr);
+-		addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-		data2 = LOADW(elem_bits, addr);
+-		eff = SEQ3(write_reg_lane(REGID(vreg_idx), lane, elem_bits, data0),
+-			write_reg_lane(REGID(vreg_idx + 1), lane, elem_bits, data1),
+-			write_reg_lane(REGID(vreg_idx + 2), lane, elem_bits, data2));
+-		break;
+-	case 4:
+-		data0 = LOADW(elem_bits, addr);
+-		addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-		data1 = LOADW(elem_bits, addr);
+-		addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-		data2 = LOADW(elem_bits, addr);
+-		addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-		data3 = LOADW(elem_bits, addr);
+-		eff = SEQ4(write_reg_lane(REGID(vreg_idx), lane, elem_bits, data0),
+-			write_reg_lane(REGID(vreg_idx + 1), lane, elem_bits, data1),
+-			write_reg_lane(REGID(vreg_idx + 2), lane, elem_bits, data2),
+-			write_reg_lane(REGID(vreg_idx + 3), lane, elem_bits, data3));
+-		break;
+-	default:
+-		rz_warn_if_reached();
+-		return NULL;
+-	}
+-
+-	bool wback = ISWRITEBACK32();
+-	RzILOpEffect *wback_eff;
+-	if (wback) {
+-		RzILOpBitVector *new_offset = use_rm_as_wback_offset ? MEMINDEX(mem_idx) : UN(32, (ut64)elem_bytes * group_sz);
+-		wback_eff = write_reg(REGID(mem_idx), ADD(MEMBASE(mem_idx), new_offset));
+-	} else {
+-		wback_eff = EMPTY();
+-	}
+-
+-	return SEQ2(eff, wback_eff);
+-}
+-
+-static RzILOpEffect *vldn_all_lane(cs_insn *insn, bool is_thumb) {
+-	ut32 mem_idx;
+-	bool use_rm_as_wback_offset = false;
+-	ut32 regs; // number of regs in {list}
+-
+-	if (ISPOSTINDEX32()) {
+-		use_rm_as_wback_offset = true;
+-	}
+-	regs = OPCOUNT() - 1;
+-	mem_idx = regs;
+-
+-	ut32 group_sz = insn->id - ARM_INS_VLD1 + 1;
+-	if (group_sz != regs) {
+-		return NULL;
+-	}
+-
+-	RzILOpBitVector *data0 = NULL, *data1 = NULL, *data2 = NULL, *data3 = NULL;
+-	RzILOpEffect *eff = NULL;
+-	RzILOpBitVector *addr = ISPOSTINDEX32() ? MEMBASE(mem_idx) : ARG(mem_idx);
+-	ut32 elem_bits = VVEC_SIZE(insn);
+-	ut32 elem_bytes = elem_bits / 8;
+-	ut32 addr_bits = REG_WIDTH(mem_idx);
+-
+-	// vld1/vld2/vld3/vld4, max(lane_size) == 4 Bytes
+-	if (group_sz > 4 || elem_bytes > 4) {
+-		return NULL;
+-	}
+-
+-	ut32 dreg_size = 64;
+-	switch (group_sz) {
+-	case 1:
+-		data0 = replicated_val(elem_bits, dreg_size, LOADW(elem_bits, addr));
+-		eff = write_reg(REGID(0), DUP(data0));
+-		if (regs == 2) {
+-			eff = write_reg(REGID(1), data0);
+-		}
+-		break;
+-	case 2:
+-		data0 = replicated_val(elem_bits, dreg_size, LOADW(elem_bits, addr));
+-		addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-		data1 = replicated_val(elem_bits, dreg_size, LOADW(elem_bits, addr));
+-		eff = SEQ2(write_reg(REGID(0), data0),
+-			write_reg(REGID(1), data1));
+-		break;
+-	case 3:
+-		data0 = replicated_val(elem_bits, dreg_size, LOADW(elem_bits, addr));
+-		addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-		data1 = replicated_val(elem_bits, dreg_size, LOADW(elem_bits, addr));
+-		addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-		data2 = replicated_val(elem_bits, dreg_size, LOADW(elem_bits, addr));
+-		eff = SEQ3(write_reg(REGID(0), data0),
+-			write_reg(REGID(1), data1),
+-			write_reg(REGID(2), data2));
+-		break;
+-	case 4:
+-		data0 = replicated_val(elem_bits, dreg_size, LOADW(elem_bits, addr));
+-		addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-		data1 = replicated_val(elem_bits, dreg_size, LOADW(elem_bits, addr));
+-		addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-		data2 = replicated_val(elem_bits, dreg_size, LOADW(elem_bits, addr));
+-		addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-		data3 = replicated_val(elem_bits, dreg_size, LOADW(elem_bits, addr));
+-		eff = SEQ4(write_reg(REGID(0), data0),
+-			write_reg(REGID(1), data1),
+-			write_reg(REGID(2), data2),
+-			write_reg(REGID(3), data3));
+-		break;
+-	default:
+-		rz_warn_if_reached();
+-		return NULL;
+-	}
+-
+-	bool wback = ISWRITEBACK32();
+-	RzILOpEffect *wback_eff;
+-	if (wback) {
+-		RzILOpBitVector *new_offset = use_rm_as_wback_offset ? MEMINDEX(mem_idx) : UN(32, (ut64)elem_bytes * group_sz);
+-		wback_eff = write_reg(REGID(mem_idx), ADD(MEMBASE(mem_idx), new_offset));
+-	} else {
+-		wback_eff = EMPTY();
+-	}
+-
+-	return SEQ2(eff, wback_eff);
+-}
+-
+-static RzILOpEffect *vldn(cs_insn *insn, bool is_thumb) {
+-	if (OPCOUNT() < 2 || !neon_list_is_dregs(insn)) {
+-		return NULL;
+-	}
+-
+-	// to single lane
+-	if (NEON_LANE(0) != -1) {
+-		return vldn_single_lane(insn, is_thumb);
+-	}
+-
+-	// TODO: capstone cannot distinguish details of the following instructions
+-	// vld3.8 {d0, d1, d2}, [r0] (f420040f)
+-	// vld3.8 {d0[], d1[], d2[]}, [r0] (f4a00e0f)
+-	bool all_lane = (insn->bytes[2] & 0x0C) == 0x0C;
+-	return all_lane ? vldn_all_lane(insn, is_thumb) : vldn_multiple_elem(insn, is_thumb);
+-}
+-
+-static RzILOpEffect *vstn_multiple_elem(cs_insn *insn, bool is_thumb) {
+-	ut32 mem_idx;
+-	ut32 regs = 0;
+-	bool wback = ISWRITEBACK32();
+-	bool use_rm_as_wback_offset = false;
+-	ut32 group_sz = insn->id - ARM_INS_VST1 + 1;
+-
+-	// vldn {list}, [Rn], Rm
+-	if (ISPOSTINDEX32()) {
+-		use_rm_as_wback_offset = true;
+-	}
+-	regs = OPCOUNT() - 1;
+-
+-	// mem_idx
+-	mem_idx = regs;
+-
+-	// assert list_size % n == 0
+-	// assert they were all Dn
+-	ut32 n_groups = regs / group_sz;
+-	ut32 elem_bits = VVEC_SIZE(insn);
+-	ut32 elem_bytes = elem_bits / 8;
+-	ut32 lanes = 64 / elem_bits;
+-	ut32 addr_bits = REG_WIDTH(mem_idx);
+-
+-	RzILOpEffect *wback_eff = NULL;
+-	RzILOpEffect *eff = EMPTY(), *eff_ = NULL, *eff__ = NULL;
+-	RzILOpBitVector *addr = ISPOSTINDEX32() ? MEMBASE(mem_idx) : ARG(mem_idx);
+-
+-	for (int i = 0; i < n_groups; ++i) {
+-		for (int j = 0; j < lanes; ++j) {
+-			RzILOpBitVector *data0, *data1, *data2, *data3;
+-			ut32 vreg_idx = i * group_sz;
+-			switch (group_sz) {
+-			case 1:
+-				data0 = read_reg_lane(REGID(vreg_idx), j, elem_bits);
+-				eff = SEQ2(eff, STOREW(addr, data0));
+-				break;
+-			case 2:
+-				data0 = read_reg_lane(REGID(vreg_idx), j, elem_bits);
+-				data1 = read_reg_lane(REGID(vreg_idx + 1), j, elem_bits);
+-				eff = SEQ2(eff, STOREW(addr, data0));
+-				addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-				eff = SEQ2(eff, STOREW(addr, data1));
+-				break;
+-			case 3:
+-				data0 = read_reg_lane(REGID(vreg_idx), j, elem_bits);
+-				data1 = read_reg_lane(REGID(vreg_idx + 1), j, elem_bits);
+-				data2 = read_reg_lane(REGID(vreg_idx + 2), j, elem_bits);
+-				eff = SEQ2(eff, STOREW(addr, data0));
+-				addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-				eff_ = STOREW(addr, data1);
+-				addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-				eff = SEQ3(eff, eff_, STOREW(addr, data2));
+-				break;
+-			case 4:
+-				data0 = read_reg_lane(REGID(vreg_idx), j, elem_bits);
+-				data1 = read_reg_lane(REGID(vreg_idx + 1), j, elem_bits);
+-				data2 = read_reg_lane(REGID(vreg_idx + 2), j, elem_bits);
+-				data3 = read_reg_lane(REGID(vreg_idx + 3), j, elem_bits);
+-				eff = SEQ2(eff, STOREW(addr, data0));
+-				addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-				eff_ = STOREW(addr, data1);
+-				addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-				eff__ = STOREW(addr, data2);
+-				addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-				eff = SEQ4(eff, eff_, eff__, STOREW(addr, data3));
+-				break;
+-			default:
+-				rz_warn_if_reached();
+-				return NULL;
+-			}
+-			addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-		}
+-	}
+-
+-	// free last address inc op
+-	rz_il_op_pure_free(addr);
+-
+-	// update Rn
+-	// if write_back then Rn = Rn + (if use_rm then Rm else 8 * regs)
+-	if (wback) {
+-		RzILOpBitVector *new_offset = use_rm_as_wback_offset ? MEMINDEX(mem_idx) : UN(32, 8 * regs);
+-		wback_eff = write_reg(REGID(mem_idx), ADD(MEMBASE(mem_idx), new_offset));
+-	} else {
+-		wback_eff = EMPTY();
+-	}
+-
+-	return SEQ2(eff, wback_eff);
+-}
+-
+-static RzILOpEffect *vstn_from_single_lane(cs_insn *insn, bool is_thumb) {
+-	ut32 mem_idx;
+-	bool use_rm_as_wback_offset = false;
+-	ut32 regs; // number of regs in {list}
+-
+-	if (ISPOSTINDEX32()) {
+-		use_rm_as_wback_offset = true;
+-	}
+-	regs = OPCOUNT() - 1;
+-	mem_idx = regs;
+-
+-	ut32 group_sz = insn->id - ARM_INS_VST1 + 1;
+-	if (group_sz != regs) {
+-		return NULL;
+-	}
+-
+-	RzILOpBitVector *data0, *data1, *data2, *data3;
+-	RzILOpEffect *eff, *eff_, *eff__;
+-	RzILOpBitVector *addr = ISPOSTINDEX32() ? MEMBASE(mem_idx) : ARG(mem_idx);
+-	ut32 vreg_idx = 0;
+-	ut32 elem_bits = VVEC_SIZE(insn);
+-	ut32 elem_bytes = elem_bits / 8;
+-	ut32 addr_bits = REG_WIDTH(mem_idx);
+-
+-	if (group_sz > 4 || elem_bytes > 4) {
+-		return NULL;
+-	}
+-
+-	unsigned char lane = NEON_LANE(0);
+-	switch (group_sz) {
+-	case 1:
+-		data0 = read_reg_lane(REGID(vreg_idx), lane, elem_bits);
+-		eff = STOREW(addr, data0);
+-		break;
+-	case 2:
+-		data0 = read_reg_lane(REGID(vreg_idx), lane, elem_bits);
+-		data1 = read_reg_lane(REGID(vreg_idx + 1), lane, elem_bits);
+-		eff = STOREW(addr, data0);
+-		addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-		eff = SEQ2(eff, STOREW(addr, data1));
+-		break;
+-	case 3:
+-		data0 = read_reg_lane(REGID(vreg_idx), lane, elem_bits);
+-		data1 = read_reg_lane(REGID(vreg_idx + 1), lane, elem_bits);
+-		data2 = read_reg_lane(REGID(vreg_idx + 2), lane, elem_bits);
+-		eff = STOREW(addr, data0);
+-		addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-		eff_ = STOREW(addr, data1);
+-		addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-		eff = SEQ3(eff, eff_, STOREW(addr, data2));
+-		break;
+-	case 4:
+-		data0 = read_reg_lane(REGID(vreg_idx), lane, elem_bits);
+-		data1 = read_reg_lane(REGID(vreg_idx + 1), lane, elem_bits);
+-		data2 = read_reg_lane(REGID(vreg_idx + 2), lane, elem_bits);
+-		data3 = read_reg_lane(REGID(vreg_idx + 3), lane, elem_bits);
+-		eff = STOREW(addr, data0);
+-		addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-		eff_ = STOREW(addr, data1);
+-		addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-		eff__ = STOREW(addr, data2);
+-		addr = ADD(DUP(addr), UN(addr_bits, elem_bytes));
+-		eff = SEQ4(eff, eff_, eff__, STOREW(addr, data3));
+-		break;
+-	default:
+-		rz_warn_if_reached();
+-		return NULL;
+-	}
+-
+-	bool wback = ISWRITEBACK32();
+-	RzILOpEffect *wback_eff;
+-	if (wback) {
+-		RzILOpBitVector *new_offset = use_rm_as_wback_offset ? MEMINDEX(mem_idx) : UN(32, (ut64)elem_bytes * group_sz);
+-		wback_eff = write_reg(REGID(mem_idx), ADD(MEMBASE(mem_idx), new_offset));
+-	} else {
+-		wback_eff = EMPTY();
+-	}
+-
+-	return SEQ2(eff, wback_eff);
+-}
+-
+-static RzILOpEffect *vstn(cs_insn *insn, bool is_thumb) {
+-	if (OPCOUNT() < 2 || !neon_list_is_dregs(insn)) {
+-		return NULL;
+-	}
+-
+-	if (NEON_LANE(0) != -1) {
+-		return vstn_from_single_lane(insn, is_thumb);
+-	}
+-
+-	return vstn_multiple_elem(insn, is_thumb);
+-}
+-
+-static RzILOpEffect *try_as_float_cvt(cs_insn *insn, bool is_thumb, bool *success) {
+-	RzFloatFormat from_fmt, to_fmt;
+-	from_fmt = FROM_FMT(VVEC_DT(insn));
+-	to_fmt = TO_FMT(VVEC_DT(insn));
+-	if (from_fmt == RZ_FLOAT_UNK || to_fmt == RZ_FLOAT_UNK) {
+-		*success = false;
+-		return NULL;
+-	}
+-
+-	// note that the ARM manual didn't specify rounding mode
+-	// VFP operation for single and double
+-	if (from_fmt == RZ_FLOAT_IEEE754_BIN_64 || to_fmt == RZ_FLOAT_IEEE754_BIN_64) {
+-		*success = true;
+-		return write_reg(REGID(0), F2BV(FCONVERT(to_fmt, RZ_FLOAT_RMODE_RNE, BV2F(from_fmt, REG(1)))));
+-	}
+-
+-	// NEON vcvt for f16 and f32
+-	// Qn have 4 f32, Dn have 4 f16
+-	ut32 elem_n = 4;
+-	ut32 from_elem_sz = rz_float_get_format_info(from_fmt, RZ_FLOAT_INFO_TOTAL_LEN);
+-	ut32 to_elem_sz = rz_float_get_format_info(to_fmt, RZ_FLOAT_INFO_TOTAL_LEN);
+-
+-	RzILOpEffect *eff = EMPTY();
+-	for (int i = 0; i < elem_n; ++i) {
+-		RzILOpFloat *from_val = BV2F(from_fmt, read_reg_lane(REGID(1), i, from_elem_sz));
+-		eff = SEQ2(eff,
+-			write_reg_lane(REGID(0), i, to_elem_sz,
+-				F2BV(FCONVERT(to_fmt, RZ_FLOAT_RMODE_RNE, from_val))));
+-	}
+-
+-	*success = true;
+-	return eff;
+-}
+-
+-static inline ut32 cvt_isize(arm_vectordata_type type, bool *is_signed) {
+-	switch (type) {
+-	case ARM_VECTORDATA_F32S32:
+-	case ARM_VECTORDATA_F64S32:
+-	case ARM_VECTORDATA_S32F32:
+-	case ARM_VECTORDATA_S32F64:
+-		*is_signed = true;
+-		return 32;
+-#if CS_API_MAJOR > 4
+-	case ARM_VECTORDATA_F16U32:
+-#endif
+-	case ARM_VECTORDATA_F32U32:
+-	case ARM_VECTORDATA_F64U32:
+-#if CS_API_MAJOR > 4
+-	case ARM_VECTORDATA_U32F16:
+-#endif
+-	case ARM_VECTORDATA_U32F32:
+-	case ARM_VECTORDATA_U32F64:
+-		*is_signed = false;
+-		return 32;
+-	case ARM_VECTORDATA_F32S16:
+-	case ARM_VECTORDATA_F64S16:
+-	case ARM_VECTORDATA_S16F32:
+-	case ARM_VECTORDATA_S16F64:
+-		*is_signed = true;
+-		return 16;
+-#if CS_API_MAJOR > 4
+-	case ARM_VECTORDATA_F16U16:
+-#endif
+-	case ARM_VECTORDATA_F32U16:
+-	case ARM_VECTORDATA_F64U16:
+-#if CS_API_MAJOR > 4
+-	case ARM_VECTORDATA_U16F16:
+-#endif
+-	case ARM_VECTORDATA_U16F32:
+-	case ARM_VECTORDATA_U16F64:
+-		*is_signed = false;
+-		return 16;
+-	default:
+-		rz_warn_if_reached();
+-		return 0;
+-	}
+-}
+-
+-#if CS_NEXT_VERSION >= 6
+-/**
+- * \brief Tests if the instruction is part of a float supporting
+- * group (NEON, VFP MVEFloat...).
+- *
+- * \param insn The instruction to test.
+- * \return true The instruction is a float instruction.
+- * \return false The instruction is not a float instruction.
+- */
+-RZ_IPI bool rz_arm_cs_is_float_insn(const cs_insn *insn) {
+-	rz_return_val_if_fail(insn && insn->detail, false);
+-	uint32_t i = 0;
+-	arm_insn_group group_it = insn->detail->groups[i];
+-	while (group_it) {
+-		switch (group_it) {
+-		default:
+-			break;
+-		case ARM_FEATURE_HASNEON:
+-		case ARM_FEATURE_HASVFP2:
+-		case ARM_FEATURE_HASVFP3:
+-		case ARM_FEATURE_HASVFP4:
+-		case ARM_FEATURE_HASDPVFP:
+-		case ARM_FEATURE_HASMVEFLOAT:
+-			return true;
+-		}
+-		group_it = insn->detail->groups[++i];
+-	}
+-	return false;
+-}
+-#endif
+-
+-static RzILOpEffect *try_as_int_cvt(cs_insn *insn, bool is_thumb, bool *success) {
+-	bool is_f2i = false;
+-	bool is_signed = false;
+-
+-	RzFloatFormat from_fmt = FROM_FMT(VVEC_DT(insn));
+-	RzFloatFormat to_fmt = TO_FMT(VVEC_DT(insn));
+-	ut32 bv_sz;
+-	if (from_fmt == RZ_FLOAT_UNK && to_fmt == RZ_FLOAT_UNK) {
+-		return NULL;
+-	}
+-
+-	is_f2i = from_fmt == RZ_FLOAT_UNK ? false : true;
+-	bv_sz = cvt_isize(VVEC_DT(insn), &is_signed);
+-	ut32 fl_sz = rz_float_get_format_info(is_f2i ? from_fmt : to_fmt, RZ_FLOAT_INFO_TOTAL_LEN);
+-
+-#if CS_NEXT_VERSION >= 6
+-	if (!rz_arm_cs_is_group_member(insn, ARM_FEATURE_HASNEON)) {
+-#else
+-	if (!rz_arm_cs_is_group_member(insn, ARM_GRP_NEON)) {
+-#endif
+-		// vfp
+-		// VCVT.F64.S32/U32 <Dd>, <Sm>
+-		// VCVT.F32.S32/U32 <Sd>, <Sm>
+-		RzILOpBitVector *from_val;
+-		if (is_f2i) {
+-			from_val = is_signed ? F2SINT(bv_sz, RZ_FLOAT_RMODE_RTZ,
+-						       BV2F(from_fmt, REG(1)))
+-					     : F2INT(bv_sz, RZ_FLOAT_RMODE_RTZ,
+-						       BV2F(from_fmt, REG(1)));
+-		} else {
+-			from_val = is_signed ? F2BV(SINT2F(to_fmt, RZ_FLOAT_RMODE_RNE,
+-						       REG(1)))
+-					     : F2BV(INT2F(to_fmt, RZ_FLOAT_RMODE_RNE,
+-						       REG(1)));
+-		}
+-
+-		return write_reg(REGID(0), from_val);
+-	}
+-
+-	RzILOpEffect *eff = EMPTY();
+-	for (int i = 0; i < REG_WIDTH(0) / bv_sz; ++i) {
+-		RzILOpBitVector *from_val;
+-		if (is_f2i) {
+-			from_val = is_signed ? F2SINT(bv_sz, RZ_FLOAT_RMODE_RTZ,
+-						       BV2F(from_fmt,
+-							       read_reg_lane(REGID(1), i, fl_sz)))
+-					     : F2INT(bv_sz, RZ_FLOAT_RMODE_RTZ,
+-						       BV2F(from_fmt,
+-							       read_reg_lane(REGID(1), i, fl_sz)));
+-		} else {
+-			from_val = is_signed ? F2BV(SINT2F(to_fmt, RZ_FLOAT_RMODE_RNE,
+-						       read_reg_lane(REGID(1), i, bv_sz)))
+-					     : F2BV(INT2F(to_fmt, RZ_FLOAT_RMODE_RNE,
+-						       read_reg_lane(REGID(1), i, bv_sz)));
+-		}
+-		eff = SEQ2(eff, write_reg_lane(REGID(0), i, bv_sz, from_val));
+-	}
+-
+-	return eff;
+-}
+-
+-static RzILOpEffect *vcvt(cs_insn *insn, bool is_thumb) {
+-	if (VVEC_DT(insn) == ARM_VECTORDATA_INVALID || OPCOUNT() < 2) {
+-		return NULL;
+-	}
+-
+-	bool success = false;
+-	RzILOpEffect *eff = NULL;
+-	// vcvt between floats (advanced SIMD and VFP)
+-	// F16 <-> F32 (NEON) , F32 <-> F64 (VFP)
+-	eff = try_as_float_cvt(insn, is_thumb, &success);
+-	if (success) {
+-		return eff;
+-	}
+-
+-	// vcvt between integer and float
+-	eff = try_as_int_cvt(insn, is_thumb, &success);
+-	if (success) {
+-		return eff;
+-	}
+-
+-	// vcvt between fix-point and float-point
+-	// currently could not find a way to process fixed point value
+-	return NULL;
+-}
+-
+-static RzILOpEffect *vdup(cs_insn *insn, bool is_thumb) {
+-	if (OPCOUNT() < 2) {
+-		return NULL;
+-	}
+-
+-	ut32 elem_bits = VVEC_SIZE(insn);
+-	RzILOpEffect *eff = EMPTY();
+-
+-	// 1. vdup <Vd> <Vn>[x], duplicate scalar
+-	// 2. vdup <Vd> <Rn>, duplicate Rn bits to Vd
+-	bool is_dup_lane = NEON_LANE(1) != -1;
+-
+-	for (int i = 0; i < reg_bits(REGID(0)) / elem_bits; ++i) {
+-		RzILOpBitVector *scalar = is_dup_lane ? read_reg_lane(REGID(1), NEON_LANE(1), elem_bits) : UNSIGNED(elem_bits, REG(1));
+-		eff = SEQ2(eff,
+-			write_reg_lane(REGID(0), i, elem_bits, scalar));
+-	}
+-
+-	return eff;
+-}
+-
+-static RzILOpEffect *vext(cs_insn *insn, bool is_thumb) {
+-	if (OPCOUNT() < 2) {
+-		rz_warn_if_reached();
+-		return NULL;
+-	}
+-
+-	// vext.8 <Vm>, <Vn>, <Vd>, #imm
+-	// vext.16, vext.32 are pseudo instruction of vext.8
+-	// objdump disasm them to vext.8 <Vm>, <Vn>, <Vd>, #imm * x
+-	// but capstone parse it as .16 and .32
+-	ut32 vec_bits = VVEC_SIZE(insn);
+-	ut32 imm = get_imm(insn, OPCOUNT() - 1, NULL);
+-
+-	// (vec_bits * imm < reg_bits(Vd)) === True, else invalid in capstone
+-	ut32 shift_dist = imm * vec_bits;
+-	if (shift_dist >= reg_bits(REGID(0))) {
+-		rz_warn_if_reached();
+-		return NULL;
+-	}
+-
+-	// <Vm:Vn>(start_bits: start_bits+reg_bits(Vd))
+-	return write_reg(REGID(0),
+-		UNSIGNED(reg_bits(REGID(0)),
+-			SHIFTR0(APPEND(REG(2), REG(1)),
+-				UN(8, shift_dist))));
+-}
+-
+-static RzILOpEffect *vzip(cs_insn *insn, bool is_thumb) {
+-	if (OPCOUNT() < 2) {
+-		rz_warn_if_reached();
+-		return NULL;
+-	}
+-
+-	if (REGID(0) == REGID(1)) {
+-		// UNKNOWN behavior
+-		rz_warn_if_reached();
+-		return EMPTY();
+-	}
+-
+-	ut32 reg_sz = REG_WIDTH(0);
+-	ut32 vec_bits = VVEC_SIZE(insn);
+-	ut32 tmp_bits = reg_sz * 2;
+-	ut32 lanes = reg_sz / vec_bits;
+-	if (reg_sz % vec_bits != 0) {
+-		rz_warn_if_reached();
+-		return NULL;
+-	}
+-
+-	// Assume Vd: A7, A6, A5, A4, A3, A2, A1, A0
+-	// Assume Vm: B7, B6, B5, B4, B3, B2, B1, B0
+-	// After interleave:
+-	// Vd: B3, A3, ... B1, A0
+-	// Vm: B7, A7, ... B4, A4
+-	RzILOpBitVector *interleaved_val = UN(tmp_bits, 0);
+-	for (ut32 i = 0; i < lanes; ++i) {
+-		RzILOpBitVector *d = UNSIGNED(tmp_bits, read_reg_lane(REGID(0), i, vec_bits));
+-		RzILOpBitVector *m = UNSIGNED(tmp_bits, read_reg_lane(REGID(1), i, vec_bits));
+-		interleaved_val = LOGOR(interleaved_val,
+-			SHIFTL0(LOGOR(SHIFTL0(m, UN(8, vec_bits)), d),
+-				UN(32, vec_bits * 2)));
+-	}
+-
+-	return SEQ2(write_reg(REGID(0), UNSIGNED(reg_sz, DUP(interleaved_val))),
+-		write_reg(REGID(1), UNSIGNED(reg_sz, SHIFTR0(interleaved_val, UN(8, vec_bits)))));
+-}
+-
+-static RzILOpEffect *vunzip(cs_insn *insn, bool is_thumb) {
+-	if (OPCOUNT() < 2) {
+-		rz_warn_if_reached();
+-		return NULL;
+-	}
+-
+-	if (REGID(0) == REGID(1)) {
+-		// UNKNOWN behavior
+-		rz_warn_if_reached();
+-		return EMPTY();
+-	}
+-
+-	ut32 reg_sz = REG_WIDTH(0);
+-	ut32 vec_bits = VVEC_SIZE(insn);
+-	ut32 lanes = reg_sz / vec_bits;
+-	if (reg_sz % vec_bits != 0) {
+-		rz_warn_if_reached();
+-		return NULL;
+-	}
+-
+-	// Assume Vd: A7, A6, A5, A4, A3, A2, A1, A0
+-	// Assume Vm: B7, B6, B5, B4, B3, B2, B1, B0
+-	// After interleave:
+-	// Vd: B6, B4, B2, B0, A6, A4, A2, A0 (even)
+-	// Vm: B7, B5, B3, B1, A7, A5, A3, A1 (odd)
+-	RzILOpBitVector *deinterleave_d = UN(reg_sz, 0);
+-	RzILOpBitVector *deinterleave_m = UN(reg_sz, 0);
+-	for (ut32 i = 0; i < lanes; ++i) {
+-		RzILOpBitVector *d_lane = UNSIGNED(reg_sz, read_reg_lane(REGID(0), i, vec_bits));
+-		RzILOpBitVector *m_lane = UNSIGNED(reg_sz, read_reg_lane(REGID(1), i, vec_bits));
+-
+-		// construct (Bn, 0, 0, 0, An)
+-		ut32 lane_shift_dist = i / 2 * vec_bits;
+-		d_lane = SHIFTL0(d_lane, UN(8, lane_shift_dist));
+-		m_lane = SHIFTL0(SHIFTL0(m_lane, UN(8, lane_shift_dist)), UN(8, reg_sz / 2));
+-
+-		if (i % 2 == 0) {
+-			// even
+-			deinterleave_d = LOGOR(deinterleave_d, LOGOR(d_lane, m_lane));
+-		} else {
+-			// odd
+-			deinterleave_m = LOGOR(deinterleave_m, LOGOR(d_lane, m_lane));
+-		}
+-	}
+-
+-	return SEQ2(write_reg(REGID(0), deinterleave_d),
+-		write_reg(REGID(1), deinterleave_m));
+-}
+-
+-static RzILOpEffect *vswp(cs_insn *insn, bool is_thumb) {
+-	if (OPCOUNT() < 2) {
+-		rz_warn_if_reached();
+-		return NULL;
+-	}
+-
+-	if (REGID(0) == REGID(1)) {
+-		// UNKNOWN
+-		rz_warn_if_reached();
+-		return EMPTY();
+-	}
+-
+-	RzILOpBitVector *d_val = REG(0);
+-	RzILOpBitVector *m_val = REG(1);
+-	return SEQ2(write_reg(REGID(0), m_val),
+-		write_reg(REGID(1), d_val));
+-}
+-
+-static RzILOpEffect *vadd(cs_insn *insn, bool is_thumb) {
+-	if (OPCOUNT() < 3) {
+-		rz_warn_if_reached();
+-		return NULL;
+-	}
+-
+-	// TODO: vaddhn, vaddl, vaddw
+-	// determine format of float to interpret
+-	arm_vectordata_type dt = VVEC_DT(insn);
+-	RzFloatFormat fmt = dt2fmt(dt);
+-	bool is_float_vec = fmt == RZ_FLOAT_UNK ? false : true;
+-
+-#if CS_NEXT_VERSION >= 6
+-	if (!rz_arm_cs_is_group_member(insn, ARM_FEATURE_HASNEON)) {
+-#else
+-	if (!rz_arm_cs_is_group_member(insn, ARM_GRP_NEON)) {
+-#endif
+-		// VFP
+-		return write_reg(REGID(0),
+-			F2BV(FADD(RZ_FLOAT_RMODE_RNE,
+-				BV2F(fmt, REG(1)),
+-				BV2F(fmt, REG(2)))));
+-	}
+-
+-	ut32 elem_bits = DT_WIDTH(insn);
+-	ut32 lanes = reg_bits(REGID(0)) / elem_bits;
+-	if (reg_bits(REGID(0)) % elem_bits != 0) {
+-		rz_warn_if_reached();
+-		return NULL;
+-	}
+-
+-	RzILOpEffect *eff = EMPTY();
+-	for (int i = 0; i < lanes; ++i) {
+-		RzILOpBitVector *a = read_reg_lane(REGID(1), i, elem_bits);
+-		RzILOpBitVector *b = read_reg_lane(REGID(2), i, elem_bits);
+-
+-		RzILOpBitVector *sum = NULL;
+-		if (is_float_vec) {
+-			sum = F2BV(FADD(RZ_FLOAT_RMODE_RNE,
+-				BV2F(fmt, a),
+-				BV2F(fmt, b)));
+-		} else {
+-			sum = ADD(a, b);
+-		}
+-
+-		eff = SEQ2(eff, write_reg_lane(REGID(0), i, elem_bits, sum));
+-	}
+-
+-	return eff;
+-}
+-
+-static RzILOpEffect *vsub(cs_insn *insn, bool is_thumb) {
+-	if (OPCOUNT() < 3) {
+-		rz_warn_if_reached();
+-		return NULL;
+-	}
+-
+-	// TODO: vsubl, vsubw, vsubhn
+-	// determine format of float to interpret
+-	arm_vectordata_type dt = VVEC_DT(insn);
+-	RzFloatFormat fmt = dt2fmt(dt);
+-	bool is_float_vec = fmt == RZ_FLOAT_UNK ? false : true;
+-
+-#if CS_NEXT_VERSION >= 6
+-	if (!rz_arm_cs_is_group_member(insn, ARM_FEATURE_HASNEON)) {
+-#else
+-	if (!rz_arm_cs_is_group_member(insn, ARM_GRP_NEON)) {
+-#endif
+-		// VFP
+-		return write_reg(REGID(0),
+-			F2BV(FSUB(RZ_FLOAT_RMODE_RNE,
+-				BV2F(fmt, REG(1)),
+-				BV2F(fmt, REG(2)))));
+-	}
+-
+-	ut32 elem_bits = DT_WIDTH(insn);
+-	ut32 lanes = reg_bits(REGID(0)) / elem_bits;
+-	if (reg_bits(REGID(0)) % elem_bits != 0) {
+-		rz_warn_if_reached();
+-		return NULL;
+-	}
+-
+-	RzILOpEffect *eff = EMPTY();
+-	for (int i = 0; i < lanes; ++i) {
+-		RzILOpBitVector *a = read_reg_lane(REGID(1), i, elem_bits);
+-		RzILOpBitVector *b = read_reg_lane(REGID(2), i, elem_bits);
+-
+-		RzILOpBitVector *sum = NULL;
+-		if (is_float_vec) {
+-			sum = F2BV(FSUB(RZ_FLOAT_RMODE_RNE,
+-				BV2F(fmt, a),
+-				BV2F(fmt, b)));
+-		} else {
+-			sum = SUB(a, b);
+-		}
+-
+-		eff = SEQ2(eff, write_reg_lane(REGID(0), i, elem_bits, sum));
+-	}
+-
+-	return eff;
+-}
+-
+-static RzILOpEffect *vmul(cs_insn *insn, bool is_thumb) {
+-	if (OPCOUNT() < 3) {
+-		rz_warn_if_reached();
+-		return NULL;
+-	}
+-
+-	// determine format of float to interpret
+-	arm_vectordata_type dt = VVEC_DT(insn);
+-	RzFloatFormat fmt = dt2fmt(dt);
+-
+-#if CS_NEXT_VERSION >= 6
+-	if (!rz_arm_cs_is_group_member(insn, ARM_FEATURE_HASNEON)) {
+-#else
+-	if (!rz_arm_cs_is_group_member(insn, ARM_GRP_NEON)) {
+-#endif
+-		// VFP fmul
+-		return write_reg(REGID(0),
+-			F2BV(FMUL(RZ_FLOAT_RMODE_RNE,
+-				BV2F(fmt, REG(1)),
+-				BV2F(fmt, REG(2)))));
+-	}
+-
+-	// not implemented
+-	return EMPTY();
+-}
+-
+-static RzILOpEffect *vldr(cs_insn *insn, bool is_thumb) {
+-	if (!ISREG(0) || !ISMEM(1)) {
+-		rz_warn_if_reached();
+-		return NULL;
+-	}
+-
+-	RzILOpBitVector *addr;
+-	size_t mem_idx = 1;
+-	cs_arm_op *memop = &insn->detail->arm.operands[mem_idx];
+-	if (memop->mem.base == ARM_REG_PC) {
+-		// LDR (literal) is different in the sense that it aligns the pc value:
+-		addr = arg_mem(U32(PCALIGN(insn->address, is_thumb) + MEMDISP(mem_idx)), memop, NULL);
+-	} else {
+-		addr = ARG(mem_idx);
+-	}
+-	if (!addr) {
+-		return NULL;
+-	}
+-
+-	RzILOpBitVector *data = LOADW(reg_bits(REGID(0)), addr);
+-	return write_reg(REGID(0), data);
+-}
+-
+-static RzILOpEffect *vstr(cs_insn *insn, bool is_thumb) {
+-	if (!ISREG(0) || !ISMEM(1)) {
+-		rz_warn_if_reached();
+-		return NULL;
+-	}
+-
+-	size_t mem_idx = 1;
+-	RzILOpBitVector *addr = ARG(mem_idx);
+-	if (!addr) {
+-		return NULL;
+-	}
+-
+-	RzILOpBitVector *val = REG(0);
+-	if (!val) {
+-		rz_il_op_pure_free(addr);
+-		return NULL;
+-	}
+-
+-	return STOREW(addr, val);
+-}
+-
+-static RzILOpEffect *vcmp(cs_insn *insn, bool is_thumb) {
+-	// VFP only
+-	if (OPCOUNT() < 2) {
+-		rz_warn_if_reached();
+-		return NULL;
+-	}
+-
+-	RzILOpFloat *l = NULL;
+-	RzILOpFloat *r = NULL;
+-	RzFloatFormat fmt = dt2fmt(VVEC_DT(insn));
+-	if (ISIMM(1)) {
+-		ut64 imm = get_imm(insn, 1, NULL);
+-		if (imm != 0) {
+-			// only #0 is allowed in vcmp
+-			rz_warn_if_reached();
+-			return NULL;
+-		}
+-
+-		r = fmt == RZ_FLOAT_IEEE754_BIN_32 ? F32(0) : F64(0);
+-	} else {
+-		r = BV2F(fmt, REG(1));
+-	}
+-	l = BV2F(fmt, REG(0));
+-
+-	// only NZCV flag will change, ignore carry and overflow for float
+-	RzILOpBool *is_neg = FORDER(DUP(l), DUP(r));
+-	RzILOpBool *is_zero = FEQ(l, r);
+-	RzILOpBitVector *res = LOGOR(
+-		SHIFTL0(BOOL_TO_BV(is_neg, 32), UN(8, 31)),
+-		SHIFTL0(BOOL_TO_BV(is_zero, 32), UN(8, 30)));
+-
+-	return SETG("fpscr", res);
+-}
+-
+-static RzILOpEffect *vabs(cs_insn *insn, bool is_thumb) {
+-	// implement vabs for VFP now.
+-	if (OPCOUNT() < 2) {
+-		rz_warn_if_reached();
+-		return NULL;
+-	}
+-
+-#if CS_NEXT_VERSION >= 6
+-	if (!rz_arm_cs_is_float_insn(insn)) {
+-#else
+-	if (!rz_arm_cs_is_group_member(insn, ARM_GRP_NEON)) {
+-#endif
+-		// not implement
+-		return NULL;
+-	}
+-
+-	RzFloatFormat fmt = dt2fmt(VVEC_DT(insn));
+-	RzILOpFloat *abs_val = FABS(BV2F(fmt, REG(1)));
+-	return write_reg(REGID(0), F2BV(abs_val));
+-}
+-
+-/**
+- * Lift an ARM instruction to RzIL, without considering its condition
+- *
+- * Currently unimplemented:
+- * - BKPT: causes a breakpoint instruction exception
+- * - CLREX: clears the local monitor
+- * - CPS changing the mode: needs the banked registers
+- * - CRC32, CRC32C: does crc32, new feature in armv8
+- * - CSDB, DMB, DSB, ESB, ISB, PSSBB, SB, SSBB: synchronization, memory barriers
+- * - DCPS1, DCPS2, DCPS3: for debuggers
+- * - ERET: exception return
+- * - HLT: software breakpoint
+- * - LDC, MCR, MRC, MRRC, STC: coprocessor instructions
+- * - SETEND: switches endianness, but it's out of control of the IL
+- * - SETPAN: not supported by capstone
+- * - SEV, SEVL: multiprocessor event
+- * - SMC: secure monitor call
+- * - SRS: depends on mode, unpredictable in user mode
+- * - UDF: permanently undefined
+- * - WFE, WFI: wait
+- */
+-static RzILOpEffect *il_unconditional(csh *handle, cs_insn *insn, bool is_thumb, bool mclass) {
+-	switch (insn->id) {
+-	// --
+-	// Base Instruction Set
+-	case ARM_INS_DBG:
+-#if CS_NEXT_VERSION < 6
+-	case ARM_INS_NOP:
+-#else
+-	case ARM_INS_HINT:
+-#endif
+-	case ARM_INS_PLD:
+-	case ARM_INS_PLDW:
+-	case ARM_INS_PLI:
+-		// barriers/synchronization
+-	case ARM_INS_DMB:
+-	case ARM_INS_DSB:
+-	case ARM_INS_ISB:
+-		return NOP();
+-	case ARM_INS_B: {
+-		RzILOpBitVector *dst = ARG(0);
+-		return dst ? JMP(dst) : NULL;
+-	}
+-	case ARM_INS_BX:
+-	case ARM_INS_BXJ: {
+-		RzILOpBitVector *dst = ARG(0);
+-		return dst ? bx_write_pc(dst) : NULL;
++	case ARM_INS_BX:
++	case ARM_INS_BXJ: {
++		RzILOpBitVector *dst = ARG(0);
++		return dst ? bx_write_pc(dst) : NULL;
+ 	}
+ 	case ARM_INS_BL:
+ 	case ARM_INS_BLX:
+@@ -4657,7 +3205,10 @@ static RzILOpEffect *il_unconditional(csh *handle, cs_insn *insn, bool is_thumb,
+ 	case ARM_INS_LDAEXB:
+ 	case ARM_INS_LDAEXH:
+ 	case ARM_INS_LDRD:
++	case ARM_INS_LDREXB:
++	case ARM_INS_LDREXH:
+ 	case ARM_INS_LDREXD:
++	case ARM_INS_LDAEXD:
+ 	case ARM_INS_LDRSB:
+ 	case ARM_INS_LDRSBT:
+ 	case ARM_INS_LDRSH:
+@@ -4876,97 +3427,145 @@ static RzILOpEffect *il_unconditional(csh *handle, cs_insn *insn, bool is_thumb,
+ 	case ARM_INS_TBH:
+ 		return tbb(insn, is_thumb);
+ 
+-	// --
+-	// Advanced SIMD and Floating-point
+-	case ARM_INS_VSTMIA:
+-	case ARM_INS_VSTMDB:
+-		return stm(insn, is_thumb);
+-	case ARM_INS_VLDMIA:
+-	case ARM_INS_VLDMDB:
+-		return ldm(insn, is_thumb);
+-#if CS_API_MAJOR > 4
+-	case ARM_INS_VMOVL:
+-	case ARM_INS_VMOVN:
+-	case ARM_INS_VMOVX:
+-#endif
+-	case ARM_INS_VMOV:
+-	case ARM_INS_VMVN:
+-		return vmov(insn, is_thumb);
+-	case ARM_INS_VMSR:
+-		return vmsr(insn, is_thumb);
+-	case ARM_INS_VMRS:
+-		return vmrs(insn, is_thumb);
+-	// NEON (advanced SIMD)
+-	case ARM_INS_VAND:
+-	case ARM_INS_VBIC:
+-	case ARM_INS_VORR:
+-	case ARM_INS_VORN:
+-	case ARM_INS_VEOR:
+-		return vbitwise(insn, is_thumb);
+-	case ARM_INS_VBIT:
+-	case ARM_INS_VBIF:
+-	case ARM_INS_VBSL:
+-		return vbit_insert(insn, is_thumb);
+-	case ARM_INS_VACGT:
+-	case ARM_INS_VACGE:
+-	case ARM_INS_VCEQ:
+-	case ARM_INS_VCGE:
+-	case ARM_INS_VCGT:
+-	case ARM_INS_VCLE:
+-	case ARM_INS_VCLT:
+-		return vec_cmp(insn, is_thumb);
+-	case ARM_INS_VTST:
+-		return vtst(insn, is_thumb);
+-	case ARM_INS_VLD1:
+-	case ARM_INS_VLD2:
+-	case ARM_INS_VLD3:
+-	case ARM_INS_VLD4:
+-		return vldn(insn, is_thumb);
+-	case ARM_INS_VST1:
+-	case ARM_INS_VST2:
+-	case ARM_INS_VST3:
+-	case ARM_INS_VST4:
+-		return vstn(insn, is_thumb);
+-	case ARM_INS_VCVT:
+-#if CS_API_MAJOR > 4
+-	case ARM_INS_VCVTA:
+-	case ARM_INS_VCVTB:
+-	case ARM_INS_VCVTM:
+-	case ARM_INS_VCVTN:
+-	case ARM_INS_VCVTP:
+-	case ARM_INS_VCVTR:
+-	case ARM_INS_VCVTT:
+-#endif
+-		return vcvt(insn, is_thumb);
+-	case ARM_INS_VDUP:
+-		return vdup(insn, is_thumb);
+-	case ARM_INS_VEXT:
+-		return vext(insn, is_thumb);
+-	case ARM_INS_VZIP:
+-		return vzip(insn, is_thumb);
+-	case ARM_INS_VUZP:
+-		return vunzip(insn, is_thumb);
+-	case ARM_INS_VSWP:
+-		return vswp(insn, is_thumb);
+-	case ARM_INS_VADD:
+-		return vadd(insn, is_thumb);
+-	case ARM_INS_VSUB:
+-		return vsub(insn, is_thumb);
+-	case ARM_INS_VMUL:
+-		return vmul(insn, is_thumb);
+-	case ARM_INS_VLDR:
+-		return vldr(insn, is_thumb);
+-	case ARM_INS_VSTR:
+-		return vstr(insn, is_thumb);
+-	case ARM_INS_VABS:
+-		return vabs(insn, is_thumb);
+-	case ARM_INS_VCMP:
+-		return vcmp(insn, is_thumb);
+ 	default:
+ 		return NULL;
+ 	}
+ }
+ 
++/// one register of a list with write-back is the base, or the list has none
++static bool unpredictable_list(ut32 w, bool load) {
++	ut32 list = w & 0xffff, base = FLD(w, 16, 4);
++	bool lowest = !(list & ((1u << base) - 1));
++	return !list || base == 15 || (FLD(w, 21, 1) && list >> base & 1 && (load || !lowest));
++}
++
++/// encodings that the manual leaves open although they have a name: fixed bits that differ, pc as operand, fields outside the register
++static bool unpredictable_arm(ut32 w) {
++	static const struct {
++		ut32 mask, value; ///< the instructions
++		ut32 fixed, bits; ///< what the manual wants there
++		ut32 no_pc; ///< the last bit of each operand that can't be pc
++	} rows[] = {
++		{ 0x0f900000, 0x03100000, 0xf000, 0, 0 }, // tst, teq, cmp, cmn
++		{ 0x0f900010, 0x01100000, 0xf000, 0, 0 },
++		{ 0x0f900090, 0x01100010, 0xf000, 0, 0x10101 },
++		{ 0x0fa00000, 0x03a00000, 0xf0000, 0, 0 }, // mov, mvn
++		{ 0x0fa00010, 0x01a00000, 0xf0000, 0, 0 },
++		{ 0x0fa00090, 0x01a00010, 0xf0000, 0, 0x1101 },
++		{ 0x0fe000f0, 0x00000090, 0xf000, 0, 0x10101 }, // mul
++		{ 0x0f9000f0, 0x01000050, 0xf00, 0, 0x11001 }, // qadd, qsub, qdadd, qdsub
++		{ 0x0ff00090, 0x01600080, 0xf000, 0, 0x10101 }, // smulbb, smulbt, smultb, smultt
++		{ 0x0ff000b0, 0x012000a0, 0xf000, 0, 0x10101 }, // smulwb, smulwt
++		{ 0x0f800010, 0x06000010, 0xf00, 0xf00, 0x11001 }, // parallel addition and subtraction
++		{ 0x0ff000f0, 0x068000b0, 0xf00, 0xf00, 0x11001 }, // sel
++		{ 0x0f8000f0, 0x06800070, 0x300, 0, 0x1001 }, // sxtb, uxtah …
++		{ 0x0e4000f0, 0x000000b0, 0xf00, 0, 0x1001 }, // strh, ldrh, ldrd, strd, ldrsb, ldrsh with a register as offset
++		{ 0x0e4000f0, 0x000000d0, 0xf00, 0, 0x1001 },
++		{ 0x0e4000f0, 0x000000f0, 0xf00, 0, 0x1001 },
++		{ 0x0e4000f0, 0x004000b0, 0, 0, 0x1000 }, // and with a constant
++		{ 0x0e4000f0, 0x004000d0, 0, 0, 0x1000 },
++		{ 0x0e4000f0, 0x004000f0, 0, 0, 0x1000 },
++		{ 0x0e1000d0, 0x000000d0, 0x1000, 0, 0 }, // ldrd and strd start at an even register
++		{ 0x0fa00070, 0x07a00050, 0, 0, 0x1001 }, // sbfx, ubfx
++		{ 0x0fb002f0, 0x01000000, 0xf0d0f, 0xf0000, 0x1000 }, // mrs
++		{ 0x0fb002f0, 0x01200000, 0xfd00, 0xf000, 1 }, // msr
++		{ 0x0fb00000, 0x03200000, 0xf000, 0xf000, 0 },
++	};
++	if (w >> 28 == 15) {
++		return (w & 0xfff10020) == 0xf1000000 && w & 0xfe00; // cps, the others are vectors and barriers
++	}
++	for (size_t i = 0; i < RZ_ARRAY_SIZE(rows); i++) {
++		if ((w & rows[i].mask) != rows[i].value) {
++			continue;
++		}
++		if ((w & rows[i].fixed) != rows[i].bits) {
++			return true;
++		}
++		for (ut32 at = 0; at < 20; at += 4) {
++			if (rows[i].no_pc >> at & 1 && FLD(w, at, 4) == 15) {
++				return true;
++			}
++		}
++	}
++	if ((w & 0x0fa00070) == 0x07a00050) {
++		return FLD(w, 7, 5) + FLD(w, 16, 5) > 31;
++	}
++	if ((w & 0x0fe00070) == 0x07c00010) { // bfi, bfc
++		return FLD(w, 16, 5) < FLD(w, 7, 5);
++	}
++	if (FLD(w, 25, 3) == 4) { // with ^ the registers of another mode or a return from an exception
++		return FLD(w, 22, 1) || unpredictable_list(w, FLD(w, 20, 1));
++	}
++	return false;
++}
++
++static bool unpredictable_thumb(const cs_insn *insn, ut32 w) {
++	if (insn->size == 2) {
++		if ((w & 0xff00) == 0xbf00 && w & 15) { // it: no condition 15, and nothing is the opposite of always
++			return w >= 0xbff0 || (w >= 0xbfe0 && w & (w - 1) & 15);
++		}
++		return (w & 0xff00) == 0x4700 && w & 7; // bx, blx
++	}
++	ut32 n = FLD(w, 16, 4), m = FLD(w, 0, 4);
++	if (w >> 25 == 0x75) { // a shifted register as operand, only mov and mvn have no first one
++		return FLD(w, 15, 1) || m == 15 || (n == 15 && FLD(w, 22, 3) != 1);
++	}
++	if ((w & 0xff80f080) == 0xfa00f080) { // sxtb, uxtah …
++		return FLD(w, 6, 1) || FLD(w, 8, 4) == 15 || m == 15;
++	}
++	if ((w & 0xfb508000) == 0xf3400000) {
++		ut32 lsb = FLD(w, 12, 3) << 2 | FLD(w, 6, 2), last = FLD(w, 0, 5);
++		bool insert = FLD(w, 21, 1);
++		return w & 0x04000020 || FLD(w, 8, 4) == 15 || (insert ? last < lsb : n == 15 || lsb + last > 31);
++	}
++	if ((w & 0xfe400000) == 0xe8000000 && (FLD(w, 23, 2) == 1 || FLD(w, 23, 2) == 2)) { // ldm, stm
++		ut32 list = w & 0xffff;
++		bool load = FLD(w, 20, 1);
++		return list & (load ? 0x2000 : 0xa000) || list >> 14 == 3 || !(list & (list - 1)) || unpredictable_list(w, load || FLD(w, 21, 1));
++	}
++	if ((w & 0xffe00000) == 0xe8c00000 && w & 0xe0) { // exclusive accesses of other sizes, load-acquire, store-release
++		ut32 second = FLD(w, 8, 4);
++		return n == 15 || FLD(w, 12, 4) == 15 || (FLD(w, 4, 3) == 7 ? second == 15 : second != 15);
++	}
++	if ((w & 0xfff0f0c0) == 0xfa90f080 || (w & 0xfff0f0f0) == 0xfab0f080) { // rev, rbit, clz name their operand twice
++		return n != m || m == 15 || FLD(w, 8, 4) == 15;
++	}
++	return (w & 0xffe00000) == 0xe8400000 && n == 15; // strex, ldrex
++}
++
++/// whether the manual gives a Thumb instruction no result inside of an IT block, or a condition of its own
++static bool unpredictable_in_block(const cs_insn *insn, ut32 w) {
++	if (insn->size == 2) {
++		return (w & 0xf500) == 0xb100 || // cbz, cbnz
++			((w & 0xff00) == 0xbf00 && w & 15) || // it
++			(w & 0xffe0) == 0xb660 || (w & 0xfff7) == 0xb650 || // cps, setend
++			(w & 0xff00) == 0xbe00 || // bkpt
++			((w & 0xf000) == 0xd000 && FLD(w, 8, 4) < 14); // b with a condition
++	}
++	return ((w & 0xf800d000) == 0xf0008000 && FLD(w, 23, 3) != 7) || // b with a condition
++		((w & 0xfffff800) == 0xf3af8000 && w & 0x700) || // cps
++		(w & 0xffe0f0c0) == 0xfac0f080 || // crc32
++		w >> 24 == 0xfe; // vsel, vmaxnm, vrinta …
++}
++
++/// whether an instruction can go on somewhere else
++static bool jumps(const RzILOpEffect *eff) {
++	switch (eff->code) {
++	case RZ_IL_OP_JMP:
++		return true;
++	case RZ_IL_OP_SEQ:
++		return jumps(eff->op.seq.x) || jumps(eff->op.seq.y);
++	case RZ_IL_OP_BLK:
++		return jumps(eff->op.blk.data_eff) || jumps(eff->op.blk.ctrl_eff);
++	case RZ_IL_OP_REPEAT:
++		return jumps(eff->op.repeat.data_eff);
++	case RZ_IL_OP_BRANCH:
++		return jumps(eff->op.branch.true_eff) || jumps(eff->op.branch.false_eff);
++	default:
++		return false;
++	}
++}
++
+ /**
+  * \brief Lift a 32-bit ARM instruction to RzIL
+  *
+@@ -4974,16 +3573,28 @@ static RzILOpEffect *il_unconditional(csh *handle, cs_insn *insn, bool is_thumb,
+  * \param insn The instruction, with its details
+  * \param thumb Whether it is a Thumb instruction
+  * \param mclass Whether it is of the M-profile
++ * \param big_endian Whether the bytes of \p insn are big endian
++ * \param place Where it stands in an IT block
+  */
+-RZ_IPI RzILOpEffect *rz_arm_cs_32_il(csh *handle, cs_insn *insn, bool thumb, bool mclass) {
++RZ_IPI RzILOpEffect *rz_arm_cs_32_il(csh *handle, cs_insn *insn, bool thumb, bool mclass, bool big_endian, RzArmITPlace place) {
++	const ut8 *b = insn->bytes;
++	ut32 word = insn->size == 2 ? rz_read_ble16(b, big_endian) : !thumb || big_endian ? rz_read_ble32(b, big_endian)
++											 : (ut32)rz_read_le16(b) << 16 | rz_read_le16(b + 2);
++	if (thumb ? unpredictable_thumb(insn, word) || (place != RZ_ARM_IT_OUTSIDE && unpredictable_in_block(insn, word)) : unpredictable_arm(word)) {
++		return NULL;
++	}
+ 	if (insn->id == ARM_INS_IT) {
+ 		// Note: IT is **not** a conditional branch!
+ 		// It's currently handled in analysis_arm_cs.c using ArmCSContext as a hack to turn the following instructions
+ 		// into conditional ones. So in the IL, we don't do anything for IT.
+ 		return NOP();
+ 	}
+-	RzILOpEffect *eff = il_unconditional(handle, insn, thumb, mclass);
+-	if (!eff) {
++	RzILOpEffect *eff = vector_word(insn, thumb, word, &word)
++		? vector_il(word, PC(insn->address, thumb), thumb, mclass)
++		: il_unconditional(handle, insn, thumb, mclass);
++	// only the last instruction of a block can leave it
++	if (!eff || (place == RZ_ARM_IT_INSIDE && jumps(eff))) {
++		rz_il_op_effect_free(eff);
+ 		return NULL;
+ 	}
+ 	RzILOpBool *c = cond(insn->detail->arm.cc);
+@@ -5003,12 +3614,10 @@ RZ_IPI RzILOpEffect *rz_arm_cs_32_il(csh *handle, cs_insn *insn, bool thumb, boo
+  */
+ RZ_IPI RzAnalysisILConfig *rz_arm_cs_32_il_config(bool big_endian, bool mclass) {
+ 	RzAnalysisILConfig *r = rz_analysis_il_config_new(32, big_endian, 32);
++	if (!r || !rz_arm_il_exclusive_init(r)) {
++		rz_analysis_il_config_free(r);
++		return NULL;
++	}
+ 	r->reg_bindings = mclass ? regs_bound_32_mclass : regs_bound_32;
+-	RzILEffectLabel *svc_label = rz_il_effect_label_new("svc", EFFECT_LABEL_SYSCALL);
+-	svc_label->hook = label_svc;
+-	rz_analysis_il_config_add_label(r, svc_label);
+-	RzILEffectLabel *hvc_label = rz_il_effect_label_new("hvc", EFFECT_LABEL_SYSCALL);
+-	hvc_label->hook = label_hvc;
+-	rz_analysis_il_config_add_label(r, hvc_label);
+ 	return r;
+ }
+diff --git a/librz/arch/isa/arm/arm_il32_vector.inc b/librz/arch/isa/arm/arm_il32_vector.inc
+new file mode 100644
+index 0000000..564280c
+--- /dev/null
++++ b/librz/arch/isa/arm/arm_il32_vector.inc
+@@ -0,0 +1,978 @@
++// SPDX-FileCopyrightText: 2026 RizinOrg <info@rizin.re>
++// SPDX-License-Identifier: LGPL-3.0-only
++
++/**
++ * \file Advanced SIMD and floating point, lifted from the A32 instruction word.
++ * Thumb instructions are brought into the same form first (vector_word()).
++ * Forms that are undefined, unpredictable or not described here give NULL.
++ */
++
++#define FLD(w, at, n) (((w) >> (at)) & ((1u << (n)) - 1))
++
++/// bits of fpscr with a setting: exceptions, vector length and stride, rounding, flush to zero, default nan
++#define FPSCR_LENGTH 0x00379f00
++#define FPSCR_FLUSH  0x01000000
++#define FPSCR_MODE   0x02c00000
++
++typedef struct {
++	ut32 w; ///< instruction word
++	ut32 op; ///< meaning depends on the function for one lane
++	ut32 bits; ///< size of a lane
++	ut32 regs; ///< 64-bit registers that are written
++	ut32 d, n, m; ///< numbers of 64-bit registers
++} Vec;
++
++typedef RzILOpPure *(*VecLane)(const Vec *v, ut32 i);
++
++static const char *core_name(ut32 n) {
++	static const char *const names[] = { "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "sp", "lr" };
++	return n < RZ_ARRAY_SIZE(names) ? names[n] : NULL;
++}
++
++static const char *dreg_name(ut32 n) {
++	return reg_var_name(ARM_REG_D0 + n);
++}
++
++/// lane \p i, counted from the lowest one of register \p d on
++static RzILOpPure *lane(ut32 d, ut32 i, ut32 bits) {
++	RzILOpPure *v = VARG(dreg_name(d + i * bits / 64));
++	return bits == 64 ? v : UNSIGNED(bits, SHIFTR0(v, U8(i * bits % 64)));
++}
++
++/// \p regs registers from \p d on, the other ones from \p d2 on. all values are read before the first register is written
++static RzILOpEffect *write_dregs(ut32 d, ut32 d2, ut32 regs, ut32 count, RzILOpPure **values) {
++	static const char *const locals[] = { "_r0", "_r1", "_r2", "_r3" };
++	rz_return_val_if_fail(count && count <= RZ_ARRAY_SIZE(locals), NULL);
++	RzILOpEffect *eff = NULL;
++	for (ut32 i = count; i-- > 0;) {
++		RzILOpEffect *set = SETG(dreg_name(i < regs ? d + i : d2 + i - regs), VARL(locals[i]));
++		eff = eff ? SEQ2(set, eff) : set;
++	}
++	for (ut32 i = count; i-- > 0;) {
++		eff = SEQ2(SETL(locals[i], values[i]), eff);
++	}
++	return eff;
++}
++
++static RzILOpEffect *each_lane(const Vec *v, VecLane f) {
++	RzILOpPure *r[2] = { NULL, NULL };
++	ut32 lanes = 64 / v->bits;
++	for (ut32 i = 0; i < v->regs * lanes; i++) {
++		RzILOpPure *x = f(v, i), **to = &r[i / lanes];
++		*to = *to ? APPEND(x, *to) : x;
++	}
++	return write_dregs(v->d, 0, v->regs, v->regs, r);
++}
++
++static RzILOpPure *repeat(RZ_OWN RzILOpPure *v, ut32 bits) {
++	RzILOpPure *r = VARLP("_v");
++	for (ut32 i = 1; i < 64 / bits; i++) {
++		r = APPEND(VARLP("_v"), r);
++	}
++	return LET("_v", v, r);
++}
++
++// -- numbers
++
++static RzFloatFormat fp_format(ut32 bits) {
++	return bits == 64 ? RZ_FLOAT_IEEE754_BIN_64 : RZ_FLOAT_IEEE754_BIN_32;
++}
++
++static ut64 fp_sign(ut32 bits) {
++	return 1ull << (bits - 1);
++}
++
++static ut64 fp_inf(ut32 bits) {
++	return bits == 64 ? 0x7ff0000000000000ull : 0x7f800000;
++}
++
++static ut64 fp_quiet(ut32 bits) {
++	return bits == 64 ? 0x0008000000000000ull : 0x00400000;
++}
++
++/// 2 to the power of \p exp
++static RzILOpFloat *fp_power(ut32 bits, st32 exp) {
++	return BV2F(fp_format(bits), UN(bits, bits == 64 ? (ut64)(1023 + exp) << 52 : (ut64)(127 + exp) << 23));
++}
++
++static RzILOpBool *is_nan(const char *var, ut32 bits) {
++	return UGT(LOGAND(VARLP(var), UN(bits, fp_sign(bits) - 1)), UN(bits, fp_inf(bits)));
++}
++
++static RzILOpBool *is_signaling(const char *var, ut32 bits) {
++	return AND(is_nan(var, bits), IS_ZERO(LOGAND(VARLP(var), UN(bits, fp_quiet(bits)))));
++}
++
++typedef enum { FP_ADD,
++	FP_SUB,
++	FP_MUL } FpOp;
++
++static RzILOpFloat *fp_calc(FpOp op, RzILOpFloat *a, RzILOpFloat *b) {
++	switch (op) {
++	case FP_ADD: return FADD(RZ_FLOAT_RMODE_RNE, a, b);
++	case FP_SUB: return FSUB(RZ_FLOAT_RMODE_RNE, a, b);
++	default: return FMUL(RZ_FLOAT_RMODE_RNE, a, b);
++	}
++}
++
++/// as the scalar unit does it: a signaling nan goes first, denormals stay
++static RzILOpPure *scalar_calc(FpOp op, ut32 bits, RZ_OWN RzILOpPure *a, RZ_OWN RzILOpPure *b) {
++	RzFloatFormat fmt = fp_format(bits);
++	return LET("_a", a, LET("_b", b, LET("_r", F2BV(fp_calc(op, BV2F(fmt, VARLP("_a")), BV2F(fmt, VARLP("_b")))),
++		ITE(is_signaling("_a", bits), LOGOR(VARLP("_a"), UN(bits, fp_quiet(bits))),
++			ITE(is_signaling("_b", bits), LOGOR(VARLP("_b"), UN(bits, fp_quiet(bits))),
++				ITE(is_nan("_a", bits), VARLP("_a"),
++					ITE(is_nan("_b", bits), VARLP("_b"),
++						ITE(is_nan("_r", bits), UN(bits, fp_inf(bits) | fp_quiet(bits)), VARLP("_r")))))))));
++}
++
++static RzILOpPure *flush(RZ_OWN RzILOpPure *v) {
++	return LET("_v", v, ITE(IS_ZERO(LOGAND(VARLP("_v"), U32(0x7f800000))), LOGAND(VARLP("_v"), U32(0x80000000)), VARLP("_v")));
++}
++
++static RzILOpFloat *widened(const char *var) {
++	return FCONVERT(RZ_FLOAT_IEEE754_BIN_64, RZ_FLOAT_RMODE_RNE, FLOATV32(VARLP(var)));
++}
++
++/// as advanced simd does it: denormals are zero before and after, every nan is the default one
++static RzILOpPure *simd_calc(FpOp op, RZ_OWN RzILOpPure *a, RZ_OWN RzILOpPure *b) {
++	RzILOpPure *r;
++	if (op == FP_MUL) {
++		// The product is exact in 64 bits. It is flushed when it is tiny before rounding.
++		r = LET("_p", F2BV(FMUL(RZ_FLOAT_RMODE_RNE, widened("_a"), widened("_b"))),
++			ITE(ULT(LOGAND(VARLP("_p"), U64(0x7fffffffffffffffull)), U64(0x3810000000000000ull)),
++				ITE(MSB(VARLP("_p")), U32(0x80000000), U32(0)),
++				F2BV(FCONVERT(RZ_FLOAT_IEEE754_BIN_32, RZ_FLOAT_RMODE_RNE, FLOATV64(VARLP("_p"))))));
++	} else {
++		r = flush(F2BV(fp_calc(op, FLOATV32(VARLP("_a")), FLOATV32(VARLP("_b")))));
++	}
++	return LET("_a", flush(a), LET("_b", flush(b), LET("_r", r, ITE(is_nan("_r", 32), U32(0x7fc00000), VARLP("_r")))));
++}
++
++/// \p v as whole number of \p size bits, or of the nearest one that fits, extended to \p width bits
++static RzILOpPure *fp_to_int(ut32 from, RZ_OWN RzILOpPure *v, ut32 fraction, RzFloatRMode mode, bool sign, ut32 size, ut32 width) {
++	RzILOpFloat *wide = from == 32 ? widened("_v") : FLOATV64(VARLP("_v"));
++	if (fraction) {
++		wide = FMUL(RZ_FLOAT_RMODE_RNE, wide, fp_power(64, fraction));
++	}
++	ut64 most = (1ull << (size - sign)) - 1;
++	RzILOpFloat *low = sign ? FNEG(fp_power(64, size - 1)) : FLOATV64(U64(0));
++	return LET("_v", v,
++		ITE(is_nan("_v", from), UN(width, 0),
++			LET("_i", F2BV(FROUND(mode, wide)),
++				ITE(FORDER(FLOATV64(VARLP("_i")), low), sign ? SN(width, -(st64)most - 1) : UN(width, 0),
++					ITE(INV(FORDER(FLOATV64(VARLP("_i")), fp_power(64, size - sign))), UN(width, most),
++						UNSIGNED(width, F2SINT(64, RZ_FLOAT_RMODE_RTZ, FLOATV64(VARLP("_i")))))))));
++}
++
++static RzILOpPure *int_to_fp(ut32 to, RZ_OWN RzILOpPure *v, ut32 fraction, bool sign) {
++	RzFloatFormat fmt = fp_format(to);
++	RzILOpFloat *r = sign ? SINT2F(fmt, RZ_FLOAT_RMODE_RNE, v) : INT2F(fmt, RZ_FLOAT_RMODE_RNE, v);
++	return F2BV(fraction ? FMUL(RZ_FLOAT_RMODE_RNE, r, fp_power(to, -(st32)fraction)) : r);
++}
++
++static RzFloatRMode directed(ut32 rm) {
++	static const RzFloatRMode modes[] = { RZ_FLOAT_RMODE_RNA, RZ_FLOAT_RMODE_RNE, RZ_FLOAT_RMODE_RTP, RZ_FLOAT_RMODE_RTN };
++	return modes[rm & 3];
++}
++
++/// other settings of fpscr give other results
++static RzILOpEffect *with_settings(ut32 mask, RZ_OWN RzILOpEffect *eff) {
++	return BRANCH(IS_ZERO(LOGAND(VARG("fpscr"), U32(mask))), eff, GOTO("rounding"));
++}
++
++// -- advanced simd, data processing
++
++typedef enum {
++	VEC_AND,
++	VEC_BIC,
++	VEC_ORR,
++	VEC_ORN,
++	VEC_EOR,
++	VEC_BSL,
++	VEC_BIT,
++	VEC_BIF,
++	VEC_MVN,
++	VEC_ADD,
++	VEC_SUB,
++	VEC_MUL,
++	VEC_TST,
++	VEC_EQ,
++	VEC_GE,
++	VEC_GT,
++	VEC_GEU,
++	VEC_GTU,
++	VEC_FADD,
++	VEC_FSUB,
++	VEC_FMUL,
++	VEC_FEQ,
++	VEC_FGE,
++	VEC_FGT,
++	VEC_FAGE,
++	VEC_FAGT,
++} VecOp;
++
++static RzILOpPure *all_or_none(RzILOpBool *b, ut32 bits) {
++	return ITE(b, SN(bits, -1), UN(bits, 0));
++}
++
++static RzILOpBool *fp_order(VecOp op) {
++	RzILOpBool *r;
++	switch (op) {
++	case VEC_FEQ:
++		r = AND(INV(FORDER(FLOATV32(VARLP("_a")), FLOATV32(VARLP("_b")))), INV(FORDER(FLOATV32(VARLP("_b")), FLOATV32(VARLP("_a")))));
++		break;
++	case VEC_FGE:
++	case VEC_FAGE:
++		r = INV(FORDER(FLOATV32(VARLP("_a")), FLOATV32(VARLP("_b"))));
++		break;
++	default:
++		r = FORDER(FLOATV32(VARLP("_b")), FLOATV32(VARLP("_a")));
++		break;
++	}
++	return AND(AND(INV(is_nan("_a", 32)), INV(is_nan("_b", 32))), r);
++}
++
++static RzILOpPure *calc(VecOp op, ut32 bits, ut32 d, ut32 i, RZ_OWN RzILOpPure *n, RZ_OWN RzILOpPure *m) {
++	switch (op) {
++	case VEC_AND: return LOGAND(n, m);
++	case VEC_BIC: return LOGAND(n, LOGNOT(m));
++	case VEC_ORR: return LOGOR(n, m);
++	case VEC_ORN: return LOGOR(n, LOGNOT(m));
++	case VEC_EOR: return LOGXOR(n, m);
++	case VEC_BSL: return LOGOR(LOGAND(n, lane(d, i, bits)), LOGAND(m, LOGNOT(lane(d, i, bits))));
++	case VEC_BIT: return LOGOR(LOGAND(n, m), LOGAND(lane(d, i, bits), LOGNOT(DUP(m))));
++	case VEC_BIF: return LOGOR(LOGAND(lane(d, i, bits), m), LOGAND(n, LOGNOT(DUP(m))));
++	case VEC_ADD: return ADD(n, m);
++	case VEC_SUB: return SUB(n, m);
++	case VEC_MUL: return MUL(n, m);
++	case VEC_TST: return all_or_none(NON_ZERO(LOGAND(n, m)), bits);
++	case VEC_EQ: return all_or_none(EQ(n, m), bits);
++	case VEC_GE: return all_or_none(SGE(n, m), bits);
++	case VEC_GT: return all_or_none(SGT(n, m), bits);
++	case VEC_GEU: return all_or_none(UGE(n, m), bits);
++	case VEC_GTU: return all_or_none(UGT(n, m), bits);
++	case VEC_FADD: return simd_calc(FP_ADD, n, m);
++	case VEC_FSUB: return simd_calc(FP_SUB, n, m);
++	case VEC_FMUL: return simd_calc(FP_MUL, n, m);
++	case VEC_FAGE:
++	case VEC_FAGT:
++		n = LOGAND(n, U32(0x7fffffff));
++		m = LOGAND(m, U32(0x7fffffff));
++		// fallthrough
++	case VEC_FEQ:
++	case VEC_FGE:
++	case VEC_FGT:
++		return LET("_a", flush(n), LET("_b", flush(m), all_or_none(fp_order(op), 32)));
++	default:
++		rz_warn_if_reached();
++		rz_il_op_pure_free(n);
++		rz_il_op_pure_free(m);
++		return UN(bits, 0);
++	}
++}
++
++static RzILOpPure *lane_both(const Vec *v, ut32 i) {
++	return calc(v->op, v->bits, v->d, i, lane(v->n, i, v->bits), lane(v->m, i, v->bits));
++}
++
++static RzILOpPure *lane_scalar(const Vec *v, ut32 i) {
++	// 16-bit lanes are in d0 to d7, 32-bit lanes in d0 to d15
++	ut32 index = v->bits == 16 ? FLD(v->w, 5, 1) << 1 | FLD(v->w, 3, 1) : FLD(v->w, 5, 1);
++	return calc(v->op, v->bits, v->d, i, lane(v->n, i, v->bits), lane(FLD(v->w, 0, v->bits == 16 ? 3 : 4), index, v->bits));
++}
++
++static RzILOpPure *lane_zero(const Vec *v, ut32 i) {
++	return calc(v->op, v->bits, v->d, i, lane(v->m, i, v->bits), UN(v->bits, 0));
++}
++
++/// 0 is less or equal, 0 is less
++static RzILOpPure *lane_zero_first(const Vec *v, ut32 i) {
++	return calc(v->op, v->bits, v->d, i, UN(v->bits, 0), lane(v->m, i, v->bits));
++}
++
++static RzILOpPure *lane_not(const Vec *v, ut32 i) {
++	return LOGNOT(lane(v->m, i, v->bits));
++}
++
++static RzILOpPure *lane_abs(const Vec *v, ut32 i) {
++	return LET("_v", lane(v->m, i, v->bits), ITE(MSB(VARLP("_v")), NEG(VARLP("_v")), VARLP("_v")));
++}
++
++static RzILOpPure *lane_fabs(const Vec *v, ut32 i) {
++	return LOGAND(lane(v->m, i, 32), U32(0x7fffffff));
++}
++
++static RzILOpPure *lane_narrow(const Vec *v, ut32 i) {
++	return UNSIGNED(v->bits, lane(v->m, i, v->bits * 2));
++}
++
++static RzILOpPure *lane_widen(const Vec *v, ut32 i) {
++	RzILOpPure *x = lane(v->m, i, v->bits / 2);
++	x = FLD(v->w, 24, 1) ? UNSIGNED(v->bits, x) : SIGNED(v->bits, x);
++	return v->op ? SHIFTL0(x, U8(v->op)) : x;
++}
++
++/// lanes of two registers in turn, the second one begins after the lanes of the first
++static RzILOpPure *lane_of_pair(const Vec *v, ut32 from) {
++	ut32 lanes = v->regs * 64 / v->bits;
++	return from < lanes ? lane(v->d, from, v->bits) : lane(v->m, from - lanes, v->bits);
++}
++
++static RzILOpEffect *exchange(const Vec *v) {
++	enum { SWP,
++		UZP = 2,
++		ZIP = 3 };
++	RzILOpPure *r[4] = { NULL, NULL, NULL, NULL };
++	ut32 per = 64 / v->bits, lanes = v->regs * per;
++	for (ut32 i = 0; i < 2 * lanes; i++) {
++		ut32 from = v->op == SWP ? (i + lanes) % (2 * lanes)
++			: v->op == UZP   ? (i % lanes) * 2 + i / lanes
++					 : i / 2 + (i & 1) * lanes;
++		RzILOpPure **to = &r[i / per], *x = lane_of_pair(v, from);
++		*to = *to ? APPEND(x, *to) : x;
++	}
++	return write_dregs(v->d, v->m, v->regs, 2 * v->regs, r);
++}
++
++static RzILOpPure *lane_dup(const Vec *v, ut32 i) {
++	return lane(v->m, v->op, v->bits);
++}
++
++static RzILOpPure *lane_ext(const Vec *v, ut32 i) {
++	ut32 from = i + v->op, bytes = v->regs * 8;
++	return from < bytes ? lane(v->n, from, 8) : lane(v->m, from - bytes, 8);
++}
++
++static RzILOpPure *lane_cvt(const Vec *v, ut32 i) {
++	bool sign = !FLD(v->w, 7, 1);
++	RzILOpPure *x = lane(v->m, i, 32);
++	return FLD(v->w, 8, 1) ? fp_to_int(32, x, 0, RZ_FLOAT_RMODE_RTZ, sign, 32, 32) : int_to_fp(32, x, 0, sign);
++}
++
++static RzILOpPure *lane_cvt_directed(const Vec *v, ut32 i) {
++	return fp_to_int(32, flush(lane(v->m, i, 32)), 0, directed(FLD(v->w, 8, 2)), !FLD(v->w, 7, 1), 32, 32);
++}
++
++static RzILOpPure *lane_cvt_fixed(const Vec *v, ut32 i) {
++	bool sign = !FLD(v->w, 24, 1);
++	ut32 fraction = 64 - FLD(v->w, 16, 6);
++	RzILOpPure *x = lane(v->m, i, 32);
++	return FLD(v->w, 8, 1) ? fp_to_int(32, x, fraction, RZ_FLOAT_RMODE_RTZ, sign, 32, 32) : int_to_fp(32, x, fraction, sign);
++}
++
++static ut64 fp_imm(ut32 imm, ut32 bits) {
++	ut64 sign = FLD(imm, 7, 1), b = FLD(imm, 6, 1), rest = FLD(imm, 0, 6);
++	return bits == 64
++		? sign << 63 | (b ^ 1) << 62 | (b ? 0xffull : 0) << 54 | rest << 48
++		: sign << 31 | (b ^ 1) << 30 | (b ? 0x1full : 0) << 25 | rest << 19;
++}
++
++/// one register and a constant
++static RzILOpEffect *simd_imm(Vec *v) {
++	ut32 w = v->w, cmode = FLD(w, 8, 4), op = FLD(w, 5, 1);
++	ut64 imm = FLD(w, 24, 1) << 7 | FLD(w, 16, 3) << 4 | FLD(w, 0, 4);
++	ut32 bits = 32;
++	bool to_old = false, invert = op;
++	if (cmode < 8) {
++		imm <<= (cmode >> 1) * 8;
++		to_old = cmode & 1;
++	} else if (cmode < 12) {
++		bits = 16;
++		imm <<= (cmode >> 1 & 1) * 8;
++		to_old = cmode & 1;
++	} else if (cmode < 14) {
++		imm = cmode & 1 ? imm << 16 | 0xffff : imm << 8 | 0xff;
++	} else if (cmode == 14) {
++		bits = op ? 64 : 8;
++		if (op) {
++			ut64 r = 0;
++			for (ut32 i = 0; i < 8; i++) {
++				r |= imm >> i & 1 ? 0xffull << i * 8 : 0;
++			}
++			imm = r;
++		}
++		invert = false;
++	} else if (op) {
++		return NULL;
++	} else {
++		imm = fp_imm(imm, 32);
++	}
++	for (ut32 at = bits; at < 64; at *= 2) {
++		imm |= imm << at;
++	}
++	imm = invert ? ~imm : imm;
++	RzILOpPure *r[2];
++	for (ut32 i = 0; i < v->regs; i++) {
++		RzILOpPure *old = to_old ? VARG(dreg_name(v->d + i)) : NULL;
++		r[i] = !old ? U64(imm) : op ? LOGAND(old, U64(imm))
++					    : LOGOR(old, U64(imm));
++	}
++	return write_dregs(v->d, 0, v->regs, v->regs, r);
++}
++
++static RzILOpEffect *simd_same(Vec *v) {
++	static const VecOp bitwise_ops[] = { VEC_AND, VEC_BIC, VEC_ORR, VEC_ORN, VEC_EOR, VEC_BSL, VEC_BIT, VEC_BIF };
++	ut32 w = v->w, u = FLD(w, 24, 1), size = FLD(w, 20, 2), low = FLD(w, 4, 1);
++	bool single = false;
++	v->bits = 8 << size;
++	switch (FLD(w, 8, 4) << 1 | low) {
++	case 1 << 1 | 1:
++		v->op = bitwise_ops[u << 2 | size];
++		v->bits = 64;
++		return each_lane(v, lane_both);
++	case 3 << 1:
++		v->op = u ? VEC_GTU : VEC_GT;
++		break;
++	case 3 << 1 | 1:
++		v->op = u ? VEC_GEU : VEC_GE;
++		break;
++	case 8 << 1:
++		v->op = u ? VEC_SUB : VEC_ADD;
++		return each_lane(v, lane_both);
++	case 8 << 1 | 1:
++		v->op = u ? VEC_EQ : VEC_TST;
++		break;
++	case 9 << 1 | 1:
++		if (u) {
++			return NULL;
++		}
++		v->op = VEC_MUL;
++		break;
++	case 13 << 1:
++		if (u) {
++			return NULL;
++		}
++		v->op = size & 2 ? VEC_FSUB : VEC_FADD;
++		single = true;
++		break;
++	case 13 << 1 | 1:
++		if (!u || size & 2) {
++			return NULL;
++		}
++		v->op = VEC_FMUL;
++		single = true;
++		break;
++	case 14 << 1:
++		if (!u && size & 2) {
++			return NULL;
++		}
++		v->op = !u ? VEC_FEQ : size & 2 ? VEC_FGT
++						: VEC_FGE;
++		single = true;
++		break;
++	case 14 << 1 | 1:
++		if (!u) {
++			return NULL;
++		}
++		v->op = size & 2 ? VEC_FAGT : VEC_FAGE;
++		single = true;
++		break;
++	default:
++		return NULL;
++	}
++	if (single) {
++		v->bits = 32;
++		return size & 1 ? NULL : each_lane(v, lane_both);
++	}
++	return size == 3 ? NULL : each_lane(v, lane_both);
++}
++
++static RzILOpEffect *simd_two(Vec *v) {
++	ut32 w = v->w, size = FLD(w, 18, 2), op = FLD(w, 7, 4);
++	bool q = v->regs == 2;
++	v->bits = 8 << size;
++	switch (FLD(w, 16, 2)) {
++	case 0:
++		if (op != 11 || size) {
++			return NULL;
++		}
++		v->bits = 64;
++		return each_lane(v, lane_not);
++	case 1: {
++		static const VecOp whole[] = { VEC_GT, VEC_GE, VEC_EQ, VEC_GE, VEC_GT };
++		static const VecOp single[] = { VEC_FGT, VEC_FGE, VEC_FEQ, VEC_FGE, VEC_FGT };
++		bool f = op & 8;
++		op &= 7;
++		if (size == 3 || (f && size != 2)) {
++			return NULL;
++		}
++		if (op == 6) {
++			return each_lane(v, f ? lane_fabs : lane_abs);
++		}
++		if (op > 4) {
++			return NULL;
++		}
++		v->op = f ? single[op] : whole[op];
++		return each_lane(v, op > 2 ? lane_zero_first : lane_zero);
++	}
++	case 2:
++		if (op == 4 && !q && size != 3) {
++			// the source has two registers
++			return v->m & 1 ? NULL : each_lane(v, lane_narrow);
++		}
++		if (op == 1 || op > 3 || (op ? size == 3 || (!q && size == 2) || v->d == v->m : size)) {
++			return NULL;
++		}
++		v->op = op;
++		v->bits = op ? v->bits : 64;
++		return exchange(v);
++	default:
++		if (size != 2) {
++			return NULL;
++		}
++		if ((op & 12) == 12) {
++			return each_lane(v, lane_cvt);
++		}
++		return op & 8 ? NULL : each_lane(v, lane_cvt_directed);
++	}
++}
++
++static RzILOpEffect *simd_data(ut32 w) {
++	Vec v = {
++		.w = w,
++		.regs = FLD(w, 6, 1) + 1,
++		.d = FLD(w, 22, 1) << 4 | FLD(w, 12, 4),
++		.n = FLD(w, 7, 1) << 4 | FLD(w, 16, 4),
++		.m = FLD(w, 5, 1) << 4 | FLD(w, 0, 4),
++	};
++	ut32 a = FLD(w, 8, 4), imm = FLD(w, 16, 6);
++	bool q = v.regs == 2;
++	if (!FLD(w, 23, 1)) {
++		return q && (v.d | v.n | v.m) & 1 ? NULL : simd_same(&v);
++	}
++	if (FLD(w, 4, 1)) {
++		if (!FLD(w, 7, 1) && !FLD(w, 19, 3)) {
++			return q && v.d & 1 ? NULL : simd_imm(&v);
++		}
++		if (FLD(w, 7, 1)) {
++			return NULL;
++		}
++		if (a == 10 && !q) {
++			// vmovl, and vshll with a distance above 0
++			ut32 size = imm >= 32 ? 32 : imm >= 16 ? 16
++							       : 8;
++			v.regs = 2;
++			v.bits = size * 2;
++			v.op = imm - size;
++			return v.d & 1 ? NULL : each_lane(&v, lane_widen);
++		}
++		if (a >= 14 && imm >= 32) {
++			v.bits = 32;
++			return q && (v.d | v.m) & 1 ? NULL : each_lane(&v, lane_cvt_fixed);
++		}
++		return NULL;
++	}
++	if (FLD(w, 20, 2) != 3) {
++		ut32 size = FLD(w, 20, 2);
++		v.regs = FLD(w, 24, 1) + 1;
++		v.bits = 8 << size;
++		if (!q || !size || (a != 8 && (a != 9 || size != 2)) || (v.regs == 2 && (v.d | v.n) & 1)) {
++			return NULL;
++		}
++		v.op = a == 9 ? VEC_FMUL : VEC_MUL;
++		return each_lane(&v, lane_scalar);
++	}
++	if (!FLD(w, 24, 1)) {
++		v.op = a;
++		v.bits = 8;
++		return (q && (v.d | v.n | v.m) & 1) || (!q && a & 8) ? NULL : each_lane(&v, lane_ext);
++	}
++	if (!FLD(w, 11, 1)) {
++		return q && (v.d | v.m) & 1 && !(FLD(w, 16, 2) == 2 && FLD(w, 7, 4) == 4) ? NULL : simd_two(&v);
++	}
++	if (FLD(w, 7, 5) == 24 && imm & 7) {
++		ut32 shift = imm & 1 ? 1 : imm & 2 ? 2
++						   : 3;
++		v.bits = 4 << shift;
++		v.op = FLD(imm, 0, 4) >> shift;
++		return q && v.d & 1 ? NULL : each_lane(&v, lane_dup);
++	}
++	return NULL;
++}
++
++// -- advanced simd, memory
++
++static RzILOpPure *at_offset(const char *base, st32 offset) {
++	return offset ? ADD(VARG(base), S32(offset)) : VARG(base);
++}
++
++static RzILOpEffect *then(RzILOpEffect *eff, RzILOpEffect *next) {
++	return eff ? SEQ2(eff, next) : next;
++}
++
++static RzILOpEffect *when_aligned(const char *base, ut32 align, RZ_OWN RzILOpEffect *eff) {
++	return align > 1 ? BRANCH(IS_ZERO(LOGAND(VARG(base), U32(align - 1))), eff, GOTO("unaligned")) : eff;
++}
++
++static RzILOpEffect *simd_mem(ut32 w) {
++	bool load = FLD(w, 21, 1);
++	ut32 d = FLD(w, 22, 1) << 4 | FLD(w, 12, 4), type = FLD(w, 8, 4), size = FLD(w, 6, 2), rm = FLD(w, 0, 4);
++	const char *base = core_name(FLD(w, 16, 4)), *index = core_name(rm);
++	ut32 regs = 1, parts, inc = 1, align = 1, bytes = 1 << size, total;
++	RzILOpEffect *eff = NULL;
++	if (!base) {
++		return NULL;
++	}
++	if (!FLD(w, 23, 1)) {
++		// registers in a row, registers of one structure, distance between these
++		static const ut8 types[][3] = { { 1, 4, 1 }, { 1, 4, 2 }, { 4, 1, 1 }, { 2, 2, 2 }, { 1, 3, 1 }, { 1, 3, 2 },
++			{ 3, 1, 1 }, { 1, 1, 1 }, { 1, 2, 1 }, { 1, 2, 2 }, { 2, 1, 1 } };
++		if (type >= RZ_ARRAY_SIZE(types)) {
++			return NULL;
++		}
++		regs = types[type][0];
++		parts = types[type][1];
++		inc = types[type][2];
++		if ((parts > 1 && size == 3) || d + regs - 1 + (parts - 1) * inc > 31) {
++			return NULL;
++		}
++		align = FLD(w, 4, 2) ? 4 << FLD(w, 4, 2) : 1;
++		ut32 lanes = 8 / bytes;
++		total = 8 * regs * parts;
++		for (ut32 r = 0; r < regs; r++) {
++			for (ut32 p = 0; p < parts; p++) {
++				RzILOpPure *v = NULL;
++				ut32 reg = d + r + p * inc;
++				for (ut32 i = 0; i < lanes; i++) {
++					RzILOpPure *addr = at_offset(base, ((r * lanes + i) * parts + p) * bytes);
++					if (load) {
++						RzILOpPure *x = LOADW(bytes * 8, addr);
++						v = v ? APPEND(x, v) : x;
++					} else {
++						eff = then(eff, STOREW(addr, lane(reg, i, bytes * 8)));
++					}
++				}
++				eff = load ? then(eff, SETG(dreg_name(reg), v)) : eff;
++			}
++		}
++	} else {
++		bool all = FLD(w, 10, 2) == 3;
++		ut32 at = FLD(w, 4, 4), i = 0, copies = 1;
++		parts = FLD(w, 8, 2) + 1;
++		if (all) {
++			bool a = at & 1;
++			if (!load || (size == 3 && (parts != 4 || !a)) || (a && (parts == 3 || (parts == 1 && !size)))) {
++				return NULL;
++			}
++			bytes = size == 3 ? 4 : bytes;
++			align = !a ? 1 : size == 3         ? 16
++				: parts == 4 && size == 2 ? 8
++							  : parts * bytes;
++			if (parts == 1) {
++				copies = FLD(w, 5, 1) + 1;
++			} else {
++				inc = FLD(w, 5, 1) + 1;
++			}
++		} else {
++			size = FLD(w, 10, 2);
++			bytes = 1 << size;
++			i = at >> (size + 1);
++			ut32 low = at & ((2 << size) - 1);
++			inc = size && low >> size & 1 ? 2 : 1;
++			low &= size == 2 ? 3 : 1;
++			if (parts == 1) {
++				if (size == 2 ? inc == 2 || (low && low != 3) : inc == 2 || (!size && low)) {
++					return NULL;
++				}
++			} else if (parts == 3 ? low : size == 2 && (parts == 2 ? low & 2 : low == 3)) {
++				return NULL;
++			}
++			align = !low ? 1 : size == 2 && parts == 4 ? 4 << low
++								    : parts * bytes;
++		}
++		if (d + copies - 1 + (parts - 1) * inc > 31) {
++			return NULL;
++		}
++		total = parts * bytes;
++		for (ut32 p = 0; p < parts; p++) {
++			const char *reg = dreg_name(d + p * inc);
++			RzILOpPure *addr = at_offset(base, p * bytes);
++			if (!load) {
++				eff = then(eff, STOREW(addr, lane(d + p * inc, i, bytes * 8)));
++			} else if (!all) {
++				ut64 mask = (1ull << bytes * 8) - 1;
++				ut32 shift = i * bytes * 8;
++				eff = then(eff, SETG(reg, LOGOR(LOGAND(VARG(reg), U64(~(mask << shift))), SHIFTL0(UNSIGNED(64, LOADW(bytes * 8, addr)), U8(shift)))));
++			} else {
++				eff = then(eff, SETG(reg, repeat(LOADW(bytes * 8, addr), bytes * 8)));
++				if (copies == 2) {
++					eff = then(eff, SETG(dreg_name(d + 1), VARG(reg)));
++				}
++			}
++		}
++	}
++	if (rm != 15) {
++		eff = then(eff, SETG(base, rm == 13 ? at_offset(base, total) : ADD(VARG(base), VARG(index))));
++	}
++	return when_aligned(base, align, eff);
++}
++
++// -- floating point
++
++static ut32 fp_reg(ut32 w, bool wide, ut32 at, ut32 extra) {
++	return wide ? FLD(w, extra, 1) << 4 | FLD(w, at, 4) : FLD(w, at, 4) << 1 | FLD(w, extra, 1);
++}
++
++static RzILOpPure *fp_read(ut32 reg, bool wide) {
++	return read_reg(0, (wide ? ARM_REG_D0 : ARM_REG_S0) + reg);
++}
++
++static RzILOpEffect *fp_write(ut32 reg, bool wide, RZ_OWN RzILOpPure *v) {
++	return write_reg((wide ? ARM_REG_D0 : ARM_REG_S0) + reg, v);
++}
++
++/// vldr, vstr, vldm, vstm, vpush, vpop and moves of 64 bits
++static RzILOpEffect *fp_mem(ut32 w, ut64 pc, bool thumb) {
++	bool wide = FLD(w, 8, 1), load = FLD(w, 20, 1), up = FLD(w, 23, 1), back = FLD(w, 21, 1), before = FLD(w, 24, 1);
++	ut32 rn = FLD(w, 16, 4), rt = FLD(w, 12, 4), imm = FLD(w, 0, 8), size = wide ? 8 : 4;
++	const char *base = core_name(rn);
++	if (!before && !up && !back) {
++		if (!FLD(w, 22, 1) || FLD(w, 6, 2) || !FLD(w, 4, 1) || rt == 15 || !base || (load && rt == rn)) {
++			return NULL;
++		}
++		ut32 m = fp_reg(w, wide, 0, 5);
++		const char *low = core_name(rt);
++		if (wide) {
++			return load ? SEQ2(SETG(low, UNSIGNED(32, fp_read(m, true))), SETG(base, UNSIGNED(32, SHIFTR0(fp_read(m, true), U8(32)))))
++				    : fp_write(m, true, APPEND(VARG(base), VARG(low)));
++		}
++		if (m == 31) {
++			return NULL;
++		}
++		return load ? SEQ2(SETG(low, fp_read(m, false)), SETG(base, fp_read(m + 1, false)))
++			    : SEQ2(fp_write(m, false, VARG(low)), fp_write(m + 1, false, VARG(base)));
++	}
++	ut32 d = fp_reg(w, wide, 12, 22);
++	st32 offset = up ? imm * 4 : -(st32)imm * 4;
++	if (before && !back) {
++		if (!base) {
++			if (thumb && !load) {
++				return NULL;
++			}
++			ut32 addr = (pc & ~3ull) + offset;
++			return load ? fp_write(d, wide, LOADW(size * 8, U32(addr))) : STOREW(U32(addr), fp_read(d, wide));
++		}
++		RzILOpPure *addr = at_offset(base, offset);
++		return when_aligned(base, 4, load ? fp_write(d, wide, LOADW(size * 8, addr)) : STOREW(addr, fp_read(d, wide)));
++	}
++	ut32 count = wide ? imm / 2 : imm;
++	if (before == up || !base || !count || (wide && imm & 1) || count > 16u << !wide || d + count > 32) {
++		return NULL;
++	}
++	RzILOpEffect *eff = NULL;
++	for (ut32 i = 0; i < count; i++) {
++		RzILOpPure *addr = at_offset(base, (up ? 0 : offset) + (st32)(i * size));
++		eff = then(eff, load ? fp_write(d + i, wide, LOADW(size * 8, addr)) : STOREW(addr, fp_read(d + i, wide)));
++	}
++	if (back) {
++		eff = then(eff, SETG(base, at_offset(base, offset)));
++	}
++	return when_aligned(base, 4, eff);
++}
++
++/// between a register of the processor and one of the unit
++static RzILOpEffect *fp_transfer(ut32 w) {
++	static const struct {
++		const char *flag;
++		ut32 at;
++	} flags[] = { { "nf", 31 }, { "zf", 30 }, { "cf", 29 }, { "vf", 28 } };
++	bool from_unit = FLD(w, 20, 1);
++	ut32 op = FLD(w, 21, 3), low = FLD(w, 5, 2), d = fp_reg(w, true, 16, 7), bits, i;
++	const char *core = core_name(FLD(w, 12, 4));
++	if (!FLD(w, 8, 1)) {
++		if (op == 0 && core) {
++			ut32 n = fp_reg(w, false, 16, 7);
++			return from_unit ? SETG(core, fp_read(n, false)) : fp_write(n, false, VARG(core));
++		}
++		if (op != 7 || FLD(w, 16, 4) != 1) {
++			return NULL;
++		}
++		if (!from_unit) {
++			return core ? SETG("fpscr", VARG(core)) : NULL;
++		}
++		if (core) {
++			// fpscr also has the flags for exceptions, which are not kept.
++			return NULL;
++		}
++		RzILOpEffect *eff = NULL;
++		for (i = 0; i < RZ_ARRAY_SIZE(flags); i++) {
++			eff = then(eff, SETG(flags[i].flag, NON_ZERO(LOGAND(VARG("fpscr"), U32(1u << flags[i].at)))));
++		}
++		return eff;
++	}
++	if (!core) {
++		return NULL;
++	}
++	if (!from_unit && op & 4) {
++		ut32 regs = (op & 1) + 1;
++		if (low & 2 || (op & 2 && low & 1) || (regs == 2 && d & 1)) {
++			return NULL;
++		}
++		bits = op & 2 ? 8 : low & 1 ? 16
++					    : 32;
++		RzILOpPure *r[] = { repeat(UNSIGNED(bits, VARG(core)), bits), NULL };
++		RzILOpEffect *eff = SETG(dreg_name(d), r[0]);
++		return regs == 2 ? SEQ2(eff, SETG(dreg_name(d + 1), VARG(dreg_name(d)))) : eff;
++	}
++	if (op & 2) {
++		bits = 8;
++		i = (op & 1) << 2 | low;
++	} else if (low & 1) {
++		bits = 16;
++		i = (op & 1) << 1 | low >> 1;
++	} else if (!low && !(op & 4)) {
++		bits = 32;
++		i = op & 1;
++	} else {
++		return NULL;
++	}
++	if (from_unit) {
++		return SETG(core, op & 4 ? UNSIGNED(32, lane(d, i, bits)) : SIGNED(32, lane(d, i, bits)));
++	}
++	const char *reg = dreg_name(d);
++	ut64 mask = (1ull << bits) - 1;
++	return SETG(reg, LOGOR(LOGAND(VARG(reg), U64(~(mask << i * bits))), SHIFTL0(UNSIGNED(64, UNSIGNED(bits, VARG(core))), U8(i * bits))));
++}
++
++static RzILOpEffect *fp_compare(ut32 bits, RZ_OWN RzILOpPure *a, RZ_OWN RzILOpPure *b) {
++	RzFloatFormat fmt = fp_format(bits);
++	return SETG("fpscr", LOGOR(LOGAND(VARG("fpscr"), U32(0x0fffffff)), LET("_a", a, LET("_b", b, ITE(OR(is_nan("_a", bits), is_nan("_b", bits)), U32(0x30000000), ITE(FORDER(BV2F(fmt, VARLP("_a")), BV2F(fmt, VARLP("_b"))), U32(0x80000000), ITE(FORDER(BV2F(fmt, VARLP("_b")), BV2F(fmt, VARLP("_a"))), U32(0x20000000), U32(0x60000000))))))));
++}
++
++/// between 32 and 64 bits, the upper bits of a nan stay
++static RzILOpPure *fp_resize(ut32 from, RZ_OWN RzILOpPure *v) {
++	if (from == 32) {
++		return LET("_v", v,
++			ITE(is_nan("_v", 32),
++				LOGOR(SHIFTL0(UNSIGNED(64, LOGAND(VARLP("_v"), U32(0x80000000))), U8(32)),
++					LOGOR(U64(0x7ff8000000000000ull), SHIFTL0(UNSIGNED(64, LOGAND(VARLP("_v"), U32(0x007fffff))), U8(29)))),
++				F2BV(widened("_v"))));
++	}
++	return LET("_v", v,
++		ITE(is_nan("_v", 64),
++			LOGOR(UNSIGNED(32, SHIFTR0(LOGAND(VARLP("_v"), U64(1ull << 63)), U8(32))),
++				LOGOR(U32(0x7fc00000), LOGAND(UNSIGNED(32, SHIFTR0(VARLP("_v"), U8(29))), U32(0x003fffff)))),
++			F2BV(FCONVERT(RZ_FLOAT_IEEE754_BIN_32, RZ_FLOAT_RMODE_RNE, FLOATV64(VARLP("_v"))))));
++}
++
++static RzILOpEffect *fp_data(ut32 w) {
++	bool wide = FLD(w, 8, 1);
++	ut32 bits = wide ? 64 : 32, op = FLD(w, 20, 2) | FLD(w, 23, 1) << 2, high = FLD(w, 7, 1), low = FLD(w, 6, 1);
++	ut32 d = fp_reg(w, wide, 12, 22), n = fp_reg(w, wide, 16, 7), m = fp_reg(w, wide, 0, 5);
++	const ut32 all = FPSCR_LENGTH | FPSCR_FLUSH | FPSCR_MODE;
++	if (op == 3 || (op == 2 && !low)) {
++		FpOp calc = op == 2 ? FP_MUL : low ? FP_SUB
++						   : FP_ADD;
++		return with_settings(all, fp_write(d, wide, scalar_calc(calc, bits, fp_read(n, wide), fp_read(m, wide))));
++	}
++	if (op != 7) {
++		return NULL;
++	}
++	if (!low) {
++		return high ? NULL : with_settings(FPSCR_LENGTH, fp_write(d, wide, UN(bits, fp_imm(FLD(w, 16, 4) << 4 | FLD(w, 0, 4), bits))));
++	}
++	ut32 what = FLD(w, 16, 4);
++	switch (what) {
++	case 0: {
++		RzILOpPure *v = fp_read(m, wide);
++		return with_settings(FPSCR_LENGTH, fp_write(d, wide, high ? LOGAND(v, UN(bits, fp_sign(bits) - 1)) : v));
++	}
++	case 4:
++	case 5:
++		return with_settings(FPSCR_LENGTH | FPSCR_FLUSH, fp_compare(bits, fp_read(d, wide), what == 5 ? UN(bits, 0) : fp_read(m, wide)));
++	case 7:
++		return high ? with_settings(all, fp_write(fp_reg(w, !wide, 12, 22), !wide, fp_resize(bits, fp_read(m, wide)))) : NULL;
++	case 8:
++		return with_settings(all, fp_write(d, wide, int_to_fp(bits, fp_read(fp_reg(w, false, 0, 5), false), 0, high)));
++	case 12:
++	case 13:
++		return with_settings(high ? FPSCR_LENGTH : all,
++			fp_write(fp_reg(w, false, 12, 22), false, fp_to_int(bits, fp_read(m, wide), 0, high ? RZ_FLOAT_RMODE_RTZ : RZ_FLOAT_RMODE_RNE, what & 1, 32, 32)));
++	case 10:
++	case 11:
++	case 14:
++	case 15: {
++		ut32 size = high ? 32 : 16, imm = FLD(w, 0, 4) << 1 | FLD(w, 5, 1);
++		if (imm > size) {
++			return NULL;
++		}
++		bool sign = !(what & 1);
++		if (what & 4) {
++			return with_settings(FPSCR_LENGTH, fp_write(d, wide, fp_to_int(bits, fp_read(d, wide), size - imm, RZ_FLOAT_RMODE_RTZ, sign, size, bits)));
++		}
++		// always to the nearest, a mode in fpscr does not count
++		return with_settings(FPSCR_LENGTH, fp_write(d, wide, int_to_fp(bits, UNSIGNED(size, fp_read(d, wide)), size - imm, sign)));
++	}
++	default:
++		return NULL;
++	}
++}
++
++/// words of the unit without a condition
++static RzILOpEffect *fp_always(ut32 w) {
++	bool wide = FLD(w, 8, 1);
++	ut32 m = fp_reg(w, wide, 0, 5), d = fp_reg(w, false, 12, 22), what = FLD(w, 16, 4);
++	if (FLD(w, 23, 5) != 0x1d || FLD(w, 20, 2) != 3 || !FLD(w, 6, 1) || FLD(w, 4, 1)) {
++		return NULL;
++	}
++	if (what >= 12) {
++		return with_settings(FPSCR_LENGTH | FPSCR_FLUSH, fp_write(d, false, fp_to_int(wide ? 64 : 32, fp_read(m, wide), 0, directed(what), FLD(w, 7, 1), 32, 32)));
++	}
++	if (what || wide) {
++		return NULL;
++	}
++	// vins, vmovx
++	return fp_write(d, false, FLD(w, 7, 1) ? LOGOR(LOGAND(fp_read(d, false), U32(0xffff)), SHIFTL0(fp_read(m, false), U8(16))) : SHIFTR0(fp_read(m, false), U8(16)));
++}
++
++/**
++ * \brief The A32 word of an instruction of advanced simd or floating point
++ *
++ * \return false for every other instruction
++ */
++static bool vector_word(const cs_insn *insn, bool thumb, ut32 w, ut32 *word) {
++	if (insn->size != 4) {
++		return false;
++	}
++	*word = w;
++	if (FLD(w, 26, 2) == 3 && FLD(w, 24, 4) != 15 && FLD(w, 9, 3) == 5) {
++		return !thumb || w >> 29 == 7;
++	}
++	if (!thumb) {
++		return w >> 25 == 0x79 || (w >> 24 == 0xf4 && !FLD(w, 20, 1));
++	}
++	if ((w >> 24 | 0x10) == 0xff) {
++		*word = 0xf2000000 | FLD(w, 28, 1) << 24 | FLD(w, 0, 24);
++		return true;
++	}
++	if (w >> 24 == 0xf9 && !FLD(w, 20, 1)) {
++		*word = 0xf4000000 | FLD(w, 0, 24);
++		return true;
++	}
++	return false;
++}
++
++/**
++ * \brief Lift a word given by vector_word()
++ *
++ * \param pc What the instruction reads as program counter
++ * \param mclass The M-profile, it has other vectors
++ */
++static RZ_NULLABLE RzILOpEffect *vector_il(ut32 w, ut64 pc, bool thumb, bool mclass) {
++	switch (w >> 24) {
++	case 0xf2:
++	case 0xf3:
++		return mclass ? NULL : simd_data(w);
++	case 0xf4:
++		return mclass ? NULL : simd_mem(w);
++	case 0xfe:
++		return fp_always(w);
++	case 0xfc:
++	case 0xfd:
++		return NULL;
++	default:
++		return !FLD(w, 25, 1) ? fp_mem(w, pc, thumb) : FLD(w, 4, 1) ? fp_transfer(w)
++									    : fp_data(w);
++	}
++}
+diff --git a/librz/arch/isa/arm/arm_il64.c b/librz/arch/isa/arm/arm_il64.c
+index 3ddd0d8..fe4a722 100644
+--- a/librz/arch/isa/arm/arm_il64.c
++++ b/librz/arch/isa/arm/arm_il64.c
+@@ -330,7 +330,7 @@ static RzILOpBitVector *reg_extend(ut32 dst_bits, arm64_extender ext, RZ_OWN RzI
+ 	return is_signed ? SIGNED(dst_bits, reg) : reg;
+ }
+ 
+-static RzILOpBitVector *apply_shift(arm64_shifter sft, ut32 dist, RZ_OWN RzILOpBitVector *v) {
++static RzILOpBitVector *apply_shift(arm64_shifter sft, ut32 dist, RZ_OWN RzILOpBitVector *v, ut32 bits) {
+ 	if (!dist) {
+ 		return v;
+ 	}
+@@ -341,6 +341,8 @@ static RzILOpBitVector *apply_shift(arm64_shifter sft, ut32 dist, RZ_OWN RzILOpB
+ 		return SHIFTR0(v, UN(6, dist));
+ 	case ARM64_SFT_ASR:
+ 		return SHIFTRA(v, UN(6, dist));
++	case ARM64_SFT_ROR:
++		return LOGOR(SHIFTR0(v, UN(6, dist)), SHIFTL0(DUP(v), UN(6, bits - dist)));
+ 	default:
+ 		return v;
+ 	}
+@@ -373,7 +375,7 @@ static RzILOpBitVector *arg_mem(RzILOpBitVector *base_plus_disp, cs_arm64_op *op
+ 	}
+ 	RzILOpBitVector *index = read_reg(op->mem.index);
+ 	index = reg_extend(64, op->ext, index, reg_bits(op->mem.index));
+-	index = apply_shift(op->shift.type, op->shift.value, index);
++	index = apply_shift(op->shift.type, op->shift.value, index, 64);
+ 	return ADD(base_plus_disp, index);
+ }
+ 
+@@ -401,7 +403,7 @@ static RzILOpBitVector *arg(RZ_BORROW cs_insn *insn, size_t n, RZ_OUT ut32 *bits
+ 		if (!r) {
+ 			return NULL;
+ 		}
+-		return apply_shift(op->shift.type, op->shift.value, reg_extend(bits_requested, op->ext, r, REGBITS(n)));
++		return apply_shift(op->shift.type, op->shift.value, reg_extend(bits_requested, op->ext, r, REGBITS(n)), bits_requested);
+ 	}
+ 	case ARM64_OP_IMM: {
+ 		if (!bits_requested) {
+@@ -681,7 +683,7 @@ static RzILOpEffect *bfm(cs_insn *insn) {
+ 	if (ISIMM(1) && ISIMM(2)) {
+ 		// bfc
+ 		ut64 mask = rz_num_bitmask(IMM(2)) << RZ_MIN(63, IMM(1));
+-		return write_reg(REGID(0), LOGAND(a, UN(bits, mask)));
++		return write_reg(REGID(0), LOGAND(a, UN(bits, ~mask)));
+ 	}
+ 	RzILOpBitVector *b = ARG(1, &bits);
+ 	if (!b) {
+@@ -698,10 +700,9 @@ static RzILOpEffect *bfm(cs_insn *insn) {
+ #else
+ 	ut64 lsb = IMM(2);
+ 	ut64 width = IMM(3);
+-	if (insn->alias_id == AARCH64_INS_ALIAS_BFI) {
++	if (insn->alias_id == AARCH64_INS_ALIAS_BFI || insn->alias_id == AARCH64_INS_ALIAS_BFC) {
+ 		width += 1;
+-		// TODO Mod depends on (sf && N) bits
+-		lsb = -lsb % 32;
++		lsb = -lsb % bits;
+ 		ut64 mask_base = rz_num_bitmask(width);
+ 		ut64 mask = mask_base << RZ_MIN(63, lsb);
+ 		return write_reg(REGID(0), LOGOR(LOGAND(a, UN(bits, ~mask)), SHIFTL0(LOGAND(b, UN(bits, mask_base)), UN(6, lsb))));
+@@ -753,6 +754,11 @@ static RzILOpEffect *bic(cs_insn *insn) {
+ 	return eff;
+ }
+ 
++/// atomic and exclusive accesses need a multiple of their size as address
++static RzILOpEffect *when_aligned(cs_insn *insn, size_t addr_op, ut32 bytes, RZ_OWN RzILOpEffect *eff) {
++	return bytes > 1 ? BRANCH(IS_ZERO(LOGAND(MEMBASE(addr_op), U64(bytes - 1))), eff, GOTO("unaligned")) : eff;
++}
++
+ #if CS_API_MAJOR > 4
+ /**
+  * Capstone: ARM64_INS_CAS, ARM64_INS_CASA, ARM64_INS_CASAL, ARM64_INS_CASL,
+@@ -795,10 +801,10 @@ static RzILOpEffect *cas(cs_insn *insn) {
+ 		rz_il_op_effect_free(write_old_eff);
+ 		return NULL;
+ 	}
+-	return SEQ3(
++	return when_aligned(insn, 2, bits / 8, SEQ3(
+ 		SETL("old", bits == 8 ? LOAD(addr) : LOADW(bits, addr)),
+ 		BRANCH(EQ(VARL("old"), cmpval), bits == 8 ? STORE(DUP(addr), newval) : STOREW(DUP(addr), newval), NULL),
+-		write_old_eff);
++		write_old_eff));
+ }
+ 
+ /**
+@@ -827,7 +833,7 @@ static RzILOpEffect *casp(cs_insn *insn) {
+ 		rz_il_op_effect_free(write_old1_eff);
+ 		return NULL;
+ 	}
+-	return SEQ5(
++	return when_aligned(insn, 4, bits / 4, SEQ5(
+ 		SETL("old0", LOADW(bits, addr)),
+ 		SETL("old1", LOADW(bits, ADD(DUP(addr), U64(bits / 8)))),
+ 		BRANCH(AND(EQ(VARL("old0"), cmpval0), EQ(VARL("old1"), cmpval1)),
+@@ -836,7 +842,7 @@ static RzILOpEffect *casp(cs_insn *insn) {
+ 				STOREW(ADD(DUP(addr), U64(bits / 8)), newval1)),
+ 			NULL),
+ 		write_old0_eff,
+-		write_old1_eff);
++		write_old1_eff));
+ }
+ #endif
+ 
+@@ -1110,10 +1116,6 @@ static RzILOpEffect *svc(cs_insn *insn) {
+ 	return GOTO("svc");
+ }
+ 
+-static void label_svc(RzILVM *vm, RzILOpEffect *op) {
+-	// stub, nothing to do here
+-}
+-
+ /**
+  * Capstone: ARM64_INS_HVC
+  * ARM: hvc
+@@ -1122,10 +1124,6 @@ static RzILOpEffect *hvc(cs_insn *insn) {
+ 	return GOTO("hvc");
+ }
+ 
+-static void label_hvc(RzILVM *vm, RzILOpEffect *op) {
+-	// stub, nothing to do here
+-}
+-
+ static RzILOpEffect *load_effect(ut32 bits, bool is_signed, arm64_reg dst_reg, RZ_OWN RzILOpBitVector *addr) {
+ 	RzILOpBitVector *val = bits == 8 ? LOAD(addr) : LOADW(bits, addr);
+ 	if (bits != 64) {
+@@ -1164,6 +1162,30 @@ static RzILOpEffect *writeback(cs_insn *insn, size_t addr_op, RZ_BORROW RzILOpBi
+ 	return write_reg(MEMBASEID(addr_op), wbaddr);
+ }
+ 
++/// a base with write-back that is loaded or stored as well is unpredictable
++static bool overlaps_writeback(cs_insn *insn, size_t addr_op) {
++	const char *base = ISWRITEBACK64() ? reg_var_name(MEMBASEID(addr_op)) : NULL;
++	for (size_t i = 0; base && i < addr_op; i++) {
++		const char *name = reg_var_name(REGID(i));
++		if (name && !strcmp(name, base)) {
++			return true;
++		}
++	}
++	return false;
++}
++
++/// the status of an exclusive store in its own address or value is unpredictable
++static bool overlaps_status(cs_insn *insn, size_t addr_op) {
++	const char *status = reg_var_name(REGID(0));
++	for (size_t i = 1; status && i <= addr_op; i++) {
++		const char *name = reg_var_name(i == addr_op ? MEMBASEID(i) : REGID(i));
++		if (name && !strcmp(name, status)) {
++			return true;
++		}
++	}
++	return false;
++}
++
+ /**
+  * Capstone: ARM64_INS_LDR, ARM64_INS_LDRB, ARM64_INS_LDRH, ARM64_INS_LDRU, ARM64_INS_LDRUB, ARM64_INS_LDRUH,
+  *           ARM64_INS_LDRSW, ARM64_INS_LDRSB, ARM64_INS_LDRSH, ARM64_INS_LDURSW, ARM64_INS_LDURSB, ARM64_INS_LDURSH,
+@@ -1187,7 +1209,8 @@ static RzILOpEffect *ldr(cs_insn *insn) {
+ 	}
+ 	bool pair = insn->id == ARM64_INS_LDAXP || insn->id == ARM64_INS_LDXP ||
+ 		insn->id == ARM64_INS_LDP || insn->id == ARM64_INS_LDNP || insn->id == ARM64_INS_LDPSW;
+-	if (pair && !ISREG(1)) {
++	// loading one register twice is unpredictable
++	if (pair && (!ISREG(1) || REGID(0) == REGID(1))) {
+ 		return NULL;
+ 	}
+ 	ut32 bits = 64;
+@@ -1196,6 +1219,10 @@ static RzILOpEffect *ldr(cs_insn *insn) {
+ 	if (!addr) {
+ 		return NULL;
+ 	}
++	if (overlaps_writeback(insn, addr_op)) {
++		rz_il_op_pure_free(addr);
++		return NULL;
++	}
+ 	arm64_reg dst_reg = REGID(0);
+ 	ut64 loadsz;
+ 	bool is_signed = false;
+@@ -1281,7 +1308,19 @@ static RzILOpEffect *ldr(cs_insn *insn) {
+ 	if (wb_eff) {
+ 		eff = SEQ2(eff, wb_eff);
+ 	}
+-	return eff;
++	switch (insn->id) {
++	case ARM64_INS_LDXR:
++	case ARM64_INS_LDXRB:
++	case ARM64_INS_LDXRH:
++	case ARM64_INS_LDXP:
++	case ARM64_INS_LDAXR:
++	case ARM64_INS_LDAXRB:
++	case ARM64_INS_LDAXRH:
++	case ARM64_INS_LDAXP:
++		return when_aligned(insn, addr_op, loadsz / 8 * (pair ? 2 : 1), SEQ2(SETG("exclusive", UNSIGNED(RZ_ARM_IL_EXCLUSIVE_BITS, MEMBASE(addr_op))), eff));
++	default:
++		return eff;
++	}
+ }
+ 
+ /**
+@@ -1303,6 +1342,9 @@ static RzILOpEffect *str(cs_insn *insn) {
+ 	size_t src_op = result ? 1 : 0;
+ 	size_t addr_op = (result ? 1 : 0) + 1 + (pair ? 1 : 0);
+ 	ut32 addr_bits = 64;
++	if (overlaps_writeback(insn, addr_op) || (result && overlaps_status(insn, addr_op))) {
++		return NULL;
++	}
+ 	RzILOpBitVector *addr = ARG(addr_op, &addr_bits);
+ 	if (!addr) {
+ 		return NULL;
+@@ -1367,13 +1409,16 @@ static RzILOpEffect *str(cs_insn *insn) {
+ 		eff = SEQ2(eff, wb_eff);
+ 	}
+ 	if (result) {
+-		// always successful
+-		RzILOpEffect *res_eff = write_reg(REGID(0), UN(REGBITS(0), 0));
+-		if (!res_eff) {
+-			rz_il_op_effect_free(eff);
+-			return NULL;
++		// only stores behind a load of the same address
++		eff = SEQ3(
++			SETL("linked", EQ(VARG("exclusive"), UNSIGNED(RZ_ARM_IL_EXCLUSIVE_BITS, MEMBASE(addr_op)))),
++			SETG("exclusive", SN(RZ_ARM_IL_EXCLUSIVE_BITS, -1)),
++			BRANCH(VARL("linked"), eff, NOP()));
++		RzILOpEffect *res_eff = write_reg(REGID(0), ITE(VARL("linked"), UN(REGBITS(0), 0), UN(REGBITS(0), 1)));
++		if (res_eff) {
++			eff = SEQ2(eff, res_eff);
+ 		}
+-		eff = SEQ2(eff, res_eff);
++		eff = when_aligned(insn, addr_op, bits / 8 * (pair ? 2 : 1), eff);
+ 	}
+ 	return eff;
+ }
+@@ -1753,7 +1798,7 @@ static RzILOpEffect *ldadd(cs_insn *insn) {
+ 	if (ld_eff) {
+ 		eff = SEQ2(eff, ld_eff);
+ 	}
+-	return eff;
++	return when_aligned(insn, addr_op, loadsz / 8, eff);
+ }
+ #endif
+ 
+@@ -1989,20 +2034,14 @@ static RzILOpEffect *usbfm(cs_insn *insn) {
+ 	bool is_signed = insn->id == ARM64_INS_SBFX || insn->id == ARM64_INS_SBFIZ;
+ #else
+ 	if (insn->alias_id == AARCH64_INS_ALIAS_SBFIZ || insn->alias_id == AARCH64_INS_ALIAS_UBFIZ) {
+-		// TODO: modulo usage depends on N and SF bit.
+-		// sf == 0 && N == 0 => mod 32.
+-		// sf == 1 && N == 1 => mod 64.
+ 		width += 1;
+-		lsb = -lsb % 64;
++		lsb = -lsb % bits;
+ 		res = SHIFTL0(UNSIGNED(width + lsb, src), UN(6, lsb));
+ 	} else if (insn->alias_id == AARCH64_INS_ALIAS_SBFX || insn->alias_id == AARCH64_INS_ALIAS_UBFX) {
+ 		width = width - lsb + 1;
+ 		res = UNSIGNED(width, SHIFTR0(src, UN(6, lsb)));
+ 	} else if (insn->alias_id == AARCH64_INS_ALIAS_LSL) {
+-		// imms != 0x1f => mod 32
+-		// imms != 0x3f => mod 64
+-		ut32 m = IMM(3) != 0x1f ? 32 : 64;
+-		return write_reg(REGID(0), SHIFTL0(src, UN(6, -IMM(2) % m)));
++		return write_reg(REGID(0), SHIFTL0(src, UN(6, -IMM(2) % bits)));
+ 	} else if (insn->alias_id == AARCH64_INS_ALIAS_LSR) {
+ 		return write_reg(REGID(0), SHIFTR0(src, UN(6, IMM(2))));
+ 	} else if (insn->alias_id == AARCH64_INS_ALIAS_ASR) {
+@@ -2107,9 +2146,9 @@ static RzILOpEffect *mvn(cs_insn *insn) {
+ 		// MSVC pre-processor can't parse "#if CS_NEXT... SETG(...) ..." if it is inlined.
+ 		// So we define a variable here. Otherwise we get "error C2121".
+ #if CS_NEXT_VERSION < 6
+-		RzILOpEffect *set_cf = SETG("cf", sub_carry(UN(bits, 0), VARL("b"), insn->id == ARM64_INS_NGC, bits));
++		RzILOpEffect *set_cf = SETG("cf", sub_carry(UN(bits, 0), VARL("b"), insn->id == ARM64_INS_NGC || insn->id == ARM64_INS_NGCS, bits));
+ #else
+-		RzILOpEffect *set_cf = SETG("cf", sub_carry(UN(bits, 0), VARL("b"), insn->alias_id == AARCH64_INS_ALIAS_NGC, bits));
++		RzILOpEffect *set_cf = SETG("cf", sub_carry(UN(bits, 0), VARL("b"), insn->alias_id == AARCH64_INS_ALIAS_NGC || insn->alias_id == AARCH64_INS_ALIAS_NGCS, bits));
+ #endif
+ 		return SEQ5(
+ 			SETL("b", DUP(val)),
+@@ -2415,17 +2454,17 @@ static RzILOpEffect *swp(cs_insn *insn) {
+ 	RzILOpEffect *store_eff = bits == 8 ? STORE(addr, store_val) : STOREW(addr, store_val);
+ 	arm64_reg ret_reg = xreg_of_reg(REGID(1));
+ 	if (ret_reg == ARM64_REG_XZR) {
+-		return store_eff;
++		return when_aligned(insn, 2, bits / 8, store_eff);
+ 	}
+ 	RzILOpEffect *ret_eff = write_reg(ret_reg, bits != 64 ? UNSIGNED(64, VARL("ret")) : VARL("ret"));
+ 	if (!ret_eff) {
+ 		rz_il_op_effect_free(store_eff);
+ 		return NULL;
+ 	}
+-	return SEQ3(
++	return when_aligned(insn, 2, bits / 8, SEQ3(
+ 		SETL("ret", bits == 8 ? LOAD(DUP(addr)) : LOADW(bits, DUP(addr))),
+ 		store_eff,
+-		ret_eff);
++		ret_eff));
+ }
+ #endif
+ 
+@@ -2585,7 +2624,6 @@ static RzILOpEffect *tst(cs_insn *insn) {
+  * -------------
+  * - BRK: causes a breakpoint instruction exception
+  * - BTI: FEAT_BTI/Branch Target Identification
+- * - CLREX: clears the local monitor
+  * - CRC32B, CRC32H, CRC32W, CRC32X, CRC32CB, CRC32CH, CRC32CW, CRC32CX: does crc32
+  * - CSDB, DMB, DSB, ESB, ISB, PSB CSYNC, PSSBB, SB, SSBB, TSB CSYNC: synchronization, memory barriers
+  * - DCPS1, DCPS2, DCPS3, DRPS, HLT: debug
+@@ -2609,6 +2647,9 @@ RZ_IPI RzILOpEffect *rz_arm_cs_64_il(csh *handle, cs_insn *insn) {
+ 	case ARM64_INS_HINT:
+ 	case ARM64_INS_PRFM:
+ 	case ARM64_INS_PRFUM:
++	case ARM64_INS_DMB:
++	case ARM64_INS_DSB:
++	case ARM64_INS_ISB:
+ #if CS_NEXT_VERSION < 6
+ 	case ARM64_INS_NOP:
+ 	case ARM64_INS_SEV:
+@@ -3050,6 +3091,8 @@ RZ_IPI RzILOpEffect *rz_arm_cs_64_il(csh *handle, cs_insn *insn) {
+ 	case ARM64_INS_SETF16:
+ 		return setf(insn);
+ #endif
++	case ARM64_INS_CLREX:
++		return SETG("exclusive", SN(RZ_ARM_IL_EXCLUSIVE_BITS, -1));
+ 	case ARM64_INS_SMADDL:
+ 	case ARM64_INS_SMSUBL:
+ 	case ARM64_INS_UMADDL:
+@@ -3142,14 +3185,27 @@ RZ_IPI RzILOpEffect *rz_arm_cs_64_il(csh *handle, cs_insn *insn) {
+ 
+ #include <rz_il/rz_il_opbuilder_end.h>
+ 
++static void exclusive_none(RzAnalysisILVM *vm, RzReg *reg) {
++	rz_il_vm_create_global_var(vm->vm, "exclusive", rz_il_sort_pure_bv(RZ_ARM_IL_EXCLUSIVE_BITS));
++	rz_il_vm_set_global_var(vm->vm, "exclusive", rz_il_value_new_bitv(rz_bv_new_minus_one(RZ_ARM_IL_EXCLUSIVE_BITS)));
++}
++
++/// the address of the last exclusive load, every bit is set when there is none. no register shows it.
++RZ_IPI bool rz_arm_il_exclusive_init(RzAnalysisILConfig *config) {
++	config->init_state = rz_analysis_il_init_state_new();
++	if (!config->init_state) {
++		return false;
++	}
++	config->init_state->cb = exclusive_none;
++	return true;
++}
++
+ RZ_IPI RzAnalysisILConfig *rz_arm_cs_64_il_config(bool big_endian) {
+ 	RzAnalysisILConfig *r = rz_analysis_il_config_new(64, big_endian, 64);
++	if (!r || !rz_arm_il_exclusive_init(r)) {
++		rz_analysis_il_config_free(r);
++		return NULL;
++	}
+ 	r->reg_bindings = regs_bound;
+-	RzILEffectLabel *svc_label = rz_il_effect_label_new("svc", EFFECT_LABEL_SYSCALL);
+-	svc_label->hook = label_svc;
+-	rz_analysis_il_config_add_label(r, svc_label);
+-	RzILEffectLabel *hvc_label = rz_il_effect_label_new("hvc", EFFECT_LABEL_SYSCALL);
+-	hvc_label->hook = label_hvc;
+-	rz_analysis_il_config_add_label(r, hvc_label);
+ 	return r;
+ }
+diff --git a/librz/arch/isa/arm/arm_it.c b/librz/arch/isa/arm/arm_it.c
+index 36169d3..7e70700 100644
+--- a/librz/arch/isa/arm/arm_it.c
++++ b/librz/arch/isa/arm/arm_it.c
+@@ -67,6 +67,34 @@ inline static arm_cc ARMCC_getOppositeCondition(arm_cc cc) {
+ }
+ #endif
+ 
++/// condition of the instruction \p i of a block, the letters behind the first are t for the same and e for the opposite one
++static ut32 condition_of(cs_insn *insn, size_t i) {
++	bool opposite = insn->mnemonic[i] == 'e';
++#if CS_NEXT_VERSION >= 6
++	if (insn->id == ARM_INS_VPT) {
++		return insn->detail->arm.vcc;
++	}
++	return opposite && insn->detail->arm.cc != ARMCC_AL ? ARMCC_getOppositeCondition(insn->detail->arm.cc) : insn->detail->arm.cc;
++#else
++	return opposite && insn->detail->arm.cc != ARM_CC_AL ? ARMCC_getOppositeCondition(insn->detail->arm.cc) : insn->detail->arm.cc;
++#endif
++}
++
++/// whether the block at this address still is the one of \p insn, its bytes may have changed
++static bool is_known_block(RzArmITContext *ctx, cs_insn *insn, size_t count) {
++	bool found;
++	ArmCSITBlock block = { .packed = ht_uu_find(ctx->ht_itblock, insn->address, &found) };
++	for (size_t i = 0; found && i < 4; i++) {
++		if (i >= count) {
++			found = !block.off[i];
++			continue;
++		}
++		ArmCSITCond cond = { .packed = ht_uu_find(ctx->ht_itcond, insn->address + block.off[i], &found) };
++		found = found && block.off[i] && cond.cond == condition_of(insn, i + 1);
++	}
++	return found;
++}
++
+ /**
+  * Signal a newly detected IT block
+  * \p insn must be ARM_INS_IT
+@@ -78,13 +106,12 @@ RZ_API void rz_arm_it_update_block(RzArmITContext *ctx, cs_insn *insn) {
+ #else
+ 	rz_return_if_fail(ctx && insn && (insn->id == ARM_INS_IT));
+ #endif
+-	bool found;
+-	ht_uu_find(ctx->ht_itblock, insn->address, &found);
+-	if (found) {
++	size_t size = rz_str_nlen(insn->mnemonic, 5);
++	if (is_known_block(ctx, insn, size - 1)) {
+ 		return;
+ 	}
++	rz_arm_it_update_nonblock(ctx, insn);
+ 	ArmCSITBlock block = { 0 };
+-	size_t size = rz_str_nlen(insn->mnemonic, 5);
+ 	for (size_t i = 1; i < size; i++) {
+ 		// At this point, we can't know whether each instruction in the block
+ 		// is 2 or 4 bytes. We build up everything for 2 bytes for now and if
+@@ -92,35 +119,7 @@ RZ_API void rz_arm_it_update_block(RzArmITContext *ctx, cs_insn *insn) {
+ 		// we readjust everything accordingly.
+ 		ArmCSITCond cond = { 0 };
+ 		cond.off = block.off[i - 1] = 2 * i;
+-		switch (insn->mnemonic[i]) {
+-#if CS_NEXT_VERSION >= 6
+-		case 0x74: //'t'
+-			cond.cond = is_vpt ? insn->detail->arm.vcc : insn->detail->arm.cc;
+-			break;
+-		case 0x65: //'e'
+-			if (is_vpt) {
+-				cond.cond = insn->detail->arm.vcc;
+-			} else if (insn->detail->arm.cc == ARMCC_AL) {
+-				cond.cond = ARMCC_AL;
+-			} else {
+-				cond.cond = ARMCC_getOppositeCondition(insn->detail->arm.cc);
+-			}
+-			break;
+-#else
+-		case 0x74: //'t'
+-			cond.cond = insn->detail->arm.cc;
+-			break;
+-		case 0x65: //'e'
+-			if (insn->detail->arm.cc == ARM_CC_AL) {
+-				cond.cond = ARM_CC_AL;
+-			} else {
+-				cond.cond = ARMCC_getOppositeCondition(insn->detail->arm.cc);
+-			}
+-			break;
+-#endif
+-		default:
+-			break;
+-		}
++		cond.cond = condition_of(insn, i);
+ #if CS_NEXT_VERSION >= 6
+ 		cond.vpt = is_vpt ? 1 : 0;
+ #else
+@@ -169,7 +168,10 @@ RZ_API bool rz_arm_it_apply_cond(RzArmITContext *ctx, cs_insn *insn) {
+ #else
+ 	insn->detail->arm.cc = cond.cond;
+ #endif
+-	insn->detail->arm.update_flags = 0;
++	if (insn->size == 2) {
++		// the short ones set no flags in a block, the long ones say it themselves
++		insn->detail->arm.update_flags = 0;
++	}
+ 
+ 	// Readjust if we detected that the previous assumption of all-2-byte instructions in
+ 	// analysis_itblock() was incorrect. See also the comment there.
+@@ -206,3 +208,22 @@ RZ_API bool rz_arm_it_apply_cond(RzArmITContext *ctx, cs_insn *insn) {
+ 	ht_uu_update(ctx->ht_itblock, blockaddr, itblock.packed);
+ 	return true;
+ }
++
++/**
++ * Where the instruction at \p addr stands in a tracked IT block
++ */
++RZ_API RzArmITPlace rz_arm_it_place(RzArmITContext *ctx, ut64 addr) {
++	rz_return_val_if_fail(ctx, RZ_ARM_IT_OUTSIDE);
++	bool found;
++	ArmCSITCond cond = { .packed = ht_uu_find(ctx->ht_itcond, addr, &found) };
++	if (!found || cond.vpt) {
++		return RZ_ARM_IT_OUTSIDE;
++	}
++	ArmCSITBlock block = { .packed = ht_uu_find(ctx->ht_itblock, addr - cond.off, &found) };
++	for (size_t i = 0; found && i < 4; i++) {
++		if (block.off[i] > cond.off) {
++			return RZ_ARM_IT_INSIDE;
++		}
++	}
++	return RZ_ARM_IT_LAST;
++}
+diff --git a/librz/arch/isa/arm/arm_it.h b/librz/arch/isa/arm/arm_it.h
+index f9df235..9df7a8d 100644
+--- a/librz/arch/isa/arm/arm_it.h
++++ b/librz/arch/isa/arm/arm_it.h
+@@ -20,10 +20,17 @@ typedef struct rz_arm_it_context_t {
+ 	HtUU *ht_itcond; ///< addr -> ArmCSITCond
+ } RzArmITContext;
+ 
++typedef enum {
++	RZ_ARM_IT_OUTSIDE, ///< in no block
++	RZ_ARM_IT_INSIDE, ///< in a block, with others behind it
++	RZ_ARM_IT_LAST, ///< the last one of a block
++} RzArmITPlace;
++
+ RZ_API void rz_arm_it_context_init(RzArmITContext *ctx);
+ RZ_API void rz_arm_it_context_fini(RzArmITContext *ctx);
+ RZ_API void rz_arm_it_update_block(RzArmITContext *ctx, cs_insn *insn);
+ RZ_API void rz_arm_it_update_nonblock(RzArmITContext *ctx, cs_insn *insn);
+ RZ_API bool rz_arm_it_apply_cond(RzArmITContext *ctx, cs_insn *insn);
++RZ_API RzArmITPlace rz_arm_it_place(RzArmITContext *ctx, ut64 addr);
+ 
+ #endif /* RZ_ARM_IT_H */
+diff --git a/librz/arch/p/analysis/analysis_arm_cs.c b/librz/arch/p/analysis/analysis_arm_cs.c
+index 5c903b1..241eccb 100644
+--- a/librz/arch/p/analysis/analysis_arm_cs.c
++++ b/librz/arch/p/analysis/analysis_arm_cs.c
+@@ -2294,7 +2294,8 @@ static int analysis_op(RzAnalysis *a, RzAnalysisOp *op, ut64 addr, const ut8 *bu
+ 				rz_arm_cs_analysis_op_32_esil(a, op, addr, buf, len, &ctx->handle, insn, thumb);
+ 			}
+ 			if (mask & RZ_ANALYSIS_OP_MASK_IL) {
+-				op->il_op = rz_arm_cs_32_il(&ctx->handle, insn, thumb, mode & CS_MODE_MCLASS);
++				op->il_op = rz_arm_cs_32_il(&ctx->handle, insn, thumb, mode & CS_MODE_MCLASS, mode & CS_MODE_BIG_ENDIAN,
++					thumb ? rz_arm_it_place(&ctx->it, insn->address) : RZ_ARM_IT_OUTSIDE);
+ 			}
+ 		}
+ 		set_opdir(op);
+diff --git a/librz/core/cil.c b/librz/core/cil.c
+index f900ddb..6fb18dc 100644
+--- a/librz/core/cil.c
++++ b/librz/core/cil.c
+@@ -81,6 +81,16 @@ static int compare_strings(const RzILVar *v1, const RzILVar *v2, RZ_UNUSED void
+ 	return strcmp(v1->name, v2->name);
+ }
+ 
++// the list leaves out what a plugin keeps for itself, a name still shows it.
++static bool is_register(const RzILRegBinding *rb, const char *name) {
++	for (size_t i = 0; i < rb->regs_count; i++) {
++		if (!strcmp(rb->regs[i].name, name)) {
++			return true;
++		}
++	}
++	return false;
++}
++
+ /**
+  * \brief Print the current RzIL VM variable state (or a single variable).
+  *
+@@ -126,7 +136,7 @@ RZ_IPI bool rz_core_analysis_il_vm_status(RzCore *core, const char *var_name, Rz
+ 		void **it;
+ 		rz_pvector_foreach (global_vars, it) {
+ 			RzILVar *var = *it;
+-			if (var_name && strcmp(var_name, var->name)) {
++			if (var_name ? strcmp(var_name, var->name) : !is_register(vm->ctx->reg_binding, var->name)) {
+ 				continue;
+ 			}
+ 			p.name = var->name;
