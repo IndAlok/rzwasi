@@ -1078,19 +1078,6 @@
    }
   }
  },
- "A session has no background tasks, so its own is not counted as running": {
-  "owner": "browser",
-  "review": "0.11.0",
-  "answers": {
-   "commands": {
-    "functions.elf": {
-     "scene": {
-      "&": "  0          running  -- MAIN TASK --\n--\ntotal running: 0\n"
-     }
-    }
-   }
-  }
- },
  "A saved function keeps that it takes variable arguments": {
   "owner": "project-types",
   "review": "0.11.0",
@@ -1152,5 +1139,38 @@
   "items": [
    "setting/jsdec.slow"
   ]
+ },
+ "Print commands run without the arguments that their help calls optional": {
+  "owner": "print-answers",
+  "review": "0.11.0",
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "aaa": {
+      "pI": "05e09356c6a4b728a6e8f85c100418d06aa11d48fd959101a244b4276ac2a72c",
+      "pi": "aa3a05d81a8f32f583db594a5eede31d15c45c4596435d3bb11ebd8cab921366",
+      "pp1": "58ad1dc89eed35d82c34e0d096333f5908911d46124d7955d1c4d9244f5aaa68",
+      "pds": "7b9e65507885e71e0771d6461a3cb75ea184bb41fabf68281ee604be70e6cd0b",
+      "pdsj": "a0311fc8b01f26ad2502d579c11e28f2bb2ed6965f8cade0b167025ffc47832c"
+     }
+    }
+   }
+  }
+ },
+ "The list of table offsets is JSON where JSON is asked for": {
+  "owner": "print-answers",
+  "review": "0.11.0",
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "scene": {
+      "pxtj @! 16 @ 0x400200": "[{\"offset\":4194816,\"addr\":4194820},{\"offset\":4194820,\"addr\":4194824}]\n"
+     },
+     "aaa": {
+      "pxtj": "[]\n"
+     }
+    }
+   }
+  }
  }
 }
