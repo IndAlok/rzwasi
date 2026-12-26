@@ -8,22 +8,21 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-# the folders of rizin, and the plugins by their names.
-OURS = '|'.join(['librz', 'subprojects', 'binrz', *(path.stem for path in (Path(__file__).resolve().parents[1] / 'plugins').glob('*.json'))])
 LIMIT = 400  # of each reader. more of them are more of the same.
 
 
 def place(text):
     """the kind of a fault and the first frames in our sources, nothing for a text without a report."""
     kind = re.search(r'(?:AddressSanitizer|libFuzzer): ([\w-]+)', text)
-    frames = [f'{name} {re.sub(rf"(.*/)?({OURS})/", r"\2/", at)}' for name, at in re.findall(r'#\d+ 0x[0-9a-f]+ in (.+) (\S+)$', text, re.M)
-              if re.search(rf'(^|/)({OURS})/', at)]
+    frames = [f'{name} {re.sub(r".*/(librz|subprojects|binrz)/", r"\1/", at)}' for name, at in re.findall(r'#\d+ 0x[0-9a-f]+ in (\S+) (\S+)', text)
+              if re.search(r'/(librz|subprojects|binrz)/', at)]
     return kind and f'{kind[1]} | {" < ".join(frames[:4])}'
 
 
 def again(build, seeds, reader, fault):
     with TemporaryDirectory() as work:
-        shutil.copy(seeds / 'sample', work)
+        for name in ('sample', 'modules.yar'):
+            shutil.copy(seeds / name, work)
         options = 'detect_leaks=0:allocator_may_return_null=1:max_allocation_size_mb=2048:handle_abort=1'
         run = subprocess.run([build / 'bin/fuzz', '-timeout=25', '-rss_limit_mb=3000', '-malloc_limit_mb=2048', fault], cwd=work, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=dict(os.environ, TARGET=reader, ASAN_OPTIONS=options))

@@ -248,10 +248,10 @@ class Engines:
         return answers[:len(commands)]
 
     def project(self, answer):
-        """a saved project as text, without the settings of the plugins, which the official program does not have. empty ones are not saved."""
+        """a saved project as text, without the settings of the plugins, which the official program does not have."""
         text = answer.text.decode(errors='replace')
         for plugin in self.plugins:
-            text = text.replace(''.join(f'{name}={value}\n' for name, value in plugin['settings'].items() if value), '')
+            text = text.replace(''.join(f'{name}={value}\n' for name, value in plugin['settings'].items()), '')
         return text
 
     def close(self):
@@ -1060,12 +1060,14 @@ def linked(engines, sample, recorded):
     own = {name: about for name, about in architecture_records(catalog) if name not in official}
     block = Path(engines.folder.name, 'step7.mc7')
     block.write_bytes(plugins.BLOCK)
-    files = {name: Path(engines.folder.name, name) for name in plugins.devices()}
-    for name, data in plugins.devices().items():
+    read = {**plugins.devices(), **plugins.rules()}
+    files = {name: Path(engines.folder.name, name) for name in read}
+    for name, data in read.items():
         files[name].write_bytes(data)
     given = {name: str(path) for name, path in files.items()}
     groups = [(sample, cases) for cases in plugins.linked(own)]
     groups += [(block, [plugins.Case('bin', 'mc7', 'an organization block', command) for command in plugins.OPENED])]
+    groups += [(sample.parent / name, cases) for name, cases in plugins.searches() if (sample.parent / name).is_file()]
     for program, cases in groups:
         steps = [Step('open', f'{case.family} {case.name} {case.about}', case.command) for case in cases]
         commands = [step.command for step in steps]
