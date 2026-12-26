@@ -138,7 +138,6 @@ SCENES = [
         fz one @ main => fzl
         fz-* => fzl
         ft one main => ftl
-        ftlj
         ftn one
     '''),
     ('functions.elf', '''
@@ -554,6 +553,11 @@ Cv- arg1 => Cvr
 afj 0x400300 4 @ 0x400250 => fl~case.
     '''),
     ('functions.elf', '''
++ e analysis.jmp.tbl=false
++ af @ sym.choose
+afj 0x400300 4 @ 0x400257 => afbq @ sym.choose
+    '''),
+    ('functions.elf', '''
 + s 0x400300
 af+ made => afl
 afb+ 0x400300 0x400300 4 => afb
@@ -699,6 +703,32 @@ aezsue 0x400208
 + aeip @ 0x400278
 aec => ar rip
     '''),
+    ('functions.elf', '''
++ aa
++ aei
++ aeim
++ aeip @ main
+aessu 0x40020b => ar rip
+aessue rip,0x400212,= => ar rip
+afbe 0x40022a 0x400232 @ main => afbj @ main
+afbc 0x40022a 0xff @ main => afbj @ main
++ ar rdi=8
+aef sym.half => ar rax
+    '''),
+    ('functions.elf', '''
++ aa
++ wx cc5589e5c3 @ 0x400241
+aaT 64 @ 0x400240
++ af- @ sym.half
++ axd 0x4002a0 @ 0x400232
+aad => afl
++ td "struct pair { int first; int second; }"
++ avga both "struct pair" @ 0x401358
++ wx bf581340008b4704c3 @ sym.half
++ af- @ sym.half
++ af @ sym.half
+aat sym.half => pd 3 @ sym.half
+    '''),
 ]
 
 # commands that no session can show, and why.
@@ -717,7 +747,6 @@ SILENT = {
     'Asks for statistics of the emulator, which rizin never keeps': 'aek aek-',
     'Only frees the emulator, and the next command that needs one makes it again': 'aei-',
     'Only a shared object adds interrupts, which a browser cannot load': 'aeli aelir',
-    'Rizin refuses it whenever the block exists': 'afbe',
     'Neither engine has signatures for the samples': 'Fa',
     'No sample has stubs of objective-c selectors': 'aalos',
     'No sample is a go program': 'aalg',
