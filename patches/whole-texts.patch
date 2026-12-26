@@ -1,0 +1,1443 @@
+diff --git a/librz/arch/meta.c b/librz/arch/meta.c
+index 1bad1e6e..fe9e120a 100644
+--- a/librz/arch/meta.c
++++ b/librz/arch/meta.c
+@@ -100,10 +100,6 @@ static RzPVector /*<RzIntervalNode *>*/ *collect_nodes_intersect(RzAnalysis *ana
+ 	return ctx.result;
+ }
+ 
+-static inline bool is_string_with_zeroes(RzAnalysisMetaType type, int subtype) {
+-	return type == RZ_META_TYPE_STRING && subtype != RZ_STRING_ENC_8BIT && subtype != RZ_STRING_ENC_UTF8;
+-}
+-
+ static bool meta_set(RzAnalysis *a, RzAnalysisMetaType type, int subtype, ut64 from, ut64 to, const char *str) {
+ 	if (to < from) {
+ 		return false;
+@@ -119,11 +115,7 @@ static bool meta_set(RzAnalysis *a, RzAnalysisMetaType type, int subtype, ut64 f
+ 	item->space = space;
+ 	item->size = to - from + 1;
+ 	free(item->str);
+-	if (is_string_with_zeroes(type, subtype)) {
+-		item->str = rz_str_ndup(str, item->size);
+-	} else {
+-		item->str = rz_str_dup(str);
+-	}
++	item->str = rz_str_dup(str);
+ 	if (str && !item->str) {
+ 		if (!node) { // If we just created this
+ 			free(item);
+diff --git a/librz/core/canalysis.c b/librz/core/canalysis.c
+index d1b60ecf..76980b4a 100644
+--- a/librz/core/canalysis.c
++++ b/librz/core/canalysis.c
+@@ -146,7 +146,7 @@ RZ_IPI bool rz_core_get_string_at(RzCore *core, ut64 address, char **string, siz
+ 	}
+ 
+ 	if (string) {
+-		*string = rz_str_ndup(bstr->string, bstr->length);
++		*string = rz_str_dup(bstr->string);
+ 	}
+ 	if (length) {
+ 		*length = bstr->size;
+diff --git a/librz/core/disasm.c b/librz/core/disasm.c
+index a54ca0ca..cd25738c 100644
+--- a/librz/core/disasm.c
++++ b/librz/core/disasm.c
+@@ -4105,6 +4105,36 @@ static void ds_print_asmop_payload(RzDisasmState *ds, const ut8 *buf, int len) {
+ 	}
+ }
+ 
++// the encoding of the text that str begins with, or RZ_STRING_ENC_GUESS without one.
++static RzStrEnc encoding_of_text(RzDisasmState *ds, const char *str, int len) {
++	const RzStrEnc mark = rz_unicode_bom_encoding((const ut8 *)str, len);
++	if (mark != RZ_STRING_ENC_GUESS || len < 1) {
++		return mark;
++	}
++	RzUtilStrScanOptions opt = {
++		.max_str_length = len,
++		.min_str_length = ds->core->bin->str_search_cfg.min_length,
++		.prefer_big_endian = ds->core->print->big_endian,
++		.check_ascii_freq = true,
++	};
++	RzDetectedString *text = NULL;
++	if (!rz_scan_strings_single_at_start_raw((const ut8 *)str, len, &opt, RZ_STRING_ENC_GUESS, &text)) {
++		return RZ_STRING_ENC_GUESS;
++	}
++	const RzStrEnc enc = text->encoding;
++	rz_detected_string_free(text);
++	switch (enc) {
++	case RZ_STRING_ENC_UTF8:
++	case RZ_STRING_ENC_UTF16LE:
++	case RZ_STRING_ENC_UTF16BE:
++	case RZ_STRING_ENC_UTF32LE:
++	case RZ_STRING_ENC_UTF32BE:
++		return enc;
++	default:
++		return RZ_STRING_ENC_GUESS;
++	}
++}
++
+ /* Do not use this function for escaping JSON! */
+ static char *ds_esc_str(RzDisasmState *ds, const char *str, int len, const char **prefix_out, bool is_comment) {
+ 	int str_len;
+@@ -4112,7 +4142,7 @@ static char *ds_esc_str(RzDisasmState *ds, const char *str, int len, const char
+ 	const char *prefix = "";
+ 	RzStrEnc strenc = ds->strenc;
+ 	if (strenc == RZ_STRING_ENC_GUESS) {
+-		strenc = rz_unicode_bom_encoding((ut8 *)str, len);
++		strenc = encoding_of_text(ds, str, len);
+ 	}
+ 	RzStrEscOptions opt = { 0 };
+ 	opt.show_asciidot = ds->show_asciidot;
+@@ -4191,8 +4221,12 @@ static void ds_print_str(RzDisasmState *ds, const char *str, int len, ut64 refad
+ 	char *escstr = ds_esc_str(ds, str, len, &prefix, false);
+ 	if (escstr && rz_str_is_printable_incl_newlines(escstr)) {
+ 		bool inv = ds->show_color && !ds->show_emu_strinv;
++		int shown = strnlen(escstr, 128);
++		while (shown && ((ut8)escstr[shown] & 0xc0) == 0x80) {
++			shown--; // a sign is shown whole
++		}
+ 		ds_begin_comment(ds);
+-		ds_comment(ds, true, "; %s%s\"%.128s\"%s", inv ? Color_INVERT : "", prefix, escstr,
++		ds_comment(ds, true, "; %s%s\"%.*s\"%s", inv ? Color_INVERT : "", prefix, shown, escstr,
+ 			inv ? Color_INVERT_RESET : "");
+ 		ds->printed_str_addr = refaddr;
+ 		free(escstr);
+@@ -4455,7 +4489,7 @@ static void ds_print_ptr(RzDisasmState *ds, int len, int idx) {
+ 		}
+ 		bool print_msg = true;
+ #if 1
+-		if (ds->strenc == RZ_STRING_ENC_GUESS && rz_unicode_bom_encoding((ut8 *)msg, len) == RZ_STRING_ENC_GUESS && !(IS_PRINTABLE(*msg) || IS_WHITECHAR(*msg))) {
++		if (ds->strenc == RZ_STRING_ENC_GUESS && !(IS_PRINTABLE(*msg) || IS_WHITECHAR(*msg)) && encoding_of_text(ds, msg, len) == RZ_STRING_ENC_GUESS) {
+ 			print_msg = false;
+ 		} else {
+ 			msg[len - 1] = 0;
+@@ -4499,7 +4533,8 @@ static void ds_print_ptr(RzDisasmState *ds, int len, int idx) {
+ 				string_printed = true;
+ 			}
+ 			data_kind = rz_analysis_data_kind(core->analysis, refaddr, (const ut8 *)msg, len - 1);
+-			if (data_kind == RZ_ANALYSIS_DATA_KIND_STRING && !string_printed && print_msg) {
++			const bool is_text = data_kind == RZ_ANALYSIS_DATA_KIND_STRING || (ds->strenc == RZ_STRING_ENC_GUESS && encoding_of_text(ds, msg, len) != RZ_STRING_ENC_GUESS);
++			if (is_text && !string_printed && print_msg) {
+ 				ds_print_str(ds, msg, len, refaddr);
+ 			} else if (data_kind == RZ_ANALYSIS_DATA_KIND_INVALID) {
+ 				st32 n = (st32)refaddr;
+diff --git a/librz/util/str.c b/librz/util/str.c
+index 5ca48712..6a28d388 100644
+--- a/librz/util/str.c
++++ b/librz/util/str.c
+@@ -4392,6 +4392,36 @@ RZ_API RzList /*<char *>*/ *rz_str_wrap(char *str, size_t width) {
+ 	return res;
+ }
+ 
++// the encoding of a text that begins with the buffer and ends at a zero, whatever stands behind it.
++static RzStrEnc encoding_of_first_text(const ut8 *buffer, ut32 length) {
++	RzUtilStrScanOptions opt = {
++		.max_str_length = length,
++		.min_str_length = 4,
++		.check_ascii_freq = true,
++	};
++	RzDetectedString *text = NULL;
++	if (rz_scan_strings_single_at_start_raw(buffer, length, &opt, RZ_STRING_ENC_GUESS, &text)) {
++		const RzStrEnc enc = text->encoding;
++		rz_detected_string_free(text);
++		if (enc == RZ_STRING_ENC_UTF16LE || enc == RZ_STRING_ENC_UTF16BE || enc == RZ_STRING_ENC_UTF32LE || enc == RZ_STRING_ENC_UTF32BE) {
++			return enc;
++		}
++	}
++	ut32 end = 0;
++	while (end < length && buffer[end]) {
++		RzCodePoint c = 0;
++		const int n = rz_utf8_decode(buffer + end, length - end, &c, false);
++		if (!n && end && length - end < 4) {
++			break; // cut by the end of the buffer
++		} else if (!n || c == 0x7f || (c < ' ' && !(c >= '\a' && c <= '\r') && c != 0x1b)) {
++			return RZ_STRING_ENC_GUESS;
++		}
++		end += n;
++	}
++	// one byte and a zero is a letter in utf-16 too.
++	return end > 1 ? RZ_STRING_ENC_UTF8 : RZ_STRING_ENC_GUESS;
++}
++
+ /**
+  * \brief Tries to guess the string encoding method from the buffer.
+  *
+@@ -4445,6 +4475,10 @@ RZ_API RzStrEnc rz_str_guess_encoding_from_buffer(RZ_NONNULL const ut8 *buffer,
+ 		}
+ 	}
+ 
++	if (enc != RZ_STRING_ENC_8BIT) {
++		const RzStrEnc first = encoding_of_first_text(buffer, length);
++		enc = first == RZ_STRING_ENC_GUESS ? enc : first;
++	}
+ 	return enc == RZ_STRING_ENC_GUESS ? RZ_STRING_ENC_UTF8 : enc;
+ }
+ 
+@@ -4619,11 +4653,11 @@ RZ_API RZ_OWN char *rz_str_stringify_raw_buffer(RzStrStringifyOpt *option, RZ_NU
+ 			} else if (code_point == '"') {
+ 				rz_strbuf_append(&sb, "\\\"");
+ 			} else {
+-				for (int j = 0; j < rsize; ++j) {
+-					code_point = buf[i + j];
+-					rz_strbuf_appendf(&sb, "\\u%04x", code_point);
++				if (code_point > 0xffff) {
++					rz_strbuf_appendf(&sb, "\\u%04x", 0xd7c0 + (code_point >> 10));
++					code_point = 0xdc00 | (code_point & 0x3ff);
+ 				}
+-				n_runes += rsize - 1;
++				rz_strbuf_appendf(&sb, "\\u%04x", code_point);
+ 			}
+ 		} else {
+ 			if (code_point == '\\') {
+diff --git a/librz/util/str_search.c b/librz/util/str_search.c
+index d762a1ed..e545585e 100644
+--- a/librz/util/str_search.c
++++ b/librz/util/str_search.c
+@@ -11,6 +11,7 @@
+ #include <rz_util/rz_utf16.h>
+ #include <rz_util/rz_utf32.h>
+ #include <rz_util/rz_ebcdic.h>
++#include <rz_util/rz_bits.h>
+ 
+ typedef enum {
+ 	SKIP_STRING,
+@@ -102,6 +103,12 @@ static inline bool is_user_defined_unprintable(const RzUtilStrScanOptions *opt,
+ 	return false;
+ }
+ 
++// signs without a shape of their own that belong to a text: joiners, soft hyphens, marks of direction.
++static inline bool is_joiner(RzStrEnc enc, RzCodePoint cp) {
++	return cp > RZ_UNICODE_LAST_ASCII && rz_string_enc_is_utf(enc) && rz_unicode_code_point_is_format(cp) && cp != 0xad && cp != 0xfeff &&
++		cp != 0x202d && cp != 0x202e && (cp < 0xfff9 || cp > 0xfffb);
++}
++
+ static UTF8StringInfo calculate_utf8_string_info(ut8 *str, int size) {
+ 	UTF8StringInfo res = {
+ 		.num_ascii = 0,
+@@ -132,57 +139,6 @@ static UTF8StringInfo calculate_utf8_string_info(ut8 *str, int size) {
+ 	return res;
+ }
+ 
+-static FalsePositiveResult reduce_false_positives(const RzUtilStrScanOptions *opt, ut8 *str, int size, RzStrEnc str_type) {
+-	switch (str_type) {
+-	case RZ_STRING_ENC_8BIT: {
+-		for (int i = 0; i < size; i++) {
+-			if (!IS_PRINTABLE(str[i]) && !is_c_escape_sequence(str[i])) {
+-				return SKIP_STRING;
+-			}
+-		}
+-		break;
+-	}
+-	case RZ_STRING_ENC_UTF8:
+-	case RZ_STRING_ENC_UTF16LE:
+-	case RZ_STRING_ENC_UTF32LE:
+-	case RZ_STRING_ENC_UTF16BE:
+-	case RZ_STRING_ENC_UTF32BE: {
+-		int num_blocks = 0;
+-		int *block_list = rz_utf_block_list((const ut8 *)str, size - 1, NULL);
+-		if (block_list) {
+-			for (int i = 0; block_list[i] != -1; i++) {
+-				num_blocks++;
+-			}
+-		}
+-		free(block_list);
+-
+-		UTF8StringInfo str_info = calculate_utf8_string_info(str, size);
+-		if (str_info.num_ascii_extended == str_info.num_chars) {
+-			return STRING_OK;
+-		}
+-
+-		int expected_ascii = num_blocks ? str_info.num_chars / num_blocks : 0;
+-		if (opt->check_ascii_freq && str_info.num_ascii > expected_ascii) {
+-			return RETRY_ASCII;
+-		}
+-
+-		// If the string has characters of more then 4 blocks, it is
+-		// considered invalid. I think at least. This was a funny metric
+-		// to reduce false positives. But basically useless, because not
+-		// documented. Also way too ineffecient. Because this whole thing iterates
+-		// twice over the string. Leave it here to prevent regressions.
+-		if (num_blocks > 4) {
+-			return SKIP_STRING;
+-		}
+-		break;
+-	}
+-	default:
+-		break;
+-	}
+-
+-	return STRING_OK;
+-}
+-
+ static ut64 adjust_offset(RzStrEnc str_type, const ut8 *buf, const ut64 str_start) {
+ 	switch (str_type) {
+ 	case RZ_STRING_ENC_UTF16LE:
+@@ -224,6 +180,422 @@ static ut64 adjust_offset(RzStrEnc str_type, const ut8 *buf, const ut64 str_star
+ 	return 0;
+ }
+ 
++// a text starts behind the zero of the one before, at the start of the bytes or behind a byte order mark.
++static bool is_text_border(const ut8 *buf, ut64 offset, RzStrEnc enc) {
++	const int width = enc == RZ_STRING_ENC_UTF16LE || enc == RZ_STRING_ENC_UTF16BE ? 2 : enc == RZ_STRING_ENC_UTF32LE || enc == RZ_STRING_ENC_UTF32BE ? 4 : 1;
++	bool zeros = true;
++	for (int i = 1; i <= width && i <= offset; i++) {
++		zeros &= !buf[offset - i];
++	}
++	return zeros || adjust_offset(enc, buf, offset);
++}
++
++typedef enum {
++	SCRIPT_ANY, ///< Signs that go with every script
++	SCRIPT_LATIN,
++	SCRIPT_RARE, ///< Phonetic and half width letters, that code and tables hold more often than texts
++	SCRIPT_GREEK,
++	SCRIPT_CYRILLIC,
++	SCRIPT_ARABIC,
++	SCRIPT_EAST_ASIAN,
++	SCRIPT_HANGUL,
++	SCRIPT_BLOCK, ///< Plus the index of the block, for a script that has one
++} Script;
++
++// clang-format off
++static const struct {
++	RzCodePoint from, to;
++	Script script;
++} SCRIPTS[] = {
++	{ 0x0000, 0x0040, SCRIPT_ANY }, { 0x0041, 0x007a, SCRIPT_LATIN }, { 0x007b, 0x00bf, SCRIPT_ANY },
++	{ 0x00c0, 0x017e, SCRIPT_LATIN }, { 0x017f, 0x019f, SCRIPT_RARE }, { 0x01a0, 0x01a1, SCRIPT_LATIN },
++	{ 0x01a2, 0x01ae, SCRIPT_RARE }, { 0x01af, 0x01b0, SCRIPT_LATIN }, { 0x01b1, 0x01cc, SCRIPT_RARE },
++	{ 0x01cd, 0x01dc, SCRIPT_LATIN }, { 0x01dd, 0x0217, SCRIPT_RARE }, { 0x0218, 0x021b, SCRIPT_LATIN },
++	{ 0x021c, 0x0258, SCRIPT_RARE }, { 0x0259, 0x0259, SCRIPT_LATIN }, { 0x025a, 0x02af, SCRIPT_RARE },
++	{ 0x02b0, 0x036f, SCRIPT_ANY }, { 0x0370, 0x03ff, SCRIPT_GREEK },
++	{ 0x0400, 0x052f, SCRIPT_CYRILLIC }, { 0x0600, 0x06ff, SCRIPT_ARABIC }, { 0x0750, 0x077f, SCRIPT_ARABIC },
++	{ 0x08a0, 0x08ff, SCRIPT_ARABIC }, { 0x0964, 0x0965, SCRIPT_ANY }, { 0x1100, 0x11ff, SCRIPT_HANGUL }, { 0x1e00, 0x1eff, SCRIPT_LATIN },
++	{ 0x1f00, 0x1fff, SCRIPT_GREEK }, { 0x2000, 0x2bff, SCRIPT_ANY }, { 0x2c60, 0x2c7f, SCRIPT_LATIN },
++	{ 0x2de0, 0x2dff, SCRIPT_CYRILLIC }, { 0x3000, 0x303f, SCRIPT_ANY }, { 0x3040, 0x312f, SCRIPT_EAST_ASIAN },
++	{ 0x3130, 0x318f, SCRIPT_HANGUL }, { 0x3190, 0x31ff, SCRIPT_EAST_ASIAN },
++	{ 0x3200, 0x33ff, SCRIPT_ANY }, { 0x3400, 0x4dbf, SCRIPT_RARE }, { 0x4e00, 0x9fff, SCRIPT_EAST_ASIAN },
++	{ 0xa000, 0xa4cf, SCRIPT_RARE }, { 0xa640, 0xa69f, SCRIPT_CYRILLIC }, { 0xa720, 0xa7ff, SCRIPT_LATIN }, { 0xac00, 0xd7ff, SCRIPT_HANGUL },
++	{ 0xf900, 0xfaff, SCRIPT_EAST_ASIAN }, { 0xfb00, 0xfb06, SCRIPT_LATIN }, { 0xfb50, 0xfdff, SCRIPT_ARABIC },
++	{ 0xfe00, 0xfe6f, SCRIPT_ANY }, { 0xfe70, 0xfefe, SCRIPT_ARABIC }, { 0xff00, 0xff60, SCRIPT_ANY }, { 0xff61, 0xffdf, SCRIPT_RARE },
++	{ 0xffe0, 0xffe6, SCRIPT_ANY }, { 0xffe7, 0xffff, SCRIPT_RARE },
++	{ 0x1f000, 0x1faff, SCRIPT_ANY }, { 0x20000, 0x323af, SCRIPT_EAST_ASIAN }, { 0xe0000, 0xe01ef, SCRIPT_ANY },
++};
++// clang-format on
++
++static int script_of(RzCodePoint c) {
++	size_t low = 0, high = RZ_ARRAY_SIZE(SCRIPTS);
++	while (low < high) {
++		size_t mid = (low + high) / 2;
++		if (c > SCRIPTS[mid].to) {
++			low = mid + 1;
++		} else if (c < SCRIPTS[mid].from) {
++			high = mid;
++		} else {
++			return SCRIPTS[mid].script;
++		}
++	}
++	return SCRIPT_BLOCK + rz_utf_block_idx(c);
++}
++
++// punctuation, currencies and other signs that stand alone in texts of today.
++static bool is_everyday_sign(RzCodePoint c) {
++	return (c >= 0x2010 && c <= 0x2027) || (c >= 0x2030 && c <= 0x205e) || (c >= 0x20a0 && c <= 0x20c0) || c == 0x2116 || c == 0x2122 ||
++		(c >= 0x2190 && c <= 0x2195) || c == 0x2212 || (c >= 0x2713 && c <= 0x2718) || (c >= 0x3001 && c <= 0x3002) || c > 0xffff;
++}
++
++// clang-format off
++// the 256 han and 128 hangul characters that texts of today use most. by chance one unit of utf-16 in 170 is one of them.
++static const ut16 COMMON_EAST_ASIAN[] = {
++	0x4e00, 0x4e0a, 0x4e0b, 0x4e0d, 0x4e2a, 0x4e2d, 0x4e3a, 0x4e86, 0x4e8e, 0x4ea4, 0x4ee3, 0x4ee4, 0x4ee5, 0x4ef6, 0x4f4d, 0x4f5c,
++	0x4f7f, 0x4fdd, 0x4fe1, 0x500b, 0x5024, 0x503c, 0x50cf, 0x5143, 0x5148, 0x5165, 0x5168, 0x5171, 0x5185, 0x518d, 0x51fa, 0x5206,
++	0x5207, 0x5217, 0x5229, 0x5230, 0x5236, 0x524a, 0x524d, 0x529b, 0x52a0, 0x52a8, 0x52b9, 0x52d5, 0x5305, 0x5316, 0x533a, 0x5340,
++	0x5370, 0x53c2, 0x53d6, 0x53ef, 0x53f7, 0x5408, 0x540c, 0x540d, 0x5411, 0x5426, 0x542b, 0x544a, 0x547d, 0x548c, 0x555f, 0x5668,
++	0x56de, 0x5728, 0x5730, 0x578b, 0x5831, 0x5834, 0x5909, 0x5916, 0x591a, 0x5927, 0x5931, 0x5982, 0x59cb, 0x5b50, 0x5b57, 0x5b58,
++	0x5b89, 0x5b8c, 0x5b9a, 0x5b9f, 0x5bb9, 0x5bc6, 0x5bf9, 0x5bfe, 0x5c06, 0x5c07, 0x5c0f, 0x5de5, 0x5df2, 0x5e38, 0x5e8f, 0x5ea6,
++	0x5efa, 0x5f0f, 0x5f15, 0x5f53, 0x5f55, 0x5f62, 0x5f8c, 0x5f97, 0x5fc5, 0x6027, 0x606f, 0x60a8, 0x60c5, 0x614b, 0x6210, 0x6216,
++	0x6240, 0x6253, 0x627e, 0x629e, 0x6301, 0x6307, 0x63a5, 0x63d0, 0x63db, 0x64cd, 0x652f, 0x6539, 0x6548, 0x6557, 0x6570, 0x6574,
++	0x6578, 0x6587, 0x6599, 0x65b0, 0x65b9, 0x65bc, 0x65e0, 0x65e5, 0x65f6, 0x660e, 0x662f, 0x663e, 0x6642, 0x66f4, 0x66f8, 0x6700,
++	0x6709, 0x670d, 0x671f, 0x672a, 0x672c, 0x679c, 0x6807, 0x683c, 0x6848, 0x691c, 0x6a19, 0x6a21, 0x6a5f, 0x6a94, 0x6b21, 0x6b62,
++	0x6b63, 0x6b64, 0x6c42, 0x6cd5, 0x6e96, 0x70ba, 0x7121, 0x7248, 0x72b6, 0x73fe, 0x7406, 0x751f, 0x7528, 0x753b, 0x756a, 0x767a,
++	0x7684, 0x76ee, 0x76f8, 0x77e5, 0x78ba, 0x793a, 0x79fb, 0x7a0b, 0x7a31, 0x7a7a, 0x7aef, 0x7b26, 0x7b2c, 0x7cfb, 0x7d22, 0x7d42,
++	0x7d44, 0x7d50, 0x7d9a, 0x7dda, 0x7f6e, 0x8005, 0x80fd, 0x81ea, 0x81f3, 0x8272, 0x865f, 0x884c, 0x8868, 0x88ab, 0x8907, 0x8981,
++	0x898b, 0x8996, 0x89e3, 0x8a0a, 0x8a18, 0x8a2d, 0x8a3c, 0x8a8d, 0x8a9e, 0x8aa4, 0x8aad, 0x8b66, 0x8bbe, 0x8bed, 0x8bef, 0x8cc7,
++	0x8d25, 0x8d77, 0x8def, 0x8f38, 0x8f93, 0x8fbc, 0x8ffd, 0x9001, 0x9009, 0x901a, 0x9023, 0x9078, 0x90e8, 0x914d, 0x91cd, 0x91cf,
++	0x9304, 0x932f, 0x9375, 0x9519, 0x9577, 0x958b, 0x9593, 0x9650, 0x9664, 0x9700, 0x975e, 0x9762, 0x9805, 0x985e, 0x986f, 0x9879,
++	0xac00, 0xac04, 0xac12, 0xac70, 0xacb0, 0xacbd, 0xace0, 0xacfc, 0xadf8, 0xae30, 0xb098, 0xb0b4, 0xb294, 0xb2c8, 0xb2e4, 0xb2e8,
++	0xb300, 0xb370, 0xb3c4, 0xb3d9, 0xb418, 0xb41c, 0xb4dc, 0xb4e4, 0xb514, 0xb77c, 0xb808, 0xb825, 0xb839, 0xb85c, 0xb85d, 0xb958,
++	0xb97c, 0xb984, 0xb9ac, 0xb9c8, 0xb9cc, 0xba54, 0xba74, 0xba85, 0xbaa8, 0xbaa9, 0xbabb, 0xbb38, 0xbbf8, 0xbc14, 0xbc84, 0xbc88,
++	0xbcf4, 0xbcf8, 0xbd80, 0xbd84, 0xbe44, 0xc0ac, 0xc0c1, 0xc11c, 0xc120, 0xc124, 0xc131, 0xc138, 0xc158, 0xc18c, 0xc218, 0xc2a4,
++	0xc2b5, 0xc2dc, 0xc2dd, 0xc2e4, 0xc544, 0xc54a, 0xc5b4, 0xc5c5, 0xc5c6, 0xc5d0, 0xc5ec, 0xc5ed, 0xc5f0, 0xc5f4, 0xc601, 0xc624,
++	0xc635, 0xc694, 0xc6a9, 0xc6b0, 0xc6d0, 0xc704, 0xc73c, 0xc740, 0xc744, 0xc74c, 0xc758, 0xc774, 0xc778, 0xc77c, 0xc785, 0xc788,
++	0xc790, 0xc791, 0xc7a5, 0xc7ac, 0xc801, 0xc804, 0xc815, 0xc81c, 0xc8fc, 0xc911, 0xc9c0, 0xcd9c, 0xce58, 0xd06c, 0xd0a4, 0xd130,
++	0xd2b8, 0xd30c, 0xd328, 0xd45c, 0xd504, 0xd544, 0xd558, 0xd55c, 0xd560, 0xd569, 0xd574, 0xd588, 0xd589, 0xd615, 0xd638, 0xd654,
++};
++// clang-format on
++
++static bool is_common_east_asian(RzCodePoint c) {
++	size_t low = 0, high = RZ_ARRAY_SIZE(COMMON_EAST_ASIAN);
++	while (low < high) {
++		size_t mid = (low + high) / 2;
++		if (COMMON_EAST_ASIAN[mid] < c) {
++			low = mid + 1;
++		} else {
++			high = mid;
++		}
++	}
++	return low < RZ_ARRAY_SIZE(COMMON_EAST_ASIAN) && COMMON_EAST_ASIAN[low] == c;
++}
++
++static inline bool is_east_asian(int script) {
++	return script == SCRIPT_EAST_ASIAN || script == SCRIPT_HANGUL;
++}
++
++static inline bool is_kana(RzCodePoint c) {
++	return c >= 0x3040 && c <= 0x30ff;
++}
++
++// how rarely bytes that are no text make this character, as a number of bits.
++static int rarity(RzCodePoint c, int script, RzStrEnc enc) {
++	if (enc == RZ_STRING_ENC_UTF8) {
++		return script == SCRIPT_RARE ? (c < RZ_UNICODE_FIRST_3BYTE_CODE_POINT ? 0 : 8) : c < RZ_UNICODE_FIRST_3BYTE_CODE_POINT ? 5 : c < RZ_UNICODE_FIRST_4BYTE_CODE_POINT && script != SCRIPT_ANY ? 8 : 12;
++	}
++	if (script == SCRIPT_RARE || (!(c & 0xff) && !is_common_east_asian(c))) {
++		return 0;
++	}
++	return script == SCRIPT_ANY ? (is_everyday_sign(c) ? 8 : 4) : is_east_asian(script) && !is_kana(c) && !is_common_east_asian(c) ? 1 : 8;
++}
++
++// two characters of ascii that are read as one.
++static inline bool is_ascii_pair(RzCodePoint c) {
++	return c < 0x10000 && IS_PRINTABLE(c >> 8) && IS_PRINTABLE(c & 0xff);
++}
++
++#define RARE_SIDE   12 ///< For the characters at a side of the text that bytes of something else touch
++#define RARE_TEXT   24 ///< For a text without a longer piece of latin-1 that such bytes touch
++#define RARE_WIDE   8 ///< For what stands between two pieces of latin-1 in utf-16 and utf-32, where most numbers are characters
++#define WIDE_TEXT   24 ///< For a text in utf-16 and utf-32 that does not begin with latin-1
++#define MAX_SCRIPTS 16
++
++// characters of latin-1 that follow each other, and what stands between two longer pieces of them.
++typedef struct {
++	size_t plain;
++	int rare; ///< Sum of the rarity
++	int script;
++} TextPiece;
++
++/**
++ * \brief Tells a text with signs of several blocks from ascii beside bytes that only happen to fit.
++ *
++ * \param open_start The byte before the text does not end another one.
++ * \param open_end   The text ends at bytes that are no text.
++ */
++static bool is_written_text(const RzUtilStrScanOptions *opt, const ut8 *str, int size, RzStrEnc enc, bool open_start, bool open_end) {
++	struct {
++		int script, letters;
++		bool together; ///< Two letters stand beside each other
++	} scripts[MAX_SCRIPTS];
++	const bool wide = enc != RZ_STRING_ENC_UTF8;
++	int num_scripts = 0, letters = 0, rare = 0, pairs = 0, signs = 0, last_script = SCRIPT_ANY;
++	TextPiece piece = { .script = SCRIPT_ANY };
++	// text in utf-16 that does not start behind a zero has its length in front, and none behind it.
++	open_end |= wide && open_start;
++	bool first = true, at_start = false, long_plain = false, only_words = true, space = false, underscore = false, code = false, everyday = false;
++	for (int i = 0; i < size;) {
++		RzCodePoint c = 0;
++		int n = rz_utf8_decode(str + i, size - i, &c, false);
++		if (!n || (c < ' ' && !strchr("\t\n\r", c) && (c != 0x1b || i + 1 >= size || !strchr("[]()", str[i + 1])))) {
++			return false;
++		}
++		i += n;
++		if (c < 0x100) {
++			piece.plain++;
++			long_plain |= piece.plain >= opt->min_str_length;
++			only_words &= IS_ALPHA(c) || c == ' ' || c >= 0xc0;
++			space |= c == ' ';
++			underscore |= c == '_';
++			code |= c == '$' || c == '\\' || c == '^' || c == '|' || (signs && piece.plain == 1 && c < 0x80 && strchr("=<>#@*&+~{}[]`", c));
++			last_script = SCRIPT_ANY;
++			continue;
++		}
++		signs++;
++		everyday |= is_everyday_sign(c);
++		pairs += wide && is_ascii_pair(c);
++		const int script = script_of(c);
++		if (script > SCRIPT_RARE) {
++			int k = 0;
++			while (k < num_scripts && scripts[k].script != script) {
++				k++;
++			}
++			if (k == MAX_SCRIPTS) {
++				return false;
++			} else if (k == num_scripts) {
++				scripts[num_scripts].script = script;
++				scripts[num_scripts].together = false;
++				scripts[num_scripts++].letters = 0;
++			}
++			scripts[k].letters++;
++			scripts[k].together |= last_script == script;
++			letters++;
++		}
++		const bool other_script = script != SCRIPT_ANY && piece.script != SCRIPT_ANY && script != piece.script;
++		if (piece.plain >= opt->min_str_length || other_script) {
++			if ((at_start && piece.rare < RARE_SIDE) || (wide && piece.rare && piece.rare < RARE_WIDE)) {
++				return false;
++			}
++			at_start = false;
++			piece.rare = 0;
++			piece.script = SCRIPT_ANY;
++		}
++		if (first) {
++			at_start = open_start && piece.plain < opt->min_str_length;
++			first = false;
++		}
++		// code ends in bytes of one such sign.
++		const bool alone = !wide && is_east_asian(script) && !is_kana(c) && !is_common_east_asian(c) && !is_east_asian(last_script);
++		const int bits = alone ? 3 : rarity(c, script, enc);
++		rare += bits;
++		piece.rare += bits;
++		piece.script = script == SCRIPT_ANY ? piece.script : script;
++		piece.plain = 0;
++		last_script = script;
++	}
++	if ((at_start && piece.rare < RARE_SIDE) || (open_end && piece.plain < opt->min_str_length && piece.rare < RARE_SIDE) || (wide && piece.rare < RARE_WIDE)) {
++		return false;
++	}
++	if (signs > 1 && pairs * 4 > signs * 3) {
++		return false;
++	}
++	if (!wide && rare < RARE_SIDE && !everyday && (rare < 5 || code || (underscore && !space))) {
++		return false;
++	}
++	if (!rare || (!long_plain && rare < (open_start || open_end ? RARE_TEXT : only_words ? 5 : 10))) {
++		return false;
++	}
++	for (int k = 0; k < num_scripts; k++) {
++		const int s = scripts[k].script;
++		if (!scripts[k].together && s != SCRIPT_GREEK && (!is_east_asian(s) || enc != RZ_STRING_ENC_UTF8)) {
++			return false;
++		}
++	}
++	return num_scripts < 2 || letters >= 3 * num_scripts;
++}
++
++static bool is_latin1(const char *text) {
++	for (; *text; text++) {
++		if ((ut8)*text > 0xc3) {
++			return false;
++		}
++	}
++	return true;
++}
++
++static inline bool is_ascii_text(ut8 c) {
++	return IS_PRINTABLE(c) || c == '\n' || c == '\r' || c == '\t';
++}
++
++static inline bool is_combining(RzCodePoint c) {
++	return (c >= 0x300 && c <= 0x36f) || (c >= 0x20d0 && c <= 0x20ff) || (c >= 0xfe20 && c <= 0xfe2f);
++}
++
++/**
++ * \brief How much speaks for a text that was read as utf-16 or utf-32 from one border to the next, as a number of bits.
++ */
++static int wide_evidence(const char *text, int size) {
++	int bits = 0, length = 0, wide = 0, rare = 0, falls = 0, pairs = 0, ascii_letters = 0, latin = 0, letters = 0, num_scripts = 0, east_asian = 0, common = 0;
++	int scripts[3], last = SCRIPT_ANY;
++	ut64 seen = 0; ///< One bit for the characters with the same hash
++	RzCodePoint c = 0, before = 0;
++	for (int i = 0, n; i < size; i += n) {
++		n = rz_utf8_decode((const ut8 *)text + i, size - i, &c, false);
++		if (!n || (c < ' ' && !is_ascii_text(c)) || c == 0xfffc || c == 0xfffd || (is_combining(c) && last == SCRIPT_ANY)) {
++			return 0;
++		}
++		length++;
++		seen |= 1ull << (c * 0x9e3779b1u >> 26);
++		const bool word = IS_ALPHA(c) || IS_DIGIT(c);
++		const int script = word ? SCRIPT_LATIN : script_of(c);
++		const bool alphabet = script > SCRIPT_RARE && !is_east_asian(script);
++		// letters of two scripts do not touch, but in bytes that are read one off. only latin stands right beside han and hangul.
++		if (script != SCRIPT_ANY && last != SCRIPT_ANY && script != last && !((script == SCRIPT_LATIN && is_east_asian(last)) || (last == SCRIPT_LATIN && is_east_asian(script)))) {
++			bits -= 6;
++		}
++		last = is_combining(c) ? last : script;
++		if (c < 0x100) {
++			ascii_letters += IS_ALPHA(c);
++			bits += word || c == ' ';
++			continue;
++		}
++		wide++;
++		falls += c < before;
++		before = c;
++		pairs += is_ascii_pair(c);
++		if (script == SCRIPT_RARE) {
++			rare -= 4;
++		} else if (script == SCRIPT_ANY) {
++			rare += is_everyday_sign(c) ? 8 : 2;
++		} else if (script == SCRIPT_LATIN) {
++			latin++;
++			rare += 5;
++		} else {
++			const bool known = alphabet ? c & 0xff : is_kana(c) || is_common_east_asian(c);
++			rare += known ? 8 : alphabet ? 0 : -1;
++			east_asian += !alphabet;
++			common += !alphabet && known;
++			letters++;
++			int k = 0;
++			while (k < num_scripts && scripts[k] != script) {
++				k++;
++			}
++			if (k == RZ_ARRAY_SIZE(scripts)) {
++				return 0;
++			} else if (k == num_scripts) {
++				scripts[num_scripts++] = script;
++			}
++		}
++	}
++	const int different = rz_bits_count_ones_ut64(seen);
++	if (different < 8 && different * different <= length) {
++		return 0;
++	}
++	// the sizes and flags between texts read as one sign that is worth little. then ascii text that is read in pairs, and tables that only rise.
++	if (rare < 5 || rare < 3 * (wide - east_asian) || (wide > 1 && pairs * 4 > wide * 3) || (wide > (east_asian ? 7 : 3) && !falls) || common * 4 < east_asian || letters < 2 * num_scripts || latin > ascii_letters + letters) {
++		return 0;
++	}
++	return bits + rare;
++}
++
++// a text in utf-8 up to its end. ebcdic and utf-16 do not fit by chance.
++static bool is_utf8_text(const ut8 *buf, ut64 size) {
++	int long_ones = 0, ats = 0;
++	bool closed = true;
++	for (ut64 i = 0; i < size;) {
++		RzCodePoint c = 0;
++		const int n = rz_utf8_decode(buf + i, size - i, &c, false);
++		if (n && !c) {
++			break;
++		} else if (!n || !(rz_unicode_code_point_is_printable(c) || is_joiner(RZ_STRING_ENC_UTF8, c) || (c < 0x80 && is_c_escape_sequence(c)))) {
++			closed = false;
++			break;
++		}
++		long_ones += n > 1;
++		ats += c == '@';
++		i += n;
++	}
++	return long_ones - ats > (closed ? 1 : 3);
++}
++
++// how many unicode blocks the signs of a text are from.
++static int count_blocks(const ut8 *str, int size) {
++	ut64 seen[8] = { 0 }; ///< One bit for each block
++	int num = 0;
++	for (int i = 0, n; i < size; i += RZ_MAX(n, 1)) {
++		RzCodePoint c = 0;
++		n = rz_utf8_decode(str + i, size - i, &c, true);
++		const int block = n && c <= RZ_UNICODE_LAST_ASCII ? 0 : rz_utf_block_idx(n ? c : UT32_MAX);
++		rz_return_val_if_fail(block < 64 * RZ_ARRAY_SIZE(seen), num);
++		const ut64 bit = 1ull << (block & 63);
++		num += !(seen[block >> 6] & bit);
++		seen[block >> 6] |= bit;
++	}
++	return num;
++}
++
++static FalsePositiveResult reduce_false_positives(const RzUtilStrScanOptions *opt, ut8 *str, int size, RzStrEnc str_type, ut64 addr, bool open_start, bool open_end) {
++	switch (str_type) {
++	case RZ_STRING_ENC_8BIT: {
++		for (int i = 0; i < size; i++) {
++			if (!IS_PRINTABLE(str[i]) && !is_c_escape_sequence(str[i])) {
++				return SKIP_STRING;
++			}
++		}
++		break;
++	}
++	case RZ_STRING_ENC_UTF8:
++	case RZ_STRING_ENC_UTF16LE:
++	case RZ_STRING_ENC_UTF32LE:
++	case RZ_STRING_ENC_UTF16BE:
++	case RZ_STRING_ENC_UTF32BE: {
++		UTF8StringInfo str_info = calculate_utf8_string_info(str, size);
++		if (str_info.num_ascii_extended == str_info.num_chars) {
++			return STRING_OK;
++		}
++
++		const int num_blocks = count_blocks(str, size - 1);
++		int expected_ascii = num_blocks ? str_info.num_chars / num_blocks : 0;
++		const bool much_ascii = opt->check_ascii_freq && str_info.num_ascii > expected_ascii;
++		// at odd addresses the other byte order is often the right one.
++		const bool wide = str_type != RZ_STRING_ENC_UTF8 && !(addr & 1) && !open_start && !open_end;
++		// a letter beyond ascii that stands first in little endian comes from the numbers of tables too.
++		const bool first_beyond = (str_type == RZ_STRING_ENC_UTF16LE || str_type == RZ_STRING_ENC_UTF32LE) && (str[0] == 0xc2 || str[0] == 0xc3);
++		if ((much_ascii || num_blocks > 4 || first_beyond) && (is_written_text(opt, str, size, str_type, open_start, open_end) || (wide && wide_evidence((const char *)str, size) >= WIDE_TEXT))) {
++			return STRING_OK;
++		}
++		if (much_ascii) {
++			return RETRY_ASCII;
++		}
++
++		// If the string has characters of more then 4 blocks, it is
++		// considered invalid. I think at least. This was a funny metric
++		// to reduce false positives. But basically useless, because not
++		// documented. Also way too ineffecient. Because this whole thing iterates
++		// twice over the string. Leave it here to prevent regressions.
++		if (num_blocks > 4 || first_beyond) {
++			return SKIP_STRING;
++		}
++		break;
++	}
++	default:
++		break;
++	}
++
++	return STRING_OK;
++}
++
+ static inline size_t buf_look_ahead(const RzUtilStrScanOptions *opt, RzStrEnc enc) {
+ 	if (opt->max_str_length < opt->min_str_length) {
+ 		return 0;
+@@ -297,6 +669,7 @@ static RzDetectedString *process_one_string(const ut8 *buf, const ut64 from, ut6
+ 	int char_count = 0;
+ 	int i = 0;
+ 	bool stopped_with_undef_cp = false;
++	bool open_end = false;
+ 
+ 	/* Eat a whole C string */
+ 	for (i = 0; i < opt->max_str_length - look_ahead && needle < to; i += char_bytes) {
+@@ -358,6 +731,7 @@ static RzDetectedString *process_one_string(const ut8 *buf, const ut64 from, ut6
+ 		/* Invalid sequence detected */
+ 		if (!char_bytes || (ascii_only && ucp > RZ_UNICODE_LAST_ASCII)) {
+ 			// Either an invalid code point decoded or a non-ASCII character.
++			open_end = true;
+ 			break;
+ 		}
+ 
+@@ -379,7 +753,8 @@ static RzDetectedString *process_one_string(const ut8 *buf, const ut64 from, ut6
+ 		}
+ 
+ 		bool user_defined_unprintable = is_user_defined_unprintable(opt, ucp);
+-		if (rz_unicode_code_point_is_printable(ucp) && !user_defined_unprintable && ucp != '\\') {
++		const bool soft_hyphen = ucp == 0xad && i && rz_string_enc_is_utf(str_type) && (IS_ALPHA(output_buf[i - 1]) || output_buf[i - 1] >= 0x80);
++		if ((rz_unicode_code_point_is_printable(ucp) || is_joiner(str_type, ucp) || soft_hyphen) && !user_defined_unprintable && ucp != '\\') {
+ 			char_bytes = rz_utf8_encode(output_buf + i, ucp);
+ 			char_count++;
+ 		} else if (!user_defined_unprintable && ucp && ucp < 0x100 && is_c_escape_sequence((char)ucp)) {
+@@ -393,6 +768,7 @@ static RzDetectedString *process_one_string(const ut8 *buf, const ut64 from, ut6
+ 		} else {
+ 			/* \0 or undefined code point marks the end of C-strings */
+ 			stopped_with_undef_cp = ucp != 0;
++			open_end = stopped_with_undef_cp;
+ 			break;
+ 		}
+ 	}
+@@ -401,7 +777,8 @@ static RzDetectedString *process_one_string(const ut8 *buf, const ut64 from, ut6
+ 	int strbuf_size = i;
+ 	if (char_count >= opt->min_str_length && char_count <= opt->max_str_length) {
+ 		if (test_false_positives) {
+-			FalsePositiveResult false_positive_result = reduce_false_positives(opt, output_buf, strbuf_size, str_type);
++			const bool open_start = !is_text_border(buf, str_addr - from, str_type);
++			FalsePositiveResult false_positive_result = reduce_false_positives(opt, output_buf, strbuf_size, str_type, str_addr, open_start, open_end);
+ 			if (false_positive_result == SKIP_STRING) {
+ 				goto error;
+ 			} else if (false_positive_result == RETRY_ASCII) {
+@@ -450,6 +827,10 @@ error:
+ 	return NULL;
+ }
+ 
++static inline bool can_be_utf8_sequence(const ut8 *p) {
++	return p[0] >= 0xc2 && p[0] < 0xf8 && (p[1] & 0xc0) == 0x80;
++}
++
+ // no encoding can start a string at a zero byte that has seven more behind it.
+ static inline ut64 count_blank(const ut8 *buf, ut64 size) {
+ 	ut64 n = 0;
+@@ -464,79 +845,353 @@ static inline bool can_be_wide_le(const ut8 *buf, ut64 size) {
+ 	return size > 5 && (!buf[1] || !buf[2] || !buf[3] || !buf[4]);
+ }
+ 
+-static inline bool can_be_utf16_le(const ut8 *buf, ut64 size) {
+-	if (!can_be_wide_le(buf, size)) {
++static inline bool can_be_utf16_be(const ut8 *buf, ut64 size) {
++	if (size < 7) {
+ 		return false;
+ 	}
+-	int rc = rz_utf8_decode(buf, size, NULL, true);
+-	if (!rc || (size - rc) < 5) {
++	return !buf[0] && buf[1] && !buf[2] && buf[3] && !buf[4] && buf[5] && !buf[6];
++}
++
++static inline bool can_be_utf32_be(const ut8 *buf, ut64 size) {
++	if (size < 7) {
+ 		return false;
+ 	}
+-	char *w = (char *)buf + rc;
+-	return !w[0] && w[1] && !w[2] && w[3] && !w[4];
++	return !buf[0] && !buf[1] && !buf[2] && buf[3] && !buf[4] && !buf[5] && !buf[6];
+ }
+ 
+-static inline bool can_be_utf16_be(const ut8 *buf, ut64 size) {
+-	if (size < 7) {
++static inline bool can_be_ebcdic(const ut8 *buf, ut64 size) {
++	return buf[0] < 0x20 || buf[0] > 0x3f;
++}
++
++// where a text ends that has its size in front. the string tables of pe have the number of characters there, one text behind the other,
++// the user strings of .net twice of it and one, and a flag behind the text.
++static ut64 end_of_counted(const ut8 *buf, ut64 offset, ut64 size, size_t min_length) {
++	if (offset < 2) {
++		return 0;
++	}
++	const ut8 *p = buf + offset;
++	ut64 n = rz_read_le16(p - 2);
++	if (n >= min_length && n < 0x800 && offset + 2 * n <= size && (offset + 2 * n + 1 >= size || p[2 * n + 1] < 8)) {
++		return offset + 2 * n;
++	}
++	n = p[-1];
++	if (offset > 2 && p[-3] < 2 && (p[-2] & 0xc0) == 0x80) {
++		n |= (p[-2] & 0x3f) << 8;
++	} else if (p[-2] > 1 || n > 0x7f) {
++		return 0;
++	}
++	return (n & 1) && n / 2 >= min_length && offset + n <= size && p[n - 1] < 2 ? offset + n - 1 : 0;
++}
++
++// a letter in front of the rest of its text is no size.
++static bool has_zero_unit(const ut8 *buf, ut64 offset, ut64 end) {
++	for (ut64 i = offset; i < end; i += 2) {
++		if (!rz_read_le16(buf + i)) {
++			return true;
++		}
++	}
++	return false;
++}
++
++// the first letter can be one of latin-1 beyond ascii where a text starts.
++static int length_of_first(const ut8 *buf, ut64 offset, ut64 size, RzStrEnc enc, size_t min_length) {
++	const ut8 *p = buf + offset;
++	if (p[0] >= 0xa0 && !p[1]) {
++		const ut64 end = enc == RZ_STRING_ENC_UTF16LE ? end_of_counted(buf, offset, size, min_length) : 0;
++		if (is_text_border(buf, offset, enc) || (end && !has_zero_unit(buf, offset, end))) {
++			return 1;
++		}
++	}
++	return rz_utf8_decode(p, size - offset, NULL, true);
++}
++
++static inline bool can_be_utf16_le(const ut8 *buf, ut64 offset, ut64 size, size_t min_length) {
++	if (!can_be_wide_le(buf + offset, size - offset)) {
+ 		return false;
+ 	}
+-	return !buf[0] && buf[1] && !buf[2] && buf[3] && !buf[4] && buf[5] && !buf[6];
++	int rc = length_of_first(buf, offset, size, RZ_STRING_ENC_UTF16LE, min_length);
++	if (!rc || (size - offset - rc) < 5) {
++		return false;
++	}
++	const ut8 *w = buf + offset + rc;
++	return !w[0] && w[1] && !w[2] && w[3] && !w[4];
+ }
+ 
+-static inline bool can_be_utf32_le(const ut8 *buf, ut64 size) {
+-	if (!can_be_wide_le(buf, size)) {
++static inline bool can_be_utf32_le(const ut8 *buf, ut64 offset, ut64 size, size_t min_length) {
++	if (!can_be_wide_le(buf + offset, size - offset)) {
+ 		return false;
+ 	}
+-	int rc = rz_utf8_decode(buf, size, NULL, true);
+-	if (!rc || (size - rc) < 5) {
++	int rc = length_of_first(buf, offset, size, RZ_STRING_ENC_UTF32LE, min_length);
++	if (!rc || (size - offset - rc) < 5) {
+ 		return false;
+ 	}
+-	char *w = (char *)buf + rc;
++	const ut8 *w = buf + offset + rc;
+ 	return !w[0] && !w[1] && !w[2] && w[3] && !w[4];
+ }
+ 
+-static inline bool can_be_utf32_be(const ut8 *buf, ut64 size) {
+-	if (size < 7) {
++typedef enum {
++	UNIT_NONE = 0, ///< No text of today
++	UNIT_ANY = 1, ///< A bit of all the others
++	UNIT_LATIN = 2, ///< Beyond latin-1
++	UNIT_ALPHABET = 4,
++	UNIT_EAST_ASIAN = 8,
++	UNIT_MIXED = 16, ///< The low byte tells
++	UNIT_WEAK = 32, ///< Not much of a hint
++} WideUnit;
++
++// clang-format off
++// what a unit of utf-16 can be by its high byte
++static const ut8 WIDE_UNIT[256] = {
++	17,19,19,21,5,5,5,5, 5,5,5,5,5,5,5,5, 5,5,5,5,5,5,5,5, 5,5,5,5,5,5,3,5,
++	1,1,1,33,33,33,33,1, 33,33,33,33,1,5,33,33, 9,41,41,41,0,0,0,0, 0,0,0,0,0,0,0,0,
++	0,0,0,0,0,0,0,0, 0,0,0,0,0,0,9,9, 9,9,9,9,9,9,9,9, 9,9,9,9,9,9,9,9,
++	9,9,9,9,9,9,9,9, 9,9,9,9,9,9,9,9, 9,9,9,9,9,9,9,9, 9,9,9,9,9,9,9,9,
++	9,9,9,9,9,9,9,9, 9,9,9,9,9,9,9,9, 9,9,9,9,9,9,9,9, 9,9,9,9,9,9,9,9,
++	0,0,0,0,0,0,0,0, 0,0,0,0,9,9,9,9, 9,9,9,9,9,9,9,9, 9,9,9,9,9,9,9,9,
++	9,9,9,9,9,9,9,9, 9,9,9,9,9,9,9,9, 9,9,9,9,9,9,9,9, 17,0,0,0,33,33,33,33,
++	0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,1,1,1,33,49,
++};
++// clang-format on
++
++static inline int classify_unit(ut8 high, ut8 low) {
++	const int unit = WIDE_UNIT[high];
++	if (!(unit & UNIT_MIXED)) {
++		return unit;
++	} else if (!high) {
++		return IS_PRINTABLE(low) || low == '\n' || low == '\r' || low == '\t' || low >= 0xa0 ? UNIT_ANY : UNIT_NONE;
++	} else if (high < 3) {
++		return script_of(high << 8 | low) == SCRIPT_RARE ? UNIT_NONE : UNIT_ANY | UNIT_LATIN;
++	} else if (high == 3) {
++		return low < 0x70 ? UNIT_NONE : UNIT_ANY | UNIT_ALPHABET;
++	}
++	return high == 0xff ? (low < 0x61 ? UNIT_ANY | UNIT_WEAK : UNIT_NONE) : low >= 0x3c && low < 0x3f ? UNIT_ANY : UNIT_NONE;
++}
++
++// no more bits than wide_evidence() finds in this unit.
++static inline int evidence_of_unit(int unit, int c) {
++	if (c < 0x100) {
++		return 1;
++	} else if ((unit & UNIT_EAST_ASIAN) && !is_kana(c) && c > 0x3002) {
++		return is_common_east_asian(c) ? 8 : 0;
++	}
++	return unit & UNIT_WEAK ? 2 : 8;
++}
++
++// the first units are those of a text that does not begin with latin-1, and those behind them too, but for a few.
++static bool can_be_wide(const ut8 *p, ut64 size, int width, bool big_endian) {
++	const int num = RZ_MIN(size / width, 32);
++	int plain = 0, round = 0, latin = 0, alphabet = 0, same = 0, strange = 0, pairs = 0, wide = 0, falls = 0, before = 0, bits = 0;
++	bool east_asian = false, known = false;
++	if (num < 4) {
+ 		return false;
+ 	}
+-	return !buf[0] && !buf[1] && !buf[2] && buf[3] && !buf[4] && !buf[5] && !buf[6];
++	for (int i = 0; i < num; i++) {
++		const ut8 *q = p + i * width;
++		if (width == 4 && (big_endian ? q[0] || q[1] > 1 : q[3] || q[2] > 1)) {
++			return false;
++		}
++		const bool beyond = width == 4 && q[big_endian ? 1 : 2];
++		q += width == 4 && big_endian ? 2 : 0;
++		const ut8 low = q[big_endian], high = q[!big_endian];
++		if (i > 3 && !(low | high)) {
++			break;
++		}
++		const int c = high << 8 | low, unit = beyond ? UNIT_ANY : classify_unit(high, low), evidence = beyond ? 8 : evidence_of_unit(unit, c);
++		bits += evidence;
++		if (c > 0xff || beyond) {
++			wide++;
++			falls += c < before;
++			before = c;
++		}
++		if (i > 3) {
++			strange += unit == UNIT_NONE;
++			if (strange * 8 > i) {
++				return false;
++			}
++			continue;
++		}
++		if (unit == UNIT_NONE || ((unit & UNIT_ALPHABET) && alphabet && RZ_ABS(alphabet - high) > 1)) {
++			return false;
++		}
++		alphabet = unit & UNIT_ALPHABET ? high : alphabet;
++		east_asian |= (unit & UNIT_EAST_ASIAN) != 0;
++		latin += (unit & UNIT_LATIN) != 0;
++		known |= evidence == 8 && low;
++		pairs += !beyond && IS_PRINTABLE(high) && (!low || IS_PRINTABLE(low));
++		same += i && q[0] == q[-width] && q[1] == q[1 - width];
++		plain += !high && !beyond && (i || low < 0x80);
++		round += !low;
++		if (i == 3 && (round > 1 || plain - (!high && !beyond) > 2 || latin > 2 || same > 1 || (east_asian && (alphabet || !known)) || (pairs > 1 && pairs + plain > 3))) {
++			return false;
++		}
++	}
++	return bits >= WIDE_TEXT - 8 && (falls || wide < 4 || (east_asian && wide < 8));
+ }
+ 
+-static inline bool can_be_ebcdic(const ut8 *buf, ut64 size) {
+-	return buf[0] < 0x20 || buf[0] > 0x3f;
++typedef enum {
++	READ_UTF16LE = 1,
++	READ_UTF16BE = 2,
++	READ_UTF32LE = 4,
++	READ_UTF32BE = 8,
++	READ_UTF16 = READ_UTF16LE | READ_UTF16BE,
++} WideReadings;
++
++static inline bool has_two(ut32 bits) {
++	return bits & (bits - 1);
++}
++
++// the readings that zeros leave for a text behind a border. bit 0 is the first byte. latin-1 alone is no such text, and few characters
++// have a zero as low byte.
++static ut32 readings_of_zeros(ut32 zeros) {
++	const ut32 pairs = zeros & zeros >> 1;
++	ut32 readings = 0;
++	if (!(pairs & 0x55)) {
++		readings |= ((zeros & 0x2a) != 0x2a && !has_two(zeros & 0x55) ? READ_UTF16LE : 0) | ((zeros & 0x15) != 0x15 && !has_two(zeros & 0xaa) ? READ_UTF16BE : 0);
++	}
++	if (!(pairs & 0x11) && (zeros & 0x88) == 0x88 && (zeros & 0x22) != 0x22 && !has_two(zeros & 0x11)) {
++		readings |= READ_UTF32LE;
++	}
++	if (!(pairs & 0x44) && (zeros & 0x11) == 0x11 && (zeros & 0x44) != 0x44 && !has_two(zeros & 0x88)) {
++		readings |= READ_UTF32BE;
++	}
++	return readings;
++}
++
++// one bit for each of the next eight bytes that is a zero, bit 0 for the first.
++static inline ut32 zeros_of(const ut8 *p) {
++	const ut64 low = 0x7f7f7f7f7f7f7f7full, v = rz_read_le64(p);
++	return ((~(((v & low) + low) | v | low) >> 7) * 0x0102040810204080ull) >> 56;
++}
++
++static inline bool is_byte_order_mark(const ut8 *p) {
++	return p[0] >= 0xfe && (p[0] ^ p[1]) == 1;
+ }
+ 
++enum {
++	ZEROS_WIDE = 0x0f, ///< Readings behind a border
++	ZEROS_LATIN1 = 0x10, ///< Those of latin-1 in utf-16 and utf-32 in both byte orders, or a run of them
++	ZEROS_COUNTED = 0x20, ///< Text in utf-16 with a number in front that has one of them
++};
++
++// where the bits for a byte and the eight behind it start, one kind behind the other. for zeros those of the four bytes in front come first.
++typedef enum {
++	BYTES_ZERO = 0,
++	BYTES_ASCII = 13,
++	BYTES_LEAD = 22, ///< The first byte of a longer sequence in utf-8
++	BYTES_CONTINUATION = 31,
++	BYTES_IBM037 = 40,
++	BYTES_MARK = 49, ///< One of the bytes in a byte order mark
++	BYTES_END = 58,
++} ByteKind;
++
++// the same for the bytes of a text in utf-16.
++typedef enum {
++	WIDE_ZERO = 0,
++	WIDE_ASCII = 9, ///< Half of a pair of ascii
++	WIDE_LOW = 18, ///< Low byte of latin-1
++	WIDE_HIGH = 27, ///< High byte beyond latin-1
++	WIDE_HAN = 36, ///< High byte of han or hangul
++	WIDE_ALPHABET = 45, ///< High byte of one of the other scripts
++	WIDE_PLANE = 54, ///< Third byte in utf-32
++} WideKind;
++
+ // what single bytes can be in a string
+ typedef struct {
+-	bool ascii[0x80];
++	ut64 bytes[256]; ///< Bits of ByteKind for the last byte
++	ut64 wide[256]; ///< Bits of WideKind for the first byte
+ 	ut8 ibm037[256]; ///< The printable character, or 0
++	ut8 zeros[0x1000]; ///< Of four bytes before and eight from here on
++	ut8 common[0x2000]; ///< One bit for each of COMMON_EAST_ASIAN
+ } ByteClasses;
+ 
+ static void classify_bytes(ByteClasses *classes) {
+-	for (int i = 0; i < 0x80; i++) {
+-		classes->ascii[i] = rz_unicode_code_point_is_printable(i) || (i && is_c_escape_sequence(i));
+-	}
+ 	for (int i = 0; i < 256; i++) {
+ 		RzCodePoint cp = 0;
+ 		rz_str_ibm037_to_unicode(i, &cp);
+ 		classes->ibm037[i] = rz_unicode_code_point_is_printable(cp) ? cp : 0;
++		const bool ascii = i < 0x80 && (rz_unicode_code_point_is_printable(i) || (i && is_c_escape_sequence(i)));
++		classes->bytes[i] = (ut64)!i << (BYTES_ASCII - 1) | (ut64)ascii << (BYTES_LEAD - 1) | (ut64)(i >= 0xc2 && i < 0xf8) << (BYTES_CONTINUATION - 1) |
++			(ut64)((i & 0xc0) == 0x80) << (BYTES_IBM037 - 1) | (ut64)(classes->ibm037[i] != 0) << (BYTES_MARK - 1) | (ut64)(i == 0xfe) << (BYTES_END - 1);
++		classes->wide[i] = (ut64)!i << WIDE_ZERO | (ut64)IS_PRINTABLE(i) << WIDE_ASCII | (ut64)(is_ascii_text(i) || i >= 0xa0) << WIDE_LOW |
++			(ut64)(i && WIDE_UNIT[i] != UNIT_NONE) << WIDE_HIGH | (ut64)(i > 0x33 && (WIDE_UNIT[i] & UNIT_EAST_ASIAN)) << WIDE_HAN |
++			(ut64)((WIDE_UNIT[i] & UNIT_ALPHABET) != 0) << WIDE_ALPHABET | (ut64)(i < 2) << WIDE_PLANE;
++	}
++	for (int i = 0; i < 0x1000; i++) {
++		const int from = i >> 4;
++		const ut32 readings = readings_of_zeros(from);
++		const bool latin1 = (from & 0x3e) == 0x2e || (from & 0x3e) == 0x2a || (from & 0x7f) == 0x77 || (from & 0x7f) == 0x55 || from == 0xff;
++		classes->zeros[i] = (latin1 ? ZEROS_LATIN1 : 0) | ((i & 0x0f) == 0x0f ? readings : (i & 0x0c) == 0x0c ? readings & READ_UTF16 : (i & 0x0c) && (readings & READ_UTF16LE) ? ZEROS_COUNTED : 0);
++	}
++	memset(classes->common, 0, sizeof(classes->common));
++	for (size_t i = 0; i < RZ_ARRAY_SIZE(COMMON_EAST_ASIAN); i++) {
++		classes->common[COMMON_EAST_ASIAN[i] >> 3] |= 1 << (COMMON_EAST_ASIAN[i] & 7);
+ 	}
+ }
+ 
+-static inline bool can_be_utf8_sequence(const ut8 *p) {
+-	return p[0] >= 0xc2 && p[0] < 0xf8 && (p[1] & 0xc0) == 0x80;
++// true if all bytes at these places are high bytes of units that can stand beside each other.
++static inline bool are_high_bytes(ut32 legal, ut64 bits, ut32 at) {
++	return ((legal & at) == at) & !((bits >> WIDE_HAN & at) && (bits >> WIDE_ALPHABET & at));
+ }
+ 
+-// a string of single bytes ends too early if one of its first characters cannot be part of it.
+-static inline bool can_be_long_enough(const ByteClasses *classes, const ut8 *p, size_t min_length) {
+-	for (size_t i = 0; i < min_length; i++) {
+-		if (p[i] >= 0x80) {
+-			return can_be_utf8_sequence(p + i);
+-		} else if (!classes->ascii[p[i]]) {
+-			return false;
++// the readings that can_be_wide() may not refuse. it takes one look at the first four units of all of them.
++static ut32 likely_readings(const ByteClasses *classes, const ut8 *p, ut32 readings) {
++	const ut64 *wide = classes->wide;
++	const ut64 bits = wide[p[0]] | wide[p[1]] << 1 | wide[p[2]] << 2 | wide[p[3]] << 3 | wide[p[4]] << 4 | wide[p[5]] << 5 | wide[p[6]] << 6 | wide[p[7]] << 7;
++	const ut32 zero = bits >> WIDE_ZERO & 0xff, high = bits >> WIDE_HIGH & 0xff, plane = bits >> WIDE_PLANE & 0xff;
++	const ut32 little = high | (zero & bits >> (WIDE_LOW - 1)), big = high | (zero & bits >> (WIDE_LOW + 1));
++	readings &= are_high_bytes(little, bits, 0xaa) | are_high_bytes(big, bits, 0x55) << 1 | ((plane & 0x44) == 0x44) << 2 | ((plane & 0x22) == 0x22) << 3;
++	for (ut32 left = readings & READ_UTF16; left; left &= left - 1) {
++		const bool big_endian = !(left & READ_UTF16LE);
++		const ut32 at = big_endian ? 0x55 : 0xaa;
++		const ut32 beside = zero | (bits >> WIDE_ASCII & 0xff), pairs = bits >> WIDE_ASCII & at & (big_endian ? beside >> 1 : beside << 1);
++		if ((pairs | (zero & at)) == at && has_two(pairs)) {
++			readings ^= 1u << big_endian;
++			continue;
++		}
++		bool known = !(bits >> WIDE_HAN & at);
++		for (int k = 0; !known && k < 8; k += 2) {
++			const ut32 c = big_endian ? p[k] << 8 | p[k + 1] : p[k + 1] << 8 | p[k];
++			known = (classes->common[c >> 3] >> (c & 7) & 1) || (c > 0xff && c < 0x3100 && !(WIDE_UNIT[c >> 8] & UNIT_WEAK));
++		}
++		if (!known) {
++			readings ^= 1u << big_endian;
+ 		}
+ 	}
+-	return true;
++	return readings;
++}
++
++static inline ut32 readings_at_border(const ByteClasses *classes, const ut8 *p, ut64 size) {
++	return size < 8 ? 0 : classes ? classes->zeros[zeros_of(p) << 4 | 0x0f] & ZEROS_WIDE : readings_of_zeros(zeros_of(p));
++}
++
++static bool can_be_wide_at_border(const ByteClasses *classes, const ut8 *p, ut64 size, ut32 readings) {
++	if (classes && readings) {
++		readings = likely_readings(classes, p, readings);
++	}
++	for (int i = 0; readings; i++, readings >>= 1) {
++		if ((readings & 1) && can_be_wide(p, size, i & 2 ? 4 : 2, i & 1)) {
++			return true;
++		}
++	}
++	return false;
++}
++
++static bool can_be_wide_counted(const ByteClasses *classes, const ut8 *buf, ut64 offset, ut64 size, size_t min_length) {
++	const ut64 end = end_of_counted(buf, offset, size, min_length);
++	if (!end || (classes && offset + 8 < size && !likely_readings(classes, buf + offset, READ_UTF16LE)) || !can_be_wide(buf + offset, end - offset, 2, false)) {
++		return false;
++	}
++	return !has_zero_unit(buf, offset, end);
++}
++
++// a text in utf-16 or utf-32 that does not begin with latin-1 can start here, behind a zero, a byte order mark or its size.
++static inline bool can_start_wide(const ByteClasses *classes, const ut8 *buf, ut64 offset, ut64 size, size_t min_length) {
++	const ut8 *p = buf + offset;
++	if (offset < 2 || !(p[-1] | p[-2]) || is_byte_order_mark(p - 2)) {
++		const bool border = offset < 2 || p[-1] || is_text_border(buf, offset, RZ_STRING_ENC_UTF32LE);
++		return can_be_wide_at_border(classes, p, size - offset, readings_at_border(classes, p, size - offset) & (border ? ZEROS_WIDE : READ_UTF16));
++	}
++	return (p[-1] < 8 || p[-2] < 2 || (offset > 2 && p[-3] < 2)) && can_be_wide_counted(classes, buf, offset, size, min_length);
+ }
+ 
+ static inline bool can_be_ibm037(const ByteClasses *classes, const ut8 *p, int *length) {
+@@ -551,28 +1206,43 @@ static inline bool can_be_ibm037(const ByteClasses *classes, const ut8 *p, int *
+ }
+ 
+ // number of bytes that no string of any encoding starts at. it stops where the bytes alone do not tell.
+-static ut64 count_noise(const ByteClasses *classes, const ut8 *buf, ut64 size, size_t min_length, int *skip_ibm037) {
+-	ut64 n = 0;
+-	ut32 zeros = 0;
+-	for (int i = 0; i < 7 && size >= 16; i++) {
+-		zeros |= buf[i] ? 0 : 2u << i;
++static ut64 count_noise(const ByteClasses *classes, const ut8 *buf, ut64 behind, ut64 size, size_t min_length, int *skip_ibm037) {
++	if (size < 16) {
++		return 0;
++	}
++	const ut64 keep = ~(1ull << (BYTES_ASCII - 1) | 1ull << (BYTES_LEAD - 1) | 1ull << (BYTES_CONTINUATION - 1) | 1ull << (BYTES_IBM037 - 1) | 1ull << (BYTES_MARK - 1));
++	const ut32 length = 1u << min_length;
++	ut64 n = 0, bytes = 0, next_ibm037 = RZ_MAX(*skip_ibm037, 0);
++	ut8 start[12] = { 0 };
++	const ut64 before = RZ_MIN(behind, 4);
++	memcpy(start + 4 - before, buf - before, 8 + before);
++	for (int i = 0; i < sizeof(start); i++) {
++		bytes = (bytes >> 1 & keep) | classes->bytes[start[i]];
+ 	}
+ 	for (; n + 16 <= size; n++) {
+ 		const ut8 *p = buf + n;
+-		zeros = zeros >> 1 | (p[7] ? 0 : 0x80);
+-		// the zeros of utf-16 and utf-32 in both byte orders, and a run of them.
+-		if ((zeros & 0x3e) == 0x2e || (zeros & 0x3e) == 0x2a || (zeros & 0x7f) == 0x77 || (zeros & 0x7f) == 0x55 || zeros == 0xff) {
++		bytes = (bytes >> 1 & keep) | classes->bytes[p[8]];
++		const ut32 found = classes->zeros[bytes & 0xfff];
++		// a string of single bytes ends too early if one of its first characters cannot be part of it.
++		const ut32 others = ~(ut32)(bytes >> BYTES_ASCII) | length;
++		const ut32 single = (others & (0u - others)) & (length | (ut32)(bytes >> BYTES_LEAD & bytes >> (BYTES_CONTINUATION + 1)));
++		const bool ibm037 = (n >= next_ibm037) & ((bytes >> BYTES_IBM037 & 7) == 7);
++		if (!(found | single | ibm037 | (ut32)(bytes >> BYTES_MARK & 3))) {
++			continue;
++		}
++		if (single || (found & ZEROS_LATIN1) || is_byte_order_mark(p)) {
+ 			break;
+ 		}
+-		if (p[0] < 0x80 ? can_be_long_enough(classes, p, min_length) : can_be_utf8_sequence(p)) {
++		if (found && (found == ZEROS_COUNTED ? can_be_wide_counted(classes, buf - behind, behind + n, behind + size, min_length) : can_be_wide_at_border(classes, p, size - n, found))) {
+ 			break;
+ 		}
+-		int skip = *skip_ibm037 - 1;
+-		if (skip < 0 && can_be_ebcdic(p, size) && can_be_ibm037(classes, p, &skip)) {
++		int length_ibm037 = 0;
++		if (ibm037 && can_be_ibm037(classes, p, &length_ibm037)) {
+ 			break;
+ 		}
+-		*skip_ibm037 = skip;
++		next_ibm037 = ibm037 ? n + length_ibm037 + 1 : next_ibm037;
+ 	}
++	*skip_ibm037 = next_ibm037 > n ? next_ibm037 - n : 0;
+ 	return n;
+ }
+ 
+@@ -603,6 +1273,79 @@ RZ_API bool rz_scan_strings_single_raw(RZ_NONNULL const ut8 *buf, ut64 size, RZ_
+ 	return *output != NULL;
+ }
+ 
++static RzDetectedString *read_wide_text(const ut8 *buf, ut64 offset, ut64 size, RzStrEnc enc, const RzUtilStrScanOptions *opt, bool closed, int *evidence) {
++	const int width = enc == RZ_STRING_ENC_UTF16LE || enc == RZ_STRING_ENC_UTF16BE ? 2 : 4;
++	ut64 counted = enc == RZ_STRING_ENC_UTF16LE ? end_of_counted(buf, offset, size, opt->min_str_length) : 0;
++	if (!counted && !closed && !is_text_border(buf, offset, enc)) {
++		return NULL;
++	}
++	RzDetectedString *ds = process_one_string(buf, 0, offset, counted ? counted : size, enc, false, opt, false);
++	if (!ds) {
++		return NULL;
++	}
++	const ut64 end = ds->addr + ds->size;
++	bool ends = counted ? end == counted : end >= size || strlen(ds->string) + RZ_UNICODE_MAX_BYTES_PER_CHAR >= opt->max_str_length;
++	if (!ends && !counted) {
++		// the zero belongs to it.
++		ends = !buf[end - 1] && !buf[end - 2] && (width == 2 || (!buf[end - 3] && !buf[end - 4]));
++	}
++	*evidence = ends ? wide_evidence(ds->string, strlen(ds->string)) + (ds->addr < offset ? 8 : 0) : 0;
++	if (*evidence < WIDE_TEXT || is_utf8_text(buf + offset, size - offset)) {
++		rz_detected_string_free(ds);
++		return NULL;
++	}
++	return ds;
++}
++
++static bool is_written_wide(const RzUtilStrScanOptions *opt, const RzDetectedString *ds) {
++	return is_written_text(opt, (const ut8 *)ds->string, strlen(ds->string), ds->encoding, false, false);
++}
++
++// latin-1 in big endian reads the same in little endian one byte later. signs above it tell the two apart.
++static bool is_big_endian_text(const RzUtilStrScanOptions *opt, const RzDetectedString *big, const RzDetectedString *little) {
++	if (is_written_wide(opt, big)) {
++		return big->length > little->length || !(big->addr & 1);
++	}
++	return little->length > big->length && !(big->addr & 1) && !is_latin1(little->string) && !is_written_wide(opt, little);
++}
++
++// where the next text can begin. both readings can have the same zero behind them, or big endian stopped inside the text.
++static ut64 end_of_little_endian(const ut8 *start, const RzDetectedString *little, const RzDetectedString *big, int width) {
++	const ut64 end = little->size + width - 1;
++	if (big->size >= end) {
++		return end;
++	}
++	return rz_mem_is_zero(start + big->size - width, width) ? big->size : end;
++}
++
++static RzDetectedString *find_wide_text(const ut8 *buf, ut64 offset, ut64 size, const RzUtilStrScanOptions *opt, bool closed) {
++	static const RzStrEnc encodings[] = { RZ_STRING_ENC_UTF16LE, RZ_STRING_ENC_UTF16BE, RZ_STRING_ENC_UTF32LE, RZ_STRING_ENC_UTF32BE };
++	RzDetectedString *best = NULL;
++	int most = 0; ///< Per character, and for an even address. a text that is read one byte off is longer and holds less
++	for (ut64 at = offset; at < offset + 2; at++) {
++		for (size_t i = 0; i < RZ_ARRAY_SIZE(encodings); i++) {
++			const int width = i < 2 ? 2 : 4;
++			int evidence = 0;
++			if (at + 4 * width > size || !can_be_wide(buf + at, size - at, width, i & 1)) {
++				continue;
++			}
++			RzDetectedString *ds = read_wide_text(buf, at, size, encodings[i], opt, closed && at == offset, &evidence);
++			const int each = ds ? evidence * 16 / (int)ds->length * 2 + !(ds->addr & 1) : 0;
++			if (ds && each > most) {
++				rz_detected_string_free(best);
++				best = ds;
++				most = each;
++			} else {
++				rz_detected_string_free(ds);
++			}
++		}
++		if (!best) {
++			break;
++		}
++	}
++	return best;
++}
++
+ #define SCAN_WINDOW (1ull << 24)
+ 
+ // a scan that goes on where it stopped
+@@ -610,6 +1353,7 @@ typedef struct {
+ 	ut64 needle;
+ 	ut64 start_before;
+ 	int skip_ibm037;
++	ut64 after; ///< The end of the last text in utf-16 or utf-32
+ } ScanState;
+ 
+ /**
+@@ -640,9 +1384,10 @@ static int scan_strings_raw(const ut8 *buf, RzList /*<RzDetectedString *>*/ *lis
+ 	if (classified) {
+ 		classify_bytes(&classes);
+ 	}
++	const ByteClasses *known = classified ? &classes : NULL;
+ 	while (needle < state->start_before && !(opt->max_matches && (size_t)count >= opt->max_matches)) {
+-		if (classified) {
+-			needle += count_noise(&classes, buf + needle - from, state->start_before - needle, RZ_MIN(opt->min_str_length, 8), &skip_ibm037);
++		if (classified && needle != state->after) {
++			needle += count_noise(&classes, buf + needle - from, needle - from, state->start_before - needle, RZ_MIN(opt->min_str_length, 8), &skip_ibm037);
+ 			if (needle >= state->start_before) {
+ 				break;
+ 			}
+@@ -660,15 +1405,42 @@ static int scan_strings_raw(const ut8 *buf, RzList /*<RzDetectedString *>*/ *lis
+ 		--skip_ibm037;
+ 		if (type == RZ_STRING_ENC_GUESS) {
+ 			test_false_positives = true;
+-			if (can_be_utf32_le(ptr, size)) {
++			bool cut = false;
++			if (needle == state->after) {
++				// a text that was too long goes on here, and in a table the next one begins behind its size.
++				cut = can_be_wide_at_border(known, ptr, size, readings_at_border(known, ptr, size));
++				for (int i = 2; !cut && i < 4 && i < size; i++) {
++					if (can_be_wide_counted(known, buf, needle - from + i, to - from, opt->min_str_length)) {
++						needle += i;
++						break;
++					}
++				}
++			} else if (size > 4 && is_byte_order_mark(ptr)) {
++				const int mark = ptr[2] | ptr[3] ? 2 : 4;
++				needle += can_be_wide_at_border(known, ptr + mark, size - mark, readings_at_border(known, ptr + mark, size - mark)) ? mark : 0;
++			}
++			RzDetectedString *wide = cut || can_start_wide(known, buf, needle - from, to - from, opt->min_str_length) ? find_wide_text(buf, needle - from, to - from, opt, cut) : NULL;
++			if (wide) {
++				wide->addr += from;
++				count++;
++				rz_list_append(list, wide);
++				needle = wide->addr + wide->size;
++				state->after = needle;
++				continue;
++			}
++			ptr = buf + needle - from;
++			size = to - needle;
++			if (can_be_utf32_le(buf, needle - from, to - from, opt->min_str_length)) {
+ 				str_type = RZ_STRING_ENC_UTF32LE;
+-			} else if (can_be_utf16_le(ptr, size)) {
++			} else if (can_be_utf16_le(buf, needle - from, to - from, opt->min_str_length)) {
+ 				str_type = RZ_STRING_ENC_UTF16LE;
+ 			} else if (can_be_utf32_be(ptr, size)) {
+-				if (to - needle > 3 && can_be_utf32_le(ptr + 3, size - 3)) {
++				if (to - needle > 3 && can_be_utf32_le(buf, needle - from + 3, to - from, opt->min_str_length)) {
+ 					// The string can be either utf32-le or utf32-be
+-					RzDetectedString *ds_le = process_one_string(buf, from, needle + 3, to, RZ_STRING_ENC_UTF32LE, false, opt, false);
+-					RzDetectedString *ds_be = process_one_string(buf, from, needle, to, RZ_STRING_ENC_UTF32BE, false, opt, false);
++					// a first letter beyond ascii does not tell much.
++					const bool tested = ptr[3] >= 0xa0;
++					RzDetectedString *ds_le = process_one_string(buf, from, needle + 3, to, RZ_STRING_ENC_UTF32LE, false, opt, tested);
++					RzDetectedString *ds_be = process_one_string(buf, from, needle, to, RZ_STRING_ENC_UTF32BE, false, opt, tested);
+ 
+ 					RzDetectedString *to_add = NULL;
+ 					RzDetectedString *to_delete = NULL;
+@@ -683,28 +1455,31 @@ static int scan_strings_raw(const ut8 *buf, RzList /*<RzDetectedString *>*/ *lis
+ 					} else if (!ds_le) {
+ 						to_add = ds_be;
+ 						needle_offset = ds_be->size;
+-					} else if (!opt->prefer_big_endian) {
++					} else if (!opt->prefer_big_endian && !is_big_endian_text(opt, ds_be, ds_le)) {
+ 						to_add = ds_le;
+ 						to_delete = ds_be;
+-						needle_offset = ds_le->size + 3;
++						needle_offset = end_of_little_endian(buf + needle - from, ds_le, ds_be, 4);
+ 					} else {
+ 						to_add = ds_be;
+ 						to_delete = ds_le;
+-						needle_offset = ds_le->size;
++						needle_offset = ds_be->size;
+ 					}
+ 
+ 					count++;
+ 					needle += needle_offset;
++					state->after = needle;
+ 					rz_list_append(list, to_add);
+ 					rz_detected_string_free(to_delete);
+ 					continue;
+ 				}
+ 				str_type = RZ_STRING_ENC_UTF32BE;
+ 			} else if (can_be_utf16_be(ptr, size)) {
+-				if (to - needle > 1 && can_be_utf16_le(ptr + 1, size - 1)) {
++				if (to - needle > 1 && can_be_utf16_le(buf, needle - from + 1, to - from, opt->min_str_length)) {
+ 					// The string can be either utf16-le or utf16-be
+-					RzDetectedString *ds_le = process_one_string(buf, from, needle + 1, to, RZ_STRING_ENC_UTF16LE, false, opt, false);
+-					RzDetectedString *ds_be = process_one_string(buf, from, needle, to, RZ_STRING_ENC_UTF16BE, false, opt, false);
++					// a first letter beyond ascii does not tell much.
++					const bool tested = ptr[1] >= 0xa0;
++					RzDetectedString *ds_le = process_one_string(buf, from, needle + 1, to, RZ_STRING_ENC_UTF16LE, false, opt, tested);
++					RzDetectedString *ds_be = process_one_string(buf, from, needle, to, RZ_STRING_ENC_UTF16BE, false, opt, tested);
+ 
+ 					RzDetectedString *to_add = NULL;
+ 					RzDetectedString *to_delete = NULL;
+@@ -719,18 +1494,19 @@ static int scan_strings_raw(const ut8 *buf, RzList /*<RzDetectedString *>*/ *lis
+ 					} else if (!ds_le) {
+ 						to_add = ds_be;
+ 						needle_offset = ds_be->size;
+-					} else if (!opt->prefer_big_endian) {
++					} else if (!opt->prefer_big_endian && !is_big_endian_text(opt, ds_be, ds_le)) {
+ 						to_add = ds_le;
+ 						to_delete = ds_be;
+-						needle_offset = ds_le->size + 1;
++						needle_offset = end_of_little_endian(buf + needle - from, ds_le, ds_be, 2);
+ 					} else {
+ 						to_add = ds_be;
+ 						to_delete = ds_le;
+-						needle_offset = ds_le->size;
++						needle_offset = ds_be->size;
+ 					}
+ 
+ 					count++;
+ 					needle += needle_offset;
++					state->after = needle;
+ 					rz_list_append(list, to_add);
+ 					rz_detected_string_free(to_delete);
+ 					continue;
+@@ -747,7 +1523,7 @@ static int scan_strings_raw(const ut8 *buf, RzList /*<RzDetectedString *>*/ *lis
+ 					}
+ 				}
+ 				int s = score(code_points, i);
+-				if (s >= 36) {
++				if (s >= 36 && !is_utf8_text(ptr, size)) {
+ 					str_type = RZ_STRING_ENC_IBM037;
+ 				} else {
+ 					skip_ibm037 = i + 1;
+@@ -776,6 +1552,9 @@ static int scan_strings_raw(const ut8 *buf, RzList /*<RzDetectedString *>*/ *lis
+ 		count++;
+ 		rz_list_append(list, ds);
+ 		needle += ds->size;
++		if (str_type == RZ_STRING_ENC_UTF16LE) {
++			state->after = needle;
++		}
+ 	}
+ 	state->needle = needle;
+ 	state->skip_ibm037 = skip_ibm037;
+@@ -799,7 +1578,7 @@ static int scan_strings_raw(const ut8 *buf, RzList /*<RzDetectedString *>*/ *lis
+ RZ_API int rz_scan_strings_raw(RZ_NONNULL const ut8 *buf, RZ_NONNULL RzList /*<RzDetectedString *>*/ *list, RZ_NONNULL const RzUtilStrScanOptions *opt,
+ 	const ut64 from, const ut64 to, RzStrEnc type) {
+ 	rz_return_val_if_fail(opt && list && buf, -1);
+-	ScanState state = { .needle = from, .start_before = to };
++	ScanState state = { .needle = from, .start_before = to, .after = UT64_MAX };
+ 	return scan_strings_raw(buf, list, opt, from, to, type, &state);
+ }
+ 
+@@ -830,7 +1609,7 @@ RZ_API bool rz_scan_strings_source(RZ_NONNULL const RzStrScanSource *source, RZ_
+ 	if (!going) {
+ 		RZ_LOG_ERROR("rz_scan_strings: cannot allocate a window of 0x%" PFMT64x " bytes\n", window);
+ 	}
+-	ScanState state = { .needle = from };
++	ScanState state = { .needle = from, .after = UT64_MAX };
+ 	while (going && state.needle < to) {
+ 		const ut64 base = state.needle - from > behind ? state.needle - behind : from;
+ 		const ut64 size = RZ_MIN(window, to - base);
