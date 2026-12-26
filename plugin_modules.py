@@ -9,15 +9,9 @@ import subprocess
 ROOT = Path(__file__).resolve().parent
 TYPES = {0x7f: 'int', 0x7e: 'long long', 0x7d: 'float', 0x7c: 'double'}
 FLAGS = ['-O2', '-sSIDE_MODULE=2', '-sWASM_BIGINT=1', '-sEMULATE_FUNCTION_POINTER_CASTS=1', '-Wl,-Bsymbolic']
-# a file brings what the compiler adds to it.
+# a file brings what the compiler adds to it. the c++ library throws, which needs an engine that knows exceptions.
 RUNTIME = ['libcompiler_rt']
-# the two kinds of exceptions, and the c++ library for each. those of webassembly are fast, but not in every browser.
-EXCEPTIONS = {
-    'wasm': ('-fwasm-exceptions', ['libc++-except', 'libc++abi-except', 'libunwind-except']),
-    'js': ('-fexceptions', ['libc++', 'libc++abi']),
-}
-# what the loader calls for exceptions of the second kind.
-THROWING = ['__cxa_can_catch', '__cxa_is_pointer_type', '__cxa_increment_exception_refcount', '__cxa_decrement_exception_refcount', 'setThrew', 'setTempRet0']
+CXX_RUNTIME = ['libc++-except', 'libc++abi-except', 'libunwind-except']
 # the c library as its own headers name it, and what compiler and c++ library use without a header.
 LIBC_HEADERS = '''assert ctype wctype wchar math fenv stdio stdlib string strings time errno inttypes libgen search unistd sys/stat sys/mman sys/time
     dirent fcntl locale langinfo getopt fnmatch glob regex malloc iconv uchar'''.split()
@@ -151,16 +145,14 @@ def forwarders(plugin, calls):
     return '\n'.join(lines) + '\n'
 
 
-def link_module(objects, exports, target, exceptions=None, run=subprocess.run):
-    """a file of its own from position independent objects. c++ names the kind of its exceptions."""
-    flag, more = EXCEPTIONS.get(exceptions, (None, []))
-    libraries = RUNTIME + more
+def link_module(objects, exports, target, cxx=False, run=subprocess.run):
+    """a file of its own from position independent objects."""
+    libraries = RUNTIME + CXX_RUNTIME * cxx
     run(['embuilder', 'build', '--pic', *libraries], check=True)
     cache = Path(subprocess.check_output(['em-config', 'CACHE'], text=True).strip()) / 'sysroot/lib/wasm32-emscripten/pic'
-    names = [*exports, *THROWING * (exceptions == 'js')]
-    run(['em++' if flag else 'emcc', *FLAGS, *[flag] * bool(flag), f"-sEXPORTED_FUNCTIONS={','.join('_' + name for name in names)}",
+    run(['em++' if cxx else 'emcc', *FLAGS, *['-fwasm-exceptions'] * cxx, f"-sEXPORTED_FUNCTIONS={','.join('_' + name for name in exports)}",
          *map(str, objects), *(str(cache / f'{name}.a') for name in libraries), '-o', str(target)], check=True)
-    if flag:
+    if cxx:
         # it asks for weak functions that it has itself.
         merge = Path(subprocess.check_output(['em-config', 'BINARYEN_ROOT'], text=True).strip()) / 'bin/wasm-merge'
         run([str(merge), '--all-features', str(target), 'env', '-o', str(target)], check=True)
