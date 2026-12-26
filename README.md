@@ -340,7 +340,7 @@ commands whose effect only shows in a prepared session have one in `scenes.py`: 
 | `unavailable` | neither prints anything, or only that there is nothing to show |
 | `different` | anything else. the row names the first difference, and the run fails |
 
-each reason in `expected.json` has an `owner`, which is the patch behind it, the `browser` or the pinned `release`, and a `review`, the Rizin version to look at it again. `matrix.py --baseline` names the reasons that are due and the ones that no report needs any more. `matrix.py --tables` writes `differences.csv` with the place and both values of every accepted difference. add an entry with `owner`, `review` and `answers` before you record its answers with `--accept`.
+each reason in `expected.json` has an `owner`, which is the patch behind it, the `browser` or the pinned `release`, and a `review`, the Rizin version to look at it again. `matrix.py --baseline` names the reasons that are due and the ones that no report needs any more. `matrix.py --tables` writes `differences.csv` with the place and both values of every accepted difference. add an entry with `owner`, `review` and `answers` before you record its answers with `--accept`. answers under the sample `*` hold for every sample that has none of its own.
 
 `matrix.py` fails if a report that has data in `baseline.json` is missing or empty, if the browser runs a debugger command that it refused, or if a function has no listing or graph. digests of compiled samples count only if the same tools made them. after a wanted change, write the file again with `--write-baseline baseline.json`. `--accept 'the reason' 'pattern'` records the new answers of the stock package on the files that need no compiler.
 
