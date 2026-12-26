@@ -14,7 +14,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 import scenes
-from compare import PLUGINS, Answer, Engines, as_released, expected, first_line, judge, marked, run, same_status, settle, too_slow, unlike, whole, written
+from compare import MODELS, PLUGINS, Answer, Engines, as_released, expected, first_line, idle, judge, marked, run, same_status, settle, too_slow, unlike, whole, written
 
 BYTES = 'p8 0x100 @ entry0'
 # the native side runs on this machine, so nothing here may reach the host, a process or the network.
@@ -30,7 +30,8 @@ SKIPPED = {
     'the help, which is compared entry by entry': r'[?]',
     'time, chance, addresses, process numbers or how the program was built':
         r'%[$]|(ad|ar[aA]|clippy|date|fortune|inittime|pt[.]|sleep|time|ver[jq]?|wr)$',
-    'gadgets, payloads, overflow patterns and key search are out of scope': r'/[CJR]|g|ppd|wD',
+    'leaves what it emulates in the memory of the native release, the scenes have each form': r'/[CJR]',
+    'payloads and overflow patterns are out of scope': r'g|ppd|wD',
     'ends the pinned native release': r'(abll|cu|fl=|pb)$',
     'opens or closes files': r'o([+acnoux]?$|[cdno]|b(?![.l])|p)',
     'takes another file': r'(F[cds]|afco|arp[go]|cfj?|diff|idpx|k[do]|tos?|w(af|ff|u|xf)|yfa?)$',
@@ -207,6 +208,8 @@ def compare(group, every, engines, sample, recorded):
             known = recorded.get(('aaa', line), (None, None))
             if not known[0] and any(plugin['name'].encode() in listing[at].text for plugin in engines.plugins):
                 known = written([listing[at].text]), PLUGINS
+            if not known[0] and idle(reference, answer):
+                known = row.get('answer'), MODELS
             yield settle(row, *known)
         if not every:
             yield dict(suite='commands', stage='aaa', cmd='Ps after ' + line, command='Ps', **leftover(*map(byte_lines, (*states[at], *states[0])), engines.patched))
