@@ -120,8 +120,6 @@ An analysis of a small program takes longer with signatures, natively and here. 
 | `tiny` (ELF x86-64) | 0.05 s, 1.07 s | 13 MB, 239 MB | 0.47 s, 1.07 s | 251 MB, 340 MB | 0.40 s, 0.97 s |
 | `pe64.exe` | 0.16 s, 2.61 s | 18 MB, 172 MB | 0.55 s, 1.99 s | 249 MB, 320 MB | 0.71 s, 2.13 s |
 
-In the page, the peak memory of the whole browser for these two and `pe32.exe` rises by 7 to 53 MiB in Chromium (from 736 to 789 MiB for `tiny`) and by 92 to 153 MiB in Firefox (from 890 to 1,043 MiB for `tiny`), median of five.
-
 `package_data.py` makes a pack of your own files. RzWeb and its MCP server apply the pack to a project on request. The license of the files is yours to check and to name.
 
 ```sh

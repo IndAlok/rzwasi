@@ -118,7 +118,6 @@ done
 | `jsdec/reads.patch` | decompiling writes a guessed type for each imported function into the project | open |
 | `jsdec/names.patch` | the decompiler goes on calling a renamed function by the name out of the file | open |
 | `jsdec/stop.patch` | a decompilation cannot be stopped: the script never asks, so a large function runs to its end and everything else waits | open |
-| `jsdec/data-names.patch` | the decompiler shows data that somebody gave a name without a dot as a number | open |
 | `kvx/bundles.patch` | the instructions of the last bundle stay after its bytes change or another file is opened, damaged code prints a warning about the program for each bundle and is analyzed as code, a bundle at the end of the block that `pd` reads is cut | open |
 | `kvx/names.patch` | the source of `copyo` is a system register, `alignv`, `aligno`, `copyv` and `movefo` name the neighbour of their register, `sbf` is a store, `lor` a load, and loads and stores with a condition have no type | open |
 | `mc7/header.patch` | the time of a block is made from its days, so it is wrong. the sections start with the interface and local data, but the code comes first and local data is not in the file | open |

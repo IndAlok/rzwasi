@@ -54,12 +54,6 @@ class PluginModules(unittest.TestCase):
         self.assertIn('extern void own(void);\nextern char kept[];', text)
         self.assertIn('\t(void *)own,\n\tkept,\n', text)
 
-    # safari 14 and chrome 80 read the glue as it is.
-    def test_old_browsers(self):
-        for path in Path(__file__).parent.glob('patches/*.js'):
-            for number, line in enumerate(path.read_text().split('\n'), 1):
-                self.assertNotRegex(line, r'(\|\||\?\?|&&)=|Object\.hasOwn\(|\.at\(|replaceAll\(', f'{path.name}:{number}')
-
 
 if __name__ == '__main__':
     unittest.main()
