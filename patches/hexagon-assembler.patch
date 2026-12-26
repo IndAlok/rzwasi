@@ -1,0 +1,91 @@
+diff --git a/librz/arch/assembler/assembler.c b/librz/arch/assembler/assembler.c
+index a8baa206..509deaa1 100644
+--- a/librz/arch/assembler/assembler.c
++++ b/librz/arch/assembler/assembler.c
+@@ -613,6 +613,10 @@ static bool assembler_literal_slot(RZ_NONNULL Assembler *as, RZ_NONNULL AsmStmt
+  * \return false on failure (an error is logged).
+  */
+ static bool assembler_literal(RZ_NONNULL Assembler *as, RZ_NONNULL AsmStmt *st, RZ_NONNULL RZ_OUT char **text) {
++	const AssemblerArch *arch = assembler_arch_find(as->a->cur->arch);
++	if (arch && arch->packets) {
++		return (*text = rz_str_dup(st->text)) != NULL;
++	}
+ 	*text = NULL;
+ 	RzStrBuf sb;
+ 	rz_strbuf_init(&sb);
+@@ -785,12 +789,16 @@ static const AssemblerArch assembler_arch_sysz = { .arch = "sysz", .align_in_byt
+ static const AssemblerArch assembler_arch_sparc = { .arch = "sparc", .align_in_bytes = true };
+ static const AssemblerArch assembler_arch_xtensa = { .arch = "xtensa", .align_in_bytes = true };
+ 
++// r0 = add(r1, #2) is an instruction, { r0 = #1; r1 = #2 } is one packet
++static const AssemblerArch assembler_arch_hexagon = { .arch = "hexagon", .packets = true };
++
+ /**
+  * \brief Architectures with a specific behavior, see assembler_arch_find().
+  */
+ static const AssemblerArch *assembler_archs[] = {
+ 	&assembler_arch_arc,
+ 	&assembler_arch_arm,
++	&assembler_arch_hexagon,
+ 	&assembler_arch_hppa,
+ 	&assembler_arch_m68k,
+ 	&assembler_arch_or1k,
+@@ -979,7 +987,8 @@ static bool assembler_parse_stmt(RZ_NONNULL Assembler *as, ut32 line, RZ_NONNULL
+ 	while (n && eq < s + size && IS_WHITECHAR(*eq)) {
+ 		eq++;
+ 	}
+-	if (n && eq < s + size && *eq == '=' && (eq + 1 == s + size || eq[1] != '=')) {
++	const bool packets = as->parse_arch && as->parse_arch->packets;
++	if (!packets && n && eq < s + size && *eq == '=' && (eq + 1 == s + size || eq[1] != '=')) {
+ 		// `name = expr` is the same as `.set name, expr`
+ 		char *set = rz_str_newf(".set %.*s", (int)size, s);
+ 		bool ok = set && assembler_add_stmt(as, ASM_STMT_DIRECTIVE, line, set, strlen(set));
+@@ -1037,7 +1046,7 @@ RZ_IPI bool assembler_parse(RZ_NONNULL Assembler *as, RZ_NONNULL const char *sou
+ 	rz_strbuf_init(&stmt);
+ 	ut32 line = 1, stmt_line = 1, block_line = 0;
+ 	char quote = 0;
+-	bool comment = false, block = false, has_text = false, ok = true;
++	bool comment = false, block = false, has_text = false, packet = false, ok = true;
+ 	for (const char *p = source; ok; ++p) {
+ 		const char c = *p;
+ 		if (block) {
+@@ -1058,9 +1067,14 @@ RZ_IPI bool assembler_parse(RZ_NONNULL Assembler *as, RZ_NONNULL const char *sou
+ 				ok = false;
+ 				break;
+ 			}
++			comment = false;
++			if (c && packet) {
++				rz_strbuf_append(&stmt, " ; ");
++				line++;
++				continue;
++			}
+ 			ok = assembler_flush_stmt(as, &stmt, stmt_line);
+ 			has_text = false;
+-			comment = false;
+ 			if (!c) {
+ 				break;
+ 			}
+@@ -1084,7 +1098,10 @@ RZ_IPI bool assembler_parse(RZ_NONNULL Assembler *as, RZ_NONNULL const char *sou
+ 			continue;
+ 		}
+ 
+-		if (c == ';') {
++		if (as->parse_arch && as->parse_arch->packets && (c == '{' || c == '}')) {
++			packet = c == '{';
++		}
++		if (c == ';' && !packet) {
+ 			ok = assembler_flush_stmt(as, &stmt, stmt_line);
+ 			has_text = false;
+ 			continue;
+diff --git a/librz/arch/assembler/assembler_private.h b/librz/arch/assembler/assembler_private.h
+index 254326e0..5def48f8 100644
+--- a/librz/arch/assembler/assembler_private.h
++++ b/librz/arch/assembler/assembler_private.h
+@@ -101,6 +101,7 @@ typedef struct assembler_arch_t {
+ 	const char *arch; ///< RzAsmPlugin.arch value
+ 	const char *comments; ///< extra characters starting a comment (besides `;`, `#` and `//`)
+ 	bool align_in_bytes; ///< .align takes bytes instead of a power of 2 (as GNU as)
++	bool packets; ///< `=` is part of the instructions, and { } hold several of them
+ 	const AssemblerDir *directives; ///< architecture specific directives
+ 	size_t n_directives; ///< number of directives
+ } AssemblerArch;
