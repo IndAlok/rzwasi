@@ -11,6 +11,74 @@ index 4bea01a..c689b84 100644
  		ht_sp_delete(analysis->ht_name_fun, fcn->name);
  	}
  
+diff --git a/librz/arch/isa/dcpu16/asm.c b/librz/arch/isa/dcpu16/asm.c
+index 86efdcc..a125298 100644
+--- a/librz/arch/isa/dcpu16/asm.c
++++ b/librz/arch/isa/dcpu16/asm.c
+@@ -34,6 +34,7 @@
+ 
+ #include <stdio.h>
+ #include <ctype.h>
++#include <stdbool.h>
+ #include <string.h>
+ #include "dcpu16.h"
+ 
+@@ -45,8 +46,8 @@ static ut8 get_register_id(char reg) {
+ 	return p ? (int)(size_t)(p - regs) : 0;
+ }
+ 
+-static void clean_line(char *oline, const char *line) {
+-	int cn = 0, n = 0;
++static bool clean_line(char *oline, size_t size, const char *line) {
++	size_t cn = 0, n = 0;
+ 
+ 	while (line[cn] != 0 && line[cn] != '\n' && line[cn] != ';') {
+ 		if (line[cn] >= '!' && line[cn] <= '~') {
+@@ -57,12 +58,16 @@ static void clean_line(char *oline, const char *line) {
+ 				current_char = toupper((unsigned char)current_char);
+ 
+ 			/* Place in cleaned line */
++			if (n + 1 >= size) {
++				return false;
++			}
+ 			oline[n] = current_char;
+ 			n++;
+ 		}
+ 		cn++;
+ 	}
+ 	oline[n] = 0;
++	return true;
+ }
+ 
+ /*
+@@ -219,8 +224,9 @@ int dcpu16_assemble(ut8 *out, const char *unoline) {
+ 	int non_basic_opcode = 0;
+ 	char line[256] = { 0 }, *param;
+ 	int off = 0;
+-	// uberflow!
+-	clean_line(line, unoline);
++	if (!clean_line(line, sizeof(line), unoline)) {
++		return 0;
++	}
+ 
+ 	if (!(*line))
+ 		return 0;
+diff --git a/librz/arch/p/parse/parse_wasm_pseudo.c b/librz/arch/p/parse/parse_wasm_pseudo.c
+index 9da435d..6e3bed6 100644
+--- a/librz/arch/p/parse/parse_wasm_pseudo.c
++++ b/librz/arch/p/parse/parse_wasm_pseudo.c
+@@ -14,9 +14,8 @@ static char *get_fcn_name(RzAnalysis *analysis, ut32 fcn_id) {
+ 	analysis->coreb.consPush(analysis->coreb.core);
+ 	char *s = analysis->coreb.cmdstrf(analysis->coreb.core, "is~FUNC[6:%u]", fcn_id);
+ 	analysis->coreb.consPop(analysis->coreb.core);
+-	if (s) {
+-		size_t namelen = strlen(s);
+-		s[namelen - 1] = 0;
++	if (RZ_STR_ISNOTEMPTY(s)) {
++		s[strlen(s) - 1] = 0;
+ 	}
+ 	return s;
+ }
 diff --git a/librz/arch/pdb_process.c b/librz/arch/pdb_process.c
 index b40d883..901f277 100644
 --- a/librz/arch/pdb_process.c
@@ -94,6 +162,156 @@ index b40d883..901f277 100644
  	if (base_type->attrs == RZ_TYPE_TYPECLASS_INVALID) {
  		base_type->attrs = RZ_TYPE_TYPECLASS_NONE;
  		rz_list_append(stream->print_type, base_type);
+diff --git a/librz/bin/format/dmp/dmp64.c b/librz/bin/format/dmp/dmp64.c
+index 835871c..654129f 100644
+--- a/librz/bin/format/dmp/dmp64.c
++++ b/librz/bin/format/dmp/dmp64.c
+@@ -52,7 +52,7 @@ static void dmp64_memory_run_endian_to_host(dmp_p_memory_run *run) {
+ }
+ 
+ static int rz_bin_dmp64_init_memory_runs(struct rz_bin_dmp64_obj_t *obj) {
+-	int i, j;
++	ut64 i, j;
+ 	dmp64_p_memory_desc *mem_desc = &obj->header->PhysicalMemoryBlock;
+ 	if (!memcmp(mem_desc, DMP_UNUSED_MAGIC, 4)) {
+ 		RZ_LOG_ERROR("Invalid PhysicalMemoryDescriptor magic\n");
+@@ -67,8 +67,11 @@ static int rz_bin_dmp64_init_memory_runs(struct rz_bin_dmp64_obj_t *obj) {
+ 	if (!obj->pages) {
+ 		return false;
+ 	}
+-	dmp_p_memory_run *runs = calloc(num_runs, sizeof(dmp_p_memory_run));
+-	ut64 num_runs_offset = rz_offsetof(dmp64_header, PhysicalMemoryBlockBuffer) + rz_offsetof(dmp64_p_memory_desc, NumberOfRuns);
++	dmp_p_memory_run *runs = RZ_NEWS0(dmp_p_memory_run, num_runs);
++	if (num_runs && !runs) {
++		return false;
++	}
++	ut64 num_runs_offset = rz_offsetof(dmp64_header, PhysicalMemoryBlockBuffer) + rz_offsetof(dmp64_p_memory_desc, Run);
+ 	if (rz_buf_read_at(obj->b, num_runs_offset, (ut8 *)runs, num_runs * sizeof(dmp_p_memory_run)) < 0) {
+ 		RZ_LOG_ERROR("Cannot read memory runs value from dmp64.\n");
+ 		free(runs);
+@@ -76,14 +79,12 @@ static int rz_bin_dmp64_init_memory_runs(struct rz_bin_dmp64_obj_t *obj) {
+ 	};
+ 
+ 	ut64 dump_size = rz_buf_size(obj->b);
+-	ut64 acc_pages_size = 0;
+ 	ut64 num_page = 0;
+ 	ut64 base = sizeof(dmp64_header);
+ 	for (i = 0; i < num_runs; i++) {
+ 		dmp_p_memory_run *run = &runs[i];
+ 		dmp64_memory_run_endian_to_host(run);
+-		acc_pages_size += run->PageCount * DMP_PAGE_SIZE;
+-		if (acc_pages_size > dump_size) {
++		if (run->PageCount > dump_size / DMP_PAGE_SIZE - num_page) {
+ 			RZ_LOG_ERROR("Invalid Page count.\n");
+ 			rz_list_purge(obj->pages);
+ 			free(runs);
+@@ -97,6 +98,7 @@ static int rz_bin_dmp64_init_memory_runs(struct rz_bin_dmp64_obj_t *obj) {
+ 			}
+ 			page->start = (run->BasePage + j) * DMP_PAGE_SIZE;
+ 			page->file_offset = base + num_page * DMP_PAGE_SIZE;
++			page->size = DMP_PAGE_SIZE;
+ 			rz_list_append(obj->pages, page);
+ 			num_page++;
+ 		}
+@@ -137,6 +139,7 @@ static int rz_bin_dmp64_init_header(struct rz_bin_dmp64_obj_t *obj) {
+ 
+ 	if (rz_buf_read_at(obj->b, 0, (ut8 *)dhdr, sizeof(dmp64_header)) != sizeof(dmp64_header)) {
+ 		RZ_LOG_ERROR("cannot read dmp64 header\n");
++		free(dhdr);
+ 		return false;
+ 	}
+ 
+@@ -196,8 +199,12 @@ static bool rz_bin_dmp64_init_triage_drivers(struct rz_bin_dmp64_obj_t *obj) {
+ 		return false;
+ 	}
+ 	ut32 address = obj->triage64_header->DriverListOffset;
+-	int i;
+-	for (i = 0; i < obj->triage64_header->DriverCount; i++) {
++	const ut64 left = rz_buf_size(obj->b) - RZ_MIN(address, rz_buf_size(obj->b));
++	if (obj->triage64_header->DriverCount > left / sizeof(dmp_driver_entry64)) {
++		RZ_LOG_ERROR("Invalid number of drivers\n");
++		return false;
++	}
++	for (ut32 i = 0; i < obj->triage64_header->DriverCount; i++) {
+ 		dmp_driver_desc *driver = RZ_NEW0(dmp_driver_desc);
+ 		if (!driver) {
+ 			break;
+@@ -246,6 +253,12 @@ static bool rz_bin_dmp64_init_triage_datablocks(struct rz_bin_dmp64_obj_t *obj)
+ 		return false;
+ 	}
+ 
++	const ut64 size = rz_buf_size(obj->b);
++	const ut64 left = size - RZ_MIN(obj->triage64_header->DataBlocksOffset, size);
++	if (obj->triage64_header->DataBlocksCount > left / sizeof(dmp64_triage_datablock)) {
++		RZ_LOG_ERROR("Invalid number of data blocks\n");
++		return false;
++	}
+ 	rz_buf_seek(obj->b, obj->triage64_header->DataBlocksOffset, SEEK_SET);
+ 
+ 	ut32 i;
+@@ -284,6 +297,9 @@ static int rz_bin_dmp64_init_bmp_pages(struct rz_bin_dmp64_obj_t *obj) {
+ 	}
+ 	ut64 paddr_base = obj->bmp_header->FirstPage;
+ 	ut64 num_pages = obj->bmp_header->Pages;
++	if (!num_pages) {
++		return true;
++	}
+ 	RzBitVector *bitmap = rz_bv_new(num_pages);
+ 	rz_bv_set_from_bytes_le(bitmap, obj->bitmap, 0, num_pages);
+ 
+@@ -347,11 +363,11 @@ static int rz_bin_dmp64_init_bmp_header(struct rz_bin_dmp64_obj_t *obj) {
+ 	obj->bmp_header->TotalPresentPages = rz_read_le64((ut8 *)&obj->bmp_header->TotalPresentPages);
+ 	obj->bmp_header->Pages = rz_read_le64((ut8 *)&obj->bmp_header->Pages);
+ 
+-	ut64 bitmapsize = obj->bmp_header->Pages / 8;
+-	if (bitmapsize > rz_buf_size(obj->b)) {
++	if (obj->bmp_header->Pages > UT32_MAX || obj->bmp_header->Pages / 8 >= rz_buf_size(obj->b)) {
+ 		RZ_LOG_ERROR("Invalid bitmap\n");
+ 		return false;
+ 	}
++	const ut64 bitmapsize = obj->bmp_header->Pages / 8 + 1;
+ 	obj->bitmap = calloc(1, bitmapsize);
+ 	if (!obj->bitmap) {
+ 		RZ_LOG_ERROR("Cannot allocate bitmap\n");
+@@ -410,6 +426,8 @@ void rz_bin_dmp64_free(struct rz_bin_dmp64_obj_t *obj) {
+ 	free(obj->runs);
+ 	free(obj->bitmap);
+ 	rz_list_free(obj->pages);
++	rz_list_free(obj->datablocks);
++	rz_list_free(obj->drivers);
+ 	free(obj);
+ }
+ 
+@@ -423,6 +441,7 @@ struct rz_bin_dmp64_obj_t *rz_bin_dmp64_new_buf(RzBuffer *buf) {
+ 	obj->b = rz_buf_ref(buf);
+ 
+ 	if (!rz_bin_dmp64_init(obj)) {
++		sdb_free(obj->kv);
+ 		rz_bin_dmp64_free(obj);
+ 		return NULL;
+ 	}
+diff --git a/librz/bin/format/ecoff/ecoff_gen.c b/librz/bin/format/ecoff/ecoff_gen.c
+index 5c869dd..09599e5 100644
+--- a/librz/bin/format/ecoff/ecoff_gen.c
++++ b/librz/bin/format/ecoff/ecoff_gen.c
+@@ -487,11 +487,15 @@
+ 				continue; \
+ 			} \
+ 			for (st32 i = 0; i < csym; ++i) { \
+-				size_t lsym_idx = isym_base + i; \
++				size_t lsym_idx = (size_t)isym_base + i; \
+ 				if (lsym_idx >= rz_vector_len(ecoff->local_symbols)) { \
+-					continue; \
++					break; \
+ 				} \
+ 				ECoff_LocalSymbol_##bits *lsym = rz_vector_index_ptr(ecoff->local_symbols, lsym_idx); \
++				if (lsym->resolved_name) { \
++					/* a symbol belongs to one file */ \
++					continue; \
++				} \
+ 				if (!ecoff_resolve_symbol_name_##bits(b, ecoff, fde, false, lsym)) { \
+ 					lsym->resolved_name = rz_str_newf("no_name_%" PFMTSZu, lsym_idx); \
+ 				} \
 diff --git a/librz/bin/format/ne/ne.c b/librz/bin/format/ne/ne.c
 index f0bccd4..547d012 100644
 --- a/librz/bin/format/ne/ne.c
@@ -108,6 +326,113 @@ index f0bccd4..547d012 100644
  		if (baddr) {
  			rz_pvector_push(entries, baddr);
  		}
+diff --git a/librz/bin/format/objc/mach0_classes.c b/librz/bin/format/objc/mach0_classes.c
+index 48d0767..c0372ce 100644
+--- a/librz/bin/format/objc/mach0_classes.c
++++ b/librz/bin/format/objc/mach0_classes.c
+@@ -732,7 +732,7 @@ static void get_protocol_list_t(mach0_ut p, RzBinFile *bf, RzBuffer *buf, RzBinC
+ 
+ 	p += sizeof(struct MACH0_(SProtocolList));
+ 	offset += sizeof(struct MACH0_(SProtocolList));
+-	for (i = 0; i < pl.count; i++) {
++	for (i = 0; i < pl.count && rz_list_length(klass->methods) <= bf->size; i++) {
+ 		if (!(r = va2pa(p, &offset, &left, bf))) {
+ 			return;
+ 		}
+@@ -1182,15 +1182,25 @@ RZ_API void MACH0_(get_class_t)(mach0_ut p, RzBinFile *bf, RzBuffer *buf, RzBinC
+ 	}
+ }
+ 
++/// many entries can point to the same long list of members, no file needs more members than it has bytes
++static bool has_room_for_members(RzBinFile *bf, RzBinClass *klass, ut64 *members) {
++	*members += rz_list_length(klass->methods) + rz_list_length(klass->fields);
++	if (*members <= bf->size) {
++		return true;
++	}
++	RZ_LOG_ERROR("The classes have more members than the file has bytes, the rest is not shown\n");
++	return false;
++}
++
+ RZ_API RZ_OWN RzPVector /*<RzBinClass *>*/ *MACH0_(parse_classes)(RzBinFile *bf, objc_cache_opt_info *oi) {
+ 	RzPVector /*<RzBinClass *>*/ *ret = NULL;
+ 	ut64 num_of_unnamed_class = 0;
+ 	RzBinClass *klass = NULL;
+-	ut32 i = 0, size = 0;
++	ut64 i = 0, members = 0;
+ 	RzList *sctns = NULL;
+ 	bool is_found = false;
+ 	mach0_ut p = 0;
+-	ut32 left = 0;
++	ut64 left = 0;
+ 	int len;
+ 	ut64 paddr;
+ 	ut64 s_size;
+@@ -1244,6 +1254,10 @@ RZ_API RZ_OWN RzPVector /*<RzBinClass *>*/ *MACH0_(parse_classes)(RzBinFile *bf,
+ 		// RZ_LOG_ERROR("RzList<RzBinClass> allocation error\n");
+ 		goto get_classes_error;
+ 	}
++	if (paddr > bf->size || s_size > bf->size - paddr) {
++		RZ_LOG_ERROR("The list of classes does not lie inside the file\n");
++		goto get_classes_error;
++	}
+ 	// start of getting information about each class in file
+ 	for (i = 0; i < s_size; i += sizeof(mach0_ut)) {
+ 		left = s_size - i;
+@@ -1266,13 +1280,6 @@ RZ_API RZ_OWN RzPVector /*<RzBinClass *>*/ *MACH0_(parse_classes)(RzBinFile *bf,
+ 			// RZ_LOG_ERROR("RzList<RzBinSymbol> allocation error\n");
+ 			goto get_classes_error;
+ 		}
+-		size = sizeof(mach0_ut);
+-		if (paddr > bf->size || paddr + size > bf->size) {
+-			goto get_classes_error;
+-		}
+-		if (paddr + size < paddr) {
+-			goto get_classes_error;
+-		}
+ 		len = rz_buf_read_at(buf, paddr + i, pp, sizeof(mach0_ut));
+ 		if (len != sizeof(mach0_ut)) {
+ 			goto get_classes_error;
+@@ -1288,6 +1295,9 @@ RZ_API RZ_OWN RzPVector /*<RzBinClass *>*/ *MACH0_(parse_classes)(RzBinFile *bf,
+ 			num_of_unnamed_class++;
+ 		}
+ 		rz_pvector_push(ret, klass);
++		if (!has_room_for_members(bf, klass, &members)) {
++			break;
++		}
+ 	}
+ 	return ret;
+ 
+@@ -1313,7 +1323,7 @@ static RzPVector /*<RzBinClass *>*/ *MACH0_(parse_categories)(RzBinFile *bf, RzB
+ 		return ret;
+ 	}
+ 
+-	ut32 i = 0;
++	ut64 i = 0, members = 0;
+ 	for (; !sections[i].last; i++) {
+ 		if (strstr(sections[i].name, "__objc_catlist")) {
+ 			is_found = true;
+@@ -1337,6 +1347,11 @@ static RzPVector /*<RzBinClass *>*/ *MACH0_(parse_categories)(RzBinFile *bf, RzB
+ 		goto error;
+ 	}
+ 
++	if (paddr > bf->size || s_size > bf->size - paddr) {
++		RZ_LOG_ERROR("The list of categories does not lie inside the file\n");
++		goto error;
++	}
++
+ 	for (i = 0; i < s_size; i += ptr_size) {
+ 		RzBinClass *klass;
+ 		mach0_ut p;
+@@ -1372,6 +1387,9 @@ static RzPVector /*<RzBinClass *>*/ *MACH0_(parse_categories)(RzBinFile *bf, RzB
+ 			continue;
+ 		}
+ 		rz_pvector_push(ret, klass);
++		if (!has_room_for_members(bf, klass, &members)) {
++			break;
++		}
+ 	}
+ 	return ret;
+ 
 diff --git a/librz/bin/format/omf/omf_common.c b/librz/bin/format/omf/omf_common.c
 index 4674b77..f50a36e 100644
 --- a/librz/bin/format/omf/omf_common.c
@@ -122,6 +447,22 @@ index 4674b77..f50a36e 100644
  	return new;
  }
  
+diff --git a/librz/bin/p/bin_dyldcache.c b/librz/bin/p/bin_dyldcache.c
+index 99eec65..a1a4336 100644
+--- a/librz/bin/p/bin_dyldcache.c
++++ b/librz/bin/p/bin_dyldcache.c
+@@ -719,9 +719,9 @@ static RzStructuredData *dyldcache_structure(RzBinFile *bf) {
+ 			return NULL;
+ 		}
+ 
+-		ut64 total_size = (ut64)cache->hdr->imagesTextCount * sizeof(cache_text_info_t);
++		const ut64 total_size = (ut64)cache->hdr->imagesTextCount * sizeof(cache_text_info_t);
+ 		const ut64 buf_size = rz_buf_size(cache->buf);
+-		if (cache->hdr->imagesTextOffset > buf_size || total_size > buf_size - cache->hdr->imagesTextOffset) {
++		if (cache->hdr->imagesTextOffset > buf_size || cache->hdr->imagesTextCount > (buf_size - cache->hdr->imagesTextOffset) / sizeof(cache_text_info_t)) {
+ 			RZ_LOG_ERROR("dyldcache: invalid images text info\n");
+ 			return info;
+ 		}
 diff --git a/librz/bin/p/bin_hunk.c b/librz/bin/p/bin_hunk.c
 index b5576f4..b1b0eed 100644
 --- a/librz/bin/p/bin_hunk.c
@@ -242,6 +583,212 @@ index 2ea6a12..6b304b6 100644
  			magic_set_result(ml, line) != 0) {
  			/*
  			 * An invalid line still needs to appear in the tree in
+diff --git a/librz/magic/magic-test.c b/librz/magic/magic-test.c
+index 38918cc..fe34dc6 100644
+--- a/librz/magic/magic-test.c
++++ b/librz/magic/magic-test.c
+@@ -368,6 +368,18 @@ static int magic_test_type_none(RZ_UNUSED RzMagicLine *ml,
+ 	return (0);
+ }
+ 
++static int64_t magic_divide_signed(char operator, int64_t value, int64_t by) {
++	if (by == -1) {
++		// the smallest number has no negative.
++		return operator == '/' ? (int64_t)(0 - (uint64_t)value) : 0;
++	}
++	return operator == '/' ? value / by : value % by;
++}
++
++static uint64_t magic_divide_unsigned(char operator, uint64_t value, uint64_t by) {
++	return operator == '/' ? value / by : value % by;
++}
++
+ static int magic_test_type_byte(RzMagicLine *ml, RzMagicState *ms) {
+ 	int8_t value;
+ 	int result;
+@@ -375,6 +387,8 @@ static int magic_test_type_byte(RzMagicLine *ml, RzMagicState *ms) {
+ 	if (magic_copy_from(ms, -1, &value, sizeof value) != 0)
+ 		return (0);
+ 
++	if ((ml->type_operator == '/' || ml->type_operator == '%') && !(int8_t)ml->type_operand)
++		return (0);
+ 	if (ml->type_operator == '&')
+ 		value &= (int8_t)ml->type_operand;
+ 	else if (ml->type_operator == '-')
+@@ -382,9 +396,9 @@ static int magic_test_type_byte(RzMagicLine *ml, RzMagicState *ms) {
+ 	else if (ml->type_operator == '+')
+ 		value += (int8_t)ml->type_operand;
+ 	else if (ml->type_operator == '/')
+-		value /= (int8_t)ml->type_operand;
++		value = magic_divide_signed('/', value, (int8_t)ml->type_operand);
+ 	else if (ml->type_operator == '%')
+-		value %= (int8_t)ml->type_operand;
++		value = magic_divide_signed('%', value, (int8_t)ml->type_operand);
+ 	else if (ml->type_operator == '*')
+ 		value *= (int8_t)ml->type_operand;
+ 	else if (ml->type_operator != ' ')
+@@ -408,6 +422,8 @@ static int magic_test_type_short(RzMagicLine *ml, RzMagicState *ms) {
+ 		value = rz_read_be16(&value);
+ 	if (ml->type == magic_reverse_type(ms, MAGIC_TYPE_LESHORT))
+ 		value = rz_read_le16(&value);
++	if ((ml->type_operator == '/' || ml->type_operator == '%') && !(int16_t)ml->type_operand)
++		return (0);
+ 	if (ml->type_operator == '&')
+ 		value &= (int16_t)ml->type_operand;
+ 	else if (ml->type_operator == '-')
+@@ -415,9 +431,9 @@ static int magic_test_type_short(RzMagicLine *ml, RzMagicState *ms) {
+ 	else if (ml->type_operator == '+')
+ 		value += (int16_t)ml->type_operand;
+ 	else if (ml->type_operator == '/')
+-		value /= (int16_t)ml->type_operand;
++		value = magic_divide_signed('/', value, (int16_t)ml->type_operand);
+ 	else if (ml->type_operator == '%')
+-		value %= (int16_t)ml->type_operand;
++		value = magic_divide_signed('%', value, (int16_t)ml->type_operand);
+ 	else if (ml->type_operator == '*')
+ 		value *= (int16_t)ml->type_operand;
+ 	else if (ml->type_operator != ' ')
+@@ -443,6 +459,8 @@ static int magic_test_type_long(RzMagicLine *ml, RzMagicState *ms) {
+ 	if (ml->type == magic_reverse_type(ms, MAGIC_TYPE_LELONG))
+ 		value = rz_read_le32(&value);
+ 
++	if ((ml->type_operator == '/' || ml->type_operator == '%') && !(int32_t)ml->type_operand)
++		return (0);
+ 	if (ml->type_operator == '&')
+ 		value &= (int32_t)ml->type_operand;
+ 	else if (ml->type_operator == '-')
+@@ -450,9 +468,9 @@ static int magic_test_type_long(RzMagicLine *ml, RzMagicState *ms) {
+ 	else if (ml->type_operator == '+')
+ 		value += (int32_t)ml->type_operand;
+ 	else if (ml->type_operator == '/')
+-		value /= (int32_t)ml->type_operand;
++		value = magic_divide_signed('/', value, (int32_t)ml->type_operand);
+ 	else if (ml->type_operator == '%')
+-		value %= (int32_t)ml->type_operand;
++		value = magic_divide_signed('%', value, (int32_t)ml->type_operand);
+ 	else if (ml->type_operator == '*')
+ 		value *= (int32_t)ml->type_operand;
+ 	else if (ml->type_operator != ' ')
+@@ -477,6 +495,8 @@ static int magic_test_type_quad(RzMagicLine *ml, RzMagicState *ms) {
+ 	if (ml->type == magic_reverse_type(ms, MAGIC_TYPE_LEQUAD))
+ 		value = rz_read_le64(&value);
+ 
++	if ((ml->type_operator == '/' || ml->type_operator == '%') && !(int64_t)ml->type_operand)
++		return (0);
+ 	if (ml->type_operator == '&')
+ 		value &= (int64_t)ml->type_operand;
+ 	else if (ml->type_operator == '-')
+@@ -484,9 +504,9 @@ static int magic_test_type_quad(RzMagicLine *ml, RzMagicState *ms) {
+ 	else if (ml->type_operator == '+')
+ 		value += (int64_t)ml->type_operand;
+ 	else if (ml->type_operator == '/')
+-		value /= (int64_t)ml->type_operand;
++		value = magic_divide_signed('/', value, (int64_t)ml->type_operand);
+ 	else if (ml->type_operator == '%')
+-		value %= (int64_t)ml->type_operand;
++		value = magic_divide_signed('%', value, (int64_t)ml->type_operand);
+ 	else if (ml->type_operator == '*')
+ 		value *= (int64_t)ml->type_operand;
+ 	else if (ml->type_operator != ' ')
+@@ -507,6 +527,8 @@ static int magic_test_type_ubyte(RzMagicLine *ml, RzMagicState *ms) {
+ 	if (magic_copy_from(ms, -1, &value, sizeof value) != 0)
+ 		return (0);
+ 
++	if ((ml->type_operator == '/' || ml->type_operator == '%') && !(uint8_t)ml->type_operand)
++		return (0);
+ 	if (ml->type_operator == '&')
+ 		value &= (uint8_t)ml->type_operand;
+ 	else if (ml->type_operator == '-')
+@@ -514,9 +536,9 @@ static int magic_test_type_ubyte(RzMagicLine *ml, RzMagicState *ms) {
+ 	else if (ml->type_operator == '+')
+ 		value += (uint8_t)ml->type_operand;
+ 	else if (ml->type_operator == '/')
+-		value /= (uint8_t)ml->type_operand;
++		value = magic_divide_unsigned('/', value, (uint8_t)ml->type_operand);
+ 	else if (ml->type_operator == '%')
+-		value %= (uint8_t)ml->type_operand;
++		value = magic_divide_unsigned('%', value, (uint8_t)ml->type_operand);
+ 	else if (ml->type_operator == '*')
+ 		value *= (uint8_t)ml->type_operand;
+ 	else if (ml->type_operator != ' ')
+@@ -541,6 +563,8 @@ static int magic_test_type_ushort(RzMagicLine *ml, RzMagicState *ms) {
+ 	if (ml->type == MAGIC_TYPE_ULESHORT)
+ 		value = rz_read_le16(&value);
+ 
++	if ((ml->type_operator == '/' || ml->type_operator == '%') && !(uint16_t)ml->type_operand)
++		return (0);
+ 	if (ml->type_operator == '&')
+ 		value &= (uint16_t)ml->type_operand;
+ 	else if (ml->type_operator == '-')
+@@ -548,9 +572,9 @@ static int magic_test_type_ushort(RzMagicLine *ml, RzMagicState *ms) {
+ 	else if (ml->type_operator == '+')
+ 		value += (uint16_t)ml->type_operand;
+ 	else if (ml->type_operator == '/')
+-		value /= (uint16_t)ml->type_operand;
++		value = magic_divide_unsigned('/', value, (uint16_t)ml->type_operand);
+ 	else if (ml->type_operator == '%')
+-		value %= (uint16_t)ml->type_operand;
++		value = magic_divide_unsigned('%', value, (uint16_t)ml->type_operand);
+ 	else if (ml->type_operator == '*')
+ 		value *= (uint16_t)ml->type_operand;
+ 	else if (ml->type_operator != ' ')
+@@ -575,6 +599,8 @@ static int magic_test_type_ulong(RzMagicLine *ml, RzMagicState *ms) {
+ 	if (ml->type == MAGIC_TYPE_ULELONG)
+ 		value = rz_read_le32(&value);
+ 
++	if ((ml->type_operator == '/' || ml->type_operator == '%') && !(uint32_t)ml->type_operand)
++		return (0);
+ 	if (ml->type_operator == '&')
+ 		value &= (uint32_t)ml->type_operand;
+ 	else if (ml->type_operator == '-')
+@@ -582,9 +608,9 @@ static int magic_test_type_ulong(RzMagicLine *ml, RzMagicState *ms) {
+ 	else if (ml->type_operator == '+')
+ 		value += (uint32_t)ml->type_operand;
+ 	else if (ml->type_operator == '/')
+-		value /= (uint32_t)ml->type_operand;
++		value = magic_divide_unsigned('/', value, (uint32_t)ml->type_operand);
+ 	else if (ml->type_operator == '%')
+-		value %= (uint32_t)ml->type_operand;
++		value = magic_divide_unsigned('%', value, (uint32_t)ml->type_operand);
+ 	else if (ml->type_operator == '*')
+ 		value *= (uint32_t)ml->type_operand;
+ 	else if (ml->type_operator != ' ')
+@@ -609,6 +635,8 @@ static int magic_test_type_uquad(RzMagicLine *ml, RzMagicState *ms) {
+ 	if (ml->type == MAGIC_TYPE_ULEQUAD)
+ 		value = rz_read_le64(&value);
+ 
++	if ((ml->type_operator == '/' || ml->type_operator == '%') && !(uint64_t)ml->type_operand)
++		return (0);
+ 	if (ml->type_operator == '&')
+ 		value &= (uint64_t)ml->type_operand;
+ 	else if (ml->type_operator == '-')
+@@ -616,9 +644,9 @@ static int magic_test_type_uquad(RzMagicLine *ml, RzMagicState *ms) {
+ 	else if (ml->type_operator == '+')
+ 		value += (uint64_t)ml->type_operand;
+ 	else if (ml->type_operator == '/')
+-		value /= (uint64_t)ml->type_operand;
++		value = magic_divide_unsigned('/', value, (uint64_t)ml->type_operand);
+ 	else if (ml->type_operator == '%')
+-		value %= (uint64_t)ml->type_operand;
++		value = magic_divide_unsigned('%', value, (uint64_t)ml->type_operand);
+ 	else if (ml->type_operator == '*')
+ 		value *= (uint64_t)ml->type_operand;
+ 	else if (ml->type_operator != ' ')
+diff --git a/librz/util/asn1_str.c b/librz/util/asn1_str.c
+index 92a2930..ae6231e 100644
+--- a/librz/util/asn1_str.c
++++ b/librz/util/asn1_str.c
+@@ -278,8 +278,8 @@ RZ_API RZ_OWN RzASN1String *rz_asn1_stringify_bytes(RZ_NULLABLE const ut8 *buffe
+ 	if (!buffer || !length) {
+ 		return NULL;
+ 	}
+-	size = (4 * length);
+-	size += (64 - (size % 64));
++	// 48 letters of hex, 16 of text and the end of the line for each 16 bytes.
++	size = ((ut64)length + 15) / 16 * 65 + 1;
+ 	str = (char *)malloc(size);
+ 	if (!str) {
+ 		return NULL;
 diff --git a/librz/util/axml.c b/librz/util/axml.c
 index d1beade..2f55e18 100644
 --- a/librz/util/axml.c
@@ -497,6 +1044,44 @@ index f592c87..2a68ec6 100644
  				matches = match_first_32(regex, text, text_size_code_units, text_offset_code_units, mflags, jit_stack, mdata);
  			}
  			continue;
+diff --git a/librz/util/sdb/src/array.c b/librz/util/sdb/src/array.c
+index dd5894d..89514ae 100644
+--- a/librz/util/sdb/src/array.c
++++ b/librz/util/sdb/src/array.c
+@@ -361,6 +361,10 @@ RZ_API bool sdb_array_set(Sdb *s, const char *key, int idx, const char *val) {
+ 	lval = strlen(val);
+ 	if (idx > len) {
+ 		int ret, i, ilen = idx - len;
++		if (ilen > CDB_MAX_VALUE - lval) {
++			// no database can hold it.
++			return false;
++		}
+ 		char *newkey = malloc(ilen + lval + 1);
+ 		if (!newkey) {
+ 			return 0;
+@@ -630,6 +634,10 @@ RZ_API void sdb_array_sort(Sdb *s, const char *key) {
+ 		return;
+ 	}
+ 	strs = sdb_fmt_array(str);
++	if (!strs) {
++		free(str);
++		return;
++	}
+ 	for (i = 0; strs[i]; i++) {
+ 		// nothing to see here
+ 	}
+diff --git a/librz/util/str.c b/librz/util/str.c
+index 5ca4871..ebac62c 100644
+--- a/librz/util/str.c
++++ b/librz/util/str.c
+@@ -2399,6 +2399,7 @@ RZ_API bool rz_str_is_printable_limited(RZ_NONNULL const char *str, size_t size)
+ 		int ulen = rz_utf8_decode((const ut8 *)str, size, NULL, true);
+ 		if (ulen > 1) {
+ 			str += ulen;
++			size -= ulen;
+ 			continue;
+ 		}
+ 		if (!IS_PRINTABLE(*str)) {
 diff --git a/subprojects/libdemangle/src/cplusplus/v2/v2.c b/subprojects/libdemangle/src/cplusplus/v2/v2.c
 index be9d7dd..680458f 100644
 --- a/subprojects/libdemangle/src/cplusplus/v2/v2.c

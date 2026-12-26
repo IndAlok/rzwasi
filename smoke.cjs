@@ -100,7 +100,8 @@ async function smoke(directory, sample, nativeData, driver) {
   assert.equal(mod._rzweb_abi_version(), abi.version);
   for (const name of manifest.databases) {
     const mounted = mod.FS.readFile('/usr/local/share/rizin/' + name);
-    if (nativeData) {
+    // the code of plugins is webassembly, the native one links it.
+    if (nativeData && !name.startsWith('plugins/')) {
       assert.deepEqual(Buffer.from(mounted), readFileSync(resolve(nativeData, name)), name);
     }
   }
