@@ -101,9 +101,10 @@ def prepare(plugin, top):
 
 
 def rizin_flags(build):
-    """the headers and definitions that rizin compiles its own core with."""
+    """where the source of rizin is, and the headers and definitions that it compiles its own core with."""
     entry = next(entry for entry in json.loads((build / 'compile_commands.json').read_text()) if '/librz/core/' in
                  os.path.normpath(os.path.join(entry['directory'], entry['file'])))
+    source = os.path.normpath(os.path.join(entry['directory'], entry['file'])).partition('/librz/core/')[0]
     words, flags = iter(entry.get('arguments') or shlex.split(entry['command'])), []
     for word in words:
         if word.startswith('-D'):
@@ -113,12 +114,12 @@ def rizin_flags(build):
             path = os.path.normpath(os.path.join(entry['directory'], word[2:] if option == '-I' and word != '-I' else next(words)))
             flags += [option + path] if option == '-I' else [option, path]
     # without these a plugin leaves out the record that rizin loads it with.
-    return [*flags, '-UCORELIB', '-URZ_PLUGIN_INCORE']
+    return source, [*flags, '-UCORELIB', '-URZ_PLUGIN_INCORE']
 
 
 def compile_all(build, jobs):
     build = Path(build).resolve()
-    flags, objects, work = rizin_flags(build), build / 'plugins/objects', []
+    (source, flags), objects, work = rizin_flags(build), build / 'plugins/objects', []
     shutil.rmtree(objects, ignore_errors=True)
     objects.mkdir(parents=True)
     for plugin in plugins():
@@ -126,11 +127,12 @@ def compile_all(build, jobs):
         prepare(plugin, top)
         for group in plugin['sources']:
             own = [f"-Drizin_plugin=rizin_plugin_{group['library']}"] if 'library' in group else []
+            more = [flag.replace('{rizin}', source) for flag in group.get('flags', [])]
             for name in group['files']:
                 file = (Path(group.get('folder', '.')) / name).as_posix()
                 compiler = os.environ.get('CC', 'cc') if file.endswith('.c') else os.environ.get('CXX', 'c++')
                 target = objects / (f"{plugin['name']}-{file}".replace('/', '-') + '.o')
-                work.append((top, [compiler, '-O2', f'-ffile-prefix-map={top}={plugin["name"]}', *own, *group.get('flags', []), *flags,
+                work.append((top, [compiler, '-O2', f'-ffile-prefix-map={top}={plugin["name"]}', *own, *more, *flags,
                                    '-c', file, '-o', str(target)]))
     for program, libraries in linked().items():
         table = build / 'plugins' / f'{program}.c'
