@@ -561,6 +561,9 @@ const step7 = Buffer.from(`70700101010800010000008e00000000034a1228373002e16c8c2
 3003000d4b806500010000140000000205020502050205020502050505050505050e052001002200000000000000000000000000000000000000000000000000
 000010004de50000000000000000`.replace(/\n/g, ''), 'hex');
 
+// eight bundles: a branch, a call, a jump back, one that no processor takes, registers of 256 bits.
+const kvx = '009e00e00c0204b8158d040041010088400009710800009800f0037f0000d00f42000df54c000f27fdffff170c0204b80c020438842004810400053e0000d00f'
+  + '';
 const checks = {
   'callable-index'(rz) {
     rz.open('/tiny', readFileSync(sample));
@@ -2361,6 +2364,45 @@ const checks = {
     assert.equal(rz.text('tsc node'), list);
     rz.text('o--');
   },
+  'whole-texts'(rz) {
+    const texts = ['größe — 名前 wk', 'naïve café 12 €', 'emoji 🚲 bike', '“quoted” → done…', 'Привет мир', '日本語テキスト', 'plain ascii text'];
+    const wide = (text, method) => Buffer.concat([...text].map((sign) => { const unit = Buffer.alloc(4); unit[method](sign.codePointAt(0)); return unit; }));
+    const encodings = {
+      utf8: ['', (text) => Buffer.from(text)],
+      utf16le: ['u', (text) => Buffer.from(text, 'utf16le')],
+      utf16be: ['ub', (text) => Buffer.from(text, 'utf16le').swap16()],
+      utf32le: ['U', (text) => wide(text, 'writeUInt32LE')],
+      utf32be: ['Ub', (text) => wide(text, 'writeUInt32BE')],
+    };
+    for (const [name, [prefix, encode]] of Object.entries(encodings)) {
+      const parts = [Buffer.alloc(64)], places = [];
+      let end = 64;
+      texts.forEach((text, i) => {
+        // lea rdi, [rip + text]
+        parts[0].set([0x48, 0x8d, 0x3d], i * 7);
+        parts[0].writeInt32LE(end - (i + 1) * 7, i * 7 + 3);
+        const bytes = encode(text + '\0'), size = Math.ceil(bytes.length / 4) * 4;
+        parts.push(bytes, Buffer.alloc(size - bytes.length));
+        places.push(end);
+        end += size;
+      });
+      rz.open('/texts.' + name, Buffer.concat(parts));
+      rz.text('e asm.arch=x86; e asm.bits=64');
+      const found = JSON.parse(rz.text('izzj'));
+      assert.deepEqual(found.map(({ string }) => string), texts, name);
+      texts.forEach((text, i) => {
+        // ascii in big endian reads the same in little endian one byte later.
+        if (i < texts.length - 1) assert.deepEqual([found[i].paddr, found[i].type], [places[i], name], text);
+        assert.equal(rz.text('ps @ ' + places[i]), text + '\n', name);
+        assert.equal(JSON.parse(rz.text('psj @ ' + places[i])).string, text, name);
+        const [, type, shown] = /; (\w*)"(.*)"/.exec(rz.text('pd 1 @ ' + i * 7)) ?? [];
+        assert.deepEqual([type, shown], [i === texts.length - 1 && name === 'utf8' ? '' : prefix, text], name);
+      });
+      // a block with nothing but ascii and zeros.
+      rz.open('/plain.' + name, encode(['first text', 'second', 'the third of them', ''].join('\0').repeat(8)));
+      assert.equal(rz.text('ps'), 'first text\n', name);
+    }
+  },
   'heap-dumps'(rz) {
     // the memory of glibc 2.31: the arena at 0x10000, its heap at 0x20000 with two chunks that wait for a thread, and the heap of a thread at 0x30000.
     const bytes = (size, words) => {
@@ -2865,6 +2907,23 @@ const checks = {
     for (const start of [0, 8, 12, 16]) assert.ok(blocks.includes(start), `${start} of ${blocks}`);
     assert.ok(!blocks.includes(6), `${blocks}`);
   },
+  'kvx/bundles'(rz) {
+    rz.raw('/code', Buffer.from(kvx, 'hex'), 'kvx', 64, '0');
+    assert.equal(rz.text('pi 6'), 'make $r0 = 0x12345678\nld $r1 = 0x8[$r12] ;;\ncb.dnez $r1? 0x20\naddd $r2 = $r0, $r1 ;;\ncall 0x34\nnop ;;\n');
+    rz.text('af @ 0');
+    assert.deepEqual(JSON.parse(rz.text('afbj @ 0')).map(({ addr }) => addr).sort((a, b) => a - b), [0, 0x14, 0x1c, 0x20]);
+    // two loads want the same unit.
+    assert.equal(rz.text('pi 1 @ 0x2c'), 'invalid\n');
+    assert.equal(JSON.parse(rz.text('aoj 1 @ 0x2c'))[0].type, 'ill');
+    // the second instruction of a bundle that is known already.
+    rz.text('pi 2 @ 0xc; e io.cache=true; wx 4000cd71 @ 0x10');
+    assert.equal(rz.text('pi 1 @ 0x10'), 'addd $r51 = $r0, $r1 ;;\n');
+  },
+  'kvx/names'(rz) {
+    rz.raw('/code', Buffer.from(kvx, 'hex'), 'kvx', 64, '0');
+    assert.equal(rz.text('pi 2 @ 0x34'), 'alignv $a1 = $a2, $a3, 0x4\ncopyo $r0r1r2r3 = $r4r5r6r7 ;;\n');
+    assert.deepEqual(JSON.parse(rz.text('aoj 2 @ 0x20')).map(({ type }) => type), ['sub', 'store']);
+  },
   'zpu/names'(rz) {
     rz.raw('/code', Buffer.from('1521505270717385', 'hex'), 'zpu', 32, '0', 1);
     assert.equal(rz.text('pi 8'), 'ADDTOP 5\nEMULATE 1\nPOP\nSTORESP 2\nDUP\nDUPSTACKB\nLOADSP 3\nIM 5\n');
@@ -2918,6 +2977,20 @@ const checks = {
     assert.match(rz.text('pdd @ sym.go'), /eax = step \(/);
     rz.text('afn loc.imp.one @ 0x200');
     assert.match(rz.text('pdd @ sym.go'), /eax = one \(/);
+  },
+  // the script takes seconds for a large function.
+  'jsdec/stop'(rz) {
+    const block = [0x83, 0xf8, 0x05, 0x74, 0x02, 0x01, 0xd8];
+    rz.raw('/branches', [...Array(200).fill(block).flat(), 0xc3], 'x86', 64, '0');
+    rz.text('af');
+    const whole = rz.text('pdd');
+    assert.equal(whole.match(/if \(/g)?.length, 200);
+    let asked = 0;
+    rz.stop(() => ++asked > 2);
+    const stopped = rz.text('pdd');
+    rz.stop(undefined);
+    assert.ok(!stopped.includes('if ('), 'jsdec went on after the stop');
+    assert.equal(rz.text('pdd'), whole);
   },
 };
 

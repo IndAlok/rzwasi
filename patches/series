@@ -78,3 +78,4 @@ basefind-speed.patch
 open-and-write.patch
 damaged-commands.patch
 signature-memory.patch
+whole-texts.patch
