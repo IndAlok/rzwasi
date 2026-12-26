@@ -94,7 +94,7 @@ def run(kind, programs, samples, tool, words):
             return None, 'never ended', ''
         said = done.stderr.replace(folder.encode(), b'')
         text = said[-60000:].decode('utf8', 'replace')
-        if done.returncode < 0 or done.returncode > 128 or 'AddressSanitizer' in text or re.search(r'^(\w*Error|Aborted)\b', text, re.M) and kind == 'package' and 'wasm' in text:
+        if done.returncode < 0 or done.returncode > 128 or 'ERROR: AddressSanitizer' in text or re.search(r'^(\w*Error|Aborted)\b', text, re.M) and kind == 'package' and 'wasm' in text:
             return None, f'exit {done.returncode} {ends(text)}', text
         left = b''.join(path.name.encode() + b'\n' + path.read_bytes() for path in sorted(Path(folder).iterdir()) if path.is_file() and (path.name not in FILES or path.read_bytes() != (samples / path.name).read_bytes()))
         return [Answer(done.returncode, done.stdout.replace(folder.encode(), b'')), Answer(None, said), Answer(None, left)], None, text

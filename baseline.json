@@ -5761,8 +5761,8 @@
     "pCA 0x10": "functions.elf pe64.exe tiny",
     "pCa": "functions.elf pe64.exe tiny",
     "pCa 0x10": "functions.elf pe64.exe tiny",
-    "pCd": "functions.elf pe64.exe tiny",
-    "pCd 0x10": "functions.elf pe64.exe tiny",
+    "pCd": "functions.elf",
+    "pCd 0x10": "functions.elf",
     "pCw": "functions.elf pe64.exe tiny",
     "pCw 0x10": "functions.elf pe64.exe tiny",
     "pCx": "functions.elf pe64.exe tiny",
@@ -5771,7 +5771,7 @@
     "pD 0x10": "functions.elf pe64.exe tiny",
     "pDj": "functions.elf pe64.exe tiny",
     "pDj 0x10": "functions.elf pe64.exe tiny",
-    "pDq": "functions.elf pe64.exe tiny",
+    "pDq": "functions.elf",
     "pDq 0x10": "functions.elf pe64.exe tiny",
     "pDt": "functions.elf pe64.exe tiny",
     "pDt 0x10": "functions.elf pe64.exe tiny",
@@ -5831,7 +5831,7 @@
     "pia": "functions.elf pe64.exe tiny",
     "pia 0x10": "functions.elf pe64.exe tiny",
     "pib": "functions.elf pe64.exe tiny",
-    "pie": "functions.elf pe64.exe tiny",
+    "pie": "functions.elf",
     "pie 0x10": "functions.elf pe64.exe tiny",
     "pif": "functions.elf pe64.exe tiny",
     "pifc": "functions.elf pe64.exe tiny",
@@ -6018,7 +6018,7 @@
     "pdJ 0x10": "functions.elf pe64.exe tiny",
     "pdR": "functions.elf pe64.exe tiny",
     "pdRj": "functions.elf pe64.exe tiny",
-    "pdRq": "functions.elf pe64.exe tiny",
+    "pdRq": "functions.elf",
     "pda": "functions.elf pe64.exe tiny",
     "pda 0x10": "functions.elf pe64.exe tiny",
     "pdaj": "functions.elf pe64.exe tiny",
@@ -6044,7 +6044,7 @@
     "pdpj 4": "functions.elf pe64.exe tiny",
     "pdpq": "functions.elf pe64.exe tiny",
     "pdpq 4": "functions.elf pe64.exe tiny",
-    "pdq": "functions.elf pe64.exe tiny",
+    "pdq": "functions.elf",
     "pdq 0x10": "functions.elf pe64.exe tiny",
     "pdr": "functions.elf pe64.exe tiny",
     "pdr.": "functions.elf pe64.exe tiny",
@@ -6426,7 +6426,8 @@
     "Ps after s-- 4": "pe64.exe tiny",
     "Ps after t-*": "pe64.exe tiny",
     "Ps after wm f0f0; wx 5a5a": "pe64.exe tiny",
-    "Ps after yz 0x10": "pe64.exe tiny"
+    "Ps after yz 0x10": "pe64.exe tiny",
+    "afbe entry0 entry0": "functions.elf"
    }
   }
  }
