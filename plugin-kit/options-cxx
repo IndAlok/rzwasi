@@ -1,0 +1,1 @@
+-fwasm-exceptions -lc++-except -lc++abi-except -lunwind-except -lcompiler_rt

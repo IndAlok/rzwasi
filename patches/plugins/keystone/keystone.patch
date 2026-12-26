@@ -1,0 +1,429 @@
+diff --git a/keystone/asm_arm_ks.cpp b/keystone/asm_arm_ks.cpp
+index c1f8389..ae7f715 100644
+--- a/keystone/asm_arm_ks.cpp
++++ b/keystone/asm_arm_ks.cpp
+@@ -6,28 +6,23 @@
+ #include <keystone/arm.h>
+ #include "keystone_priv.h"
+ 
+-static int assemble(RzAsm *a, RzAsmOp *ao, const char *str) {
+-	ks_arch arch = KS_ARCH_ARM;
++static RzAsmAssembleStatus assemble(const RzAsm *a, RzAsmOp *ao, const char *str, char **error) {
+ 	ks_mode mode = KS_MODE_ARM;
+-	switch (a->bits) {
++	switch (rz_asm_get_bits(a)) {
+ 	case 16:
+ 		mode = KS_MODE_THUMB;
+ 		break;
+ 	case 32:
+ 		break;
+ 	case 64:
+-		arch = KS_ARCH_ARM64;
+-		mode = KS_MODE_LITTLE_ENDIAN;
+-		a->big_endian = false;
+-		break;
++		return keystone_assemble(a, ao, str, KS_ARCH_ARM64, KS_MODE_LITTLE_ENDIAN, error);
+ 	default:
+-		RZ_LOG_ERROR("invalid arch bits.\n");
+-		return -1;
++		return rz_asm_assemble_error(error, RZ_ASM_ASSEMBLE_UNSUPPORTED, "invalid arch bits");
+ 	}
+-	if (a->big_endian) {
++	if (rz_asm_is_big_endian_set(a)) {
+ 		mode = (ks_mode)((int)mode | KS_MODE_BIG_ENDIAN);
+ 	}
+-	return keystone_assemble(a, ao, str, arch, mode);
++	return keystone_assemble(a, ao, str, KS_ARCH_ARM, mode, error);
+ }
+ 
+ #ifdef __cplusplus
+diff --git a/keystone/asm_hexagon_ks.cpp b/keystone/asm_hexagon_ks.cpp
+index 209452c..f9b7419 100644
+--- a/keystone/asm_hexagon_ks.cpp
++++ b/keystone/asm_hexagon_ks.cpp
+@@ -6,12 +6,12 @@
+ #include <keystone/hexagon.h>
+ #include "keystone_priv.h"
+ 
+-static int assemble(RzAsm *a, RzAsmOp *ao, const char *str) {
++static RzAsmAssembleStatus assemble(const RzAsm *a, RzAsmOp *ao, const char *str, char **error) {
+ 	ks_mode mode = (ks_mode)0;
+-	if (a->big_endian) {
++	if (rz_asm_is_big_endian_set(a)) {
+ 		mode = (ks_mode)((int)mode | KS_MODE_BIG_ENDIAN);
+ 	}
+-	return keystone_assemble(a, ao, str, KS_ARCH_HEXAGON, mode);
++	return keystone_assemble(a, ao, str, KS_ARCH_HEXAGON, mode, error);
+ }
+ 
+ #ifdef __cplusplus
+diff --git a/keystone/asm_mips_ks.cpp b/keystone/asm_mips_ks.cpp
+index 7c76b42..1b8c877 100644
+--- a/keystone/asm_mips_ks.cpp
++++ b/keystone/asm_mips_ks.cpp
+@@ -6,9 +6,9 @@
+ #include <keystone/mips.h>
+ #include "keystone_priv.h"
+ 
+-static int assemble(RzAsm *a, RzAsmOp *ao, const char *str) {
++static RzAsmAssembleStatus assemble(const RzAsm *a, RzAsmOp *ao, const char *str, char **error) {
+ 	ks_mode mode;
+-	switch (a->bits) {
++	switch (rz_asm_get_bits(a)) {
+ 	case 16:
+ 		mode = KS_MODE_MICRO; // micromips mode
+ 		break;
+@@ -19,13 +19,12 @@ static int assemble(RzAsm *a, RzAsmOp *ao, const char *str) {
+ 		mode = KS_MODE_MIPS64;
+ 		break;
+ 	default:
+-		RZ_LOG_ERROR("invalid arch bits.\n");
+-		return -1;
++		return rz_asm_assemble_error(error, RZ_ASM_ASSEMBLE_UNSUPPORTED, "invalid arch bits");
+ 	}
+-	if (a->big_endian) {
++	if (rz_asm_is_big_endian_set(a)) {
+ 		mode = (ks_mode)((int)mode | KS_MODE_BIG_ENDIAN);
+ 	}
+-	return keystone_assemble(a, ao, str, KS_ARCH_MIPS, mode);
++	return keystone_assemble(a, ao, str, KS_ARCH_MIPS, mode, error);
+ }
+ 
+ #ifdef __cplusplus
+diff --git a/keystone/asm_ppc_ks.cpp b/keystone/asm_ppc_ks.cpp
+index 9219870..1128100 100644
+--- a/keystone/asm_ppc_ks.cpp
++++ b/keystone/asm_ppc_ks.cpp
+@@ -16,24 +16,23 @@ static void swap_endianness(RzAsmOp *ao) {
+ 	rz_asm_op_set_buf(ao, copy, 4);
+ }
+ 
+-static int assemble(RzAsm *a, RzAsmOp *ao, const char *str) {
++static RzAsmAssembleStatus assemble(const RzAsm *a, RzAsmOp *ao, const char *str, char **error) {
+ 	bool mnem = true;
+ 	char buffer[128] = { 0 };
+ 	size_t i, j, buffer_max = sizeof(buffer) - 1;
+ 	ks_mode mode = (ks_mode)0;
+-	switch (a->bits) {
++	switch (rz_asm_get_bits(a)) {
+ 	case 32:
+ 		mode = (ks_mode)((int)KS_MODE_PPC32 | KS_MODE_BIG_ENDIAN);
+ 		break;
+ 	case 64:
+ 		mode = (ks_mode)KS_MODE_PPC64;
+-		if (a->big_endian) {
++		if (rz_asm_is_big_endian_set(a)) {
+ 			mode = (ks_mode)((int)mode | KS_MODE_BIG_ENDIAN);
+ 		}
+ 		break;
+ 	default:
+-		RZ_LOG_ERROR("invalid arch bits.\n");
+-		return -1;
++		return rz_asm_assemble_error(error, RZ_ASM_ASSEMBLE_UNSUPPORTED, "invalid arch bits");
+ 	}
+ 
+ 	// for some reasons keystone on ppc does not accept r0, r1, etc..
+@@ -46,23 +45,24 @@ static int assemble(RzAsm *a, RzAsmOp *ao, const char *str) {
+ 		} else if (!mnem && (str[i] == 'R' || str[i] == 'r')) {
+ 			if ((IS_WHITESPACE(str[i - 1]) || str[i - 1] == '(' || str[i - 1] == ',')) {
+ 				int reg;
+-				sscanf(str + i, str[i] == 'R' ? "R%d" : "r%d", &reg);
+-				j += snprintf(buffer + j, buffer_max - j, "0x%02x", reg);
+-				i += reg > 9 ? 3 : 2; // R10-R31 : R0-R9
+-				continue;
++				if (sscanf(str + i, str[i] == 'R' ? "R%d" : "r%d", &reg) == 1) {
++					j += snprintf(buffer + j, buffer_max - j, "0x%02x", reg);
++					i += reg > 9 ? 3 : 2; // R10-R31 : R0-R9
++					continue;
++				}
+ 			}
+ 		}
+ 		buffer[j] = str[i];
+ 		i++;
+ 		j++;
+ 	}
+-	int size = keystone_assemble(a, ao, buffer, KS_ARCH_PPC, mode);
+-	if (size > 0 && !a->big_endian && a->bits == 32) {
++	RzAsmAssembleStatus status = keystone_assemble(a, ao, buffer, KS_ARCH_PPC, mode, error);
++	if (status == RZ_ASM_ASSEMBLE_OK && !rz_asm_is_big_endian_set(a) && rz_asm_get_bits(a) == 32) {
+ 		// keystone does not support LE on ppc when 32 bit is set.
+ 		// so we manually swap the 4 bytes.
+ 		swap_endianness(ao);
+ 	}
+-	return size;
++	return status;
+ }
+ 
+ #ifdef __cplusplus
+diff --git a/keystone/asm_sparc_ks.cpp b/keystone/asm_sparc_ks.cpp
+index 687671d..ca44ae8 100644
+--- a/keystone/asm_sparc_ks.cpp
++++ b/keystone/asm_sparc_ks.cpp
+@@ -6,9 +6,9 @@
+ #include <keystone/sparc.h>
+ #include "keystone_priv.h"
+ 
+-static int assemble(RzAsm *a, RzAsmOp *ao, const char *str) {
++static RzAsmAssembleStatus assemble(const RzAsm *a, RzAsmOp *ao, const char *str, char **error) {
+ 	ks_mode mode = (ks_mode)0;
+-	switch (a->bits) {
++	switch (rz_asm_get_bits(a)) {
+ 	case 32:
+ 		mode = KS_MODE_SPARC32;
+ 		break;
+@@ -16,14 +16,13 @@ static int assemble(RzAsm *a, RzAsmOp *ao, const char *str) {
+ 		mode = KS_MODE_SPARC64;
+ 		break;
+ 	default:
+-		RZ_LOG_ERROR("invalid arch bits.\n");
+-		return -1;
++		return rz_asm_assemble_error(error, RZ_ASM_ASSEMBLE_UNSUPPORTED, "invalid arch bits");
+ 	}
+-	if (a->big_endian || a->bits == 64) {
++	if (rz_asm_is_big_endian_set(a) || rz_asm_get_bits(a) == 64) {
+ 		// sparc64 is only BE
+ 		mode = (ks_mode)((int)mode | KS_MODE_BIG_ENDIAN);
+ 	}
+-	return keystone_assemble(a, ao, str, KS_ARCH_SPARC, mode);
++	return keystone_assemble(a, ao, str, KS_ARCH_SPARC, mode, error);
+ }
+ 
+ #ifdef __cplusplus
+diff --git a/keystone/asm_sysz_ks.cpp b/keystone/asm_sysz_ks.cpp
+index 7fe1348..d2dbea1 100644
+--- a/keystone/asm_sysz_ks.cpp
++++ b/keystone/asm_sysz_ks.cpp
+@@ -6,9 +6,9 @@
+ #include <keystone/systemz.h>
+ #include "keystone_priv.h"
+ 
+-static int assemble(RzAsm *a, RzAsmOp *ao, const char *str) {
++static RzAsmAssembleStatus assemble(const RzAsm *a, RzAsmOp *ao, const char *str, char **error) {
+ 	// systemz is only BE
+-	return keystone_assemble(a, ao, str, KS_ARCH_SYSTEMZ, KS_MODE_BIG_ENDIAN);
++	return keystone_assemble(a, ao, str, KS_ARCH_SYSTEMZ, KS_MODE_BIG_ENDIAN, error);
+ }
+ 
+ #ifdef __cplusplus
+@@ -23,7 +23,7 @@ RzAsmPlugin rz_asm_plugin_sysz_ks = {
+ 	.cpus = nullptr,
+ 	.desc = "SystemZ keystone assembler (S390X)",
+ 	.license = "GPL",
+-	.bits = 32,
++	.bits = 32 | 64,
+ 	.endian = RZ_SYS_ENDIAN_LITTLE | RZ_SYS_ENDIAN_BIG,
+ 	.init = nullptr,
+ 	.fini = nullptr,
+diff --git a/keystone/asm_x86_ks.cpp b/keystone/asm_x86_ks.cpp
+index 10162cb..ed0a5a7 100644
+--- a/keystone/asm_x86_ks.cpp
++++ b/keystone/asm_x86_ks.cpp
+@@ -6,9 +6,9 @@
+ #include <keystone/x86.h>
+ #include "keystone_priv.h"
+ 
+-static int assemble(RzAsm *a, RzAsmOp *ao, const char *str) {
++static RzAsmAssembleStatus assemble(const RzAsm *a, RzAsmOp *ao, const char *str, char **error) {
+ 	ks_mode mode = (ks_mode)0;
+-	switch (a->bits) {
++	switch (rz_asm_get_bits(a)) {
+ 	case 16:
+ 		mode = KS_MODE_16;
+ 		break;
+@@ -19,10 +19,9 @@ static int assemble(RzAsm *a, RzAsmOp *ao, const char *str) {
+ 		mode = KS_MODE_64;
+ 		break;
+ 	default:
+-		RZ_LOG_ERROR("invalid arch bits.\n");
+-		return -1;
++		return rz_asm_assemble_error(error, RZ_ASM_ASSEMBLE_UNSUPPORTED, "invalid arch bits");
+ 	}
+-	return keystone_assemble(a, ao, str, KS_ARCH_X86, mode);
++	return keystone_assemble(a, ao, str, KS_ARCH_X86, mode, error);
+ }
+ 
+ #ifdef __cplusplus
+diff --git a/keystone/keystone.cpp b/keystone/keystone.cpp
+index 78f57a4..4338b9a 100644
+--- a/keystone/keystone.cpp
++++ b/keystone/keystone.cpp
+@@ -3,46 +3,79 @@
+ #include <rz_asm.h>
+ #include <rz_lib.h>
+ #include <keystone/keystone.h>
++#include "keystone_priv.h"
+ 
+-RZ_IPI int keystone_assemble(RzAsm *a, RzAsmOp *ao, const char *str, ks_arch arch, ks_mode mode) {
++// some mistakes end without an error of keystone and without bytes, a name that is not known too
++#define NO_BYTES "ks_asm: (%s) this is no instruction, or a name in it is not known"
++
++#ifdef __EMSCRIPTEN__
++#include <rzweb_programs.h>
++
++// keystone is a program of its own here, see keystone_program.cpp.
++RZ_IPI RzAsmAssembleStatus keystone_assemble(const RzAsm *a, RzAsmOp *ao, const char *str, ks_arch arch, ks_mode mode, char **error) {
++	const ut64 values[] = { (ut64)arch, (ut64)mode, rz_asm_get_syntax(a) == RZ_ASM_SYNTAX_ATT ? KS_OPT_SYNTAX_ATT : KS_OPT_SYNTAX_NASM, rz_asm_get_pc(a) };
++	char numbers[RZ_ARRAY_SIZE(values)][32];
++	const char *words[RZ_ARRAY_SIZE(values)];
++	for (size_t i = 0; i < RZ_ARRAY_SIZE(values); i++) {
++		snprintf(numbers[i], sizeof(numbers[i]), "0x%" PFMT64x, values[i]);
++		words[i] = numbers[i];
++	}
++	ut8 *bytes;
++	char *reason;
++	size_t size;
++	const int code = rzweb_program_run("keystone", RZ_ARRAY_SIZE(words), words, (const ut8 *)str, strlen(str), &bytes, &size, &reason);
++	RzAsmAssembleStatus status = RZ_ASM_ASSEMBLE_OK;
++	if (code == 0 && !size) {
++		status = rz_asm_assemble_error(error, RZ_ASM_ASSEMBLE_INVALID_INSTRUCTION, NO_BYTES, str);
++	} else if (code == 0) {
++		rz_asm_op_set_buf(ao, bytes, size);
++		ao->size = size;
++	} else if (code == 1) {
++		status = rz_asm_assemble_error(error, RZ_ASM_ASSEMBLE_INVALID_INSTRUCTION, "ks_asm: (%s) %s", str, reason);
++	} else if (code == 2) {
++		status = rz_asm_assemble_error(error, RZ_ASM_ASSEMBLE_UNSUPPORTED, "Cannot initialize keystone %s", reason);
++	} else {
++		status = rz_asm_assemble_error(error, RZ_ASM_ASSEMBLE_EXTERNAL_FAILURE, "keystone cannot be used: %s", rz_str_get(reason));
++	}
++	free(bytes);
++	free(reason);
++	return status;
++}
++#else
++RZ_IPI RzAsmAssembleStatus keystone_assemble(const RzAsm *a, RzAsmOp *ao, const char *str, ks_arch arch, ks_mode mode, char **error) {
+ 	ks_err err = KS_ERR_ARCH;
+ 	size_t count, size;
+ 	ut8 *insn = nullptr;
+ 	ks_engine *ks = nullptr;
+ 
+ 	if (!ks_arch_supported(arch)) {
+-		return -1;
++		return RZ_ASM_ASSEMBLE_UNSUPPORTED;
+ 	}
+ 
+ 	err = ks_open(arch, mode, &ks);
+ 	if (err != KS_ERR_OK || !ks) {
+-		RZ_LOG_ERROR("Cannot initialize keystone %s\n", ks_strerror(err));
+ 		if (ks) {
+ 			ks_close(ks);
+ 		}
+-		return -1;
++		return rz_asm_assemble_error(error, RZ_ASM_ASSEMBLE_UNSUPPORTED, "Cannot initialize keystone %s", ks_strerror(err));
+ 	}
+ 
+-	if (a->syntax == RZ_ASM_SYNTAX_ATT) {
++	if (rz_asm_get_syntax(a) == RZ_ASM_SYNTAX_ATT) {
+ 		ks_option(ks, KS_OPT_SYNTAX, KS_OPT_SYNTAX_ATT);
+ 	} else {
+ 		ks_option(ks, KS_OPT_SYNTAX, KS_OPT_SYNTAX_NASM);
+ 	}
+-	int rc = ks_asm(ks, str, a->pc, &insn, &size, &count);
+-	if (rc) {
+-		RZ_LOG_ERROR("ks_asm: (%s) %s\n", str, ks_strerror((ks_err)ks_errno(ks)));
+-		ks_free(insn);
+-		if (ks) {
+-			ks_close(ks);
+-			ks = nullptr;
+-		}
+-		return -1;
++	RzAsmAssembleStatus status = RZ_ASM_ASSEMBLE_OK;
++	if (ks_asm(ks, str, rz_asm_get_pc(a), &insn, &size, &count)) {
++		status = rz_asm_assemble_error(error, RZ_ASM_ASSEMBLE_INVALID_INSTRUCTION, "ks_asm: (%s) %s", str, ks_strerror(ks_errno(ks)));
++	} else if (!size) {
++		status = rz_asm_assemble_error(error, RZ_ASM_ASSEMBLE_INVALID_INSTRUCTION, NO_BYTES, str);
++	} else {
++		rz_asm_op_set_buf(ao, insn, size);
++		ao->size = size;
+ 	}
+-	rz_asm_op_set_buf(ao, insn, size);
+ 	ks_free(insn);
+-	if (ks) {
+-		ks_close(ks);
+-		ks = nullptr;
+-	}
+-	return size;
++	ks_close(ks);
++	return status;
+ }
++#endif
+diff --git a/keystone/keystone_priv.h b/keystone/keystone_priv.h
+index 3b8970c..aac2618 100644
+--- a/keystone/keystone_priv.h
++++ b/keystone/keystone_priv.h
+@@ -4,6 +4,6 @@
+ #include <rz_types.h>
+ #include <rz_asm.h>
+ 
+-RZ_IPI int keystone_assemble(RzAsm *a, RzAsmOp *ao, const char *str, ks_arch arch, ks_mode mode);
++RZ_IPI RzAsmAssembleStatus keystone_assemble(const RzAsm *a, RzAsmOp *ao, const char *str, ks_arch arch, ks_mode mode, char **error);
+ 
+ #endif
+\ No newline at end of file
+diff --git a/keystone/keystone_program.cpp b/keystone/keystone_program.cpp
+new file mode 100644
+index 0000000..194a80f
+--- /dev/null
++++ b/keystone/keystone_program.cpp
+@@ -0,0 +1,61 @@
++// SPDX-License-Identifier: GPL-2.0-only
++// keystone as a program: keystone <arch> <mode> <syntax> <address>, the text comes in, the bytes go out.
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <keystone/keystone.h>
++#include <wasi/api.h>
++
++static bool put(int to, const void *data, size_t size) {
++	__wasi_ciovec_t part = { (const uint8_t *)data, size };
++	__wasi_size_t done;
++	return !__wasi_fd_write(to, &part, 1, &done);
++}
++
++static int fail(const char *text) {
++	put(2, text, strlen(text));
++	return 1;
++}
++
++extern "C" __attribute__((export_name("run"))) int run() {
++	size_t count, size;
++	__wasi_args_sizes_get(&count, &size);
++	std::string space(size, 0);
++	uint8_t *words[8] = {};
++	if (count != 5) {
++		return fail("keystone <arch> <mode> <syntax> <address>");
++	}
++	__wasi_args_get(words, (uint8_t *)space.data());
++	std::string text;
++	for (uint8_t block[4096];;) {
++		__wasi_iovec_t part = { block, sizeof(block) };
++		__wasi_size_t done;
++		if (__wasi_fd_read(0, &part, 1, &done) || !done) {
++			break;
++		}
++		text.append((char *)block, done);
++	}
++	const auto number = [&](int at) { return strtoull((char *)words[at], nullptr, 0); };
++	ks_engine *ks = nullptr;
++	const ks_arch arch = (ks_arch)number(1);
++	if (!ks_arch_supported(arch)) {
++		return 3;
++	}
++	ks_err err = ks_open(arch, (int)number(2), &ks);
++	if (err != KS_ERR_OK || !ks) {
++		fail(ks_strerror(err));
++		return 2;
++	}
++	ks_option(ks, KS_OPT_SYNTAX, number(3));
++	unsigned char *bytes = nullptr;
++	int code = 0;
++	if (ks_asm(ks, text.c_str(), number(4), &bytes, &size, &count)) {
++		code = fail(ks_strerror(ks_errno(ks)));
++	} else {
++		put(1, bytes, size);
++	}
++	ks_free(bytes);
++	ks_close(ks);
++	return code;
++}
