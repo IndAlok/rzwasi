@@ -1,5 +1,5 @@
 """Verify distribution contents before publishing a runtime or its ZIP."""
-from package_runtime import DATA, DATA_SECTION, LICENSES, TOOL_DATA, abi_manifest, build_inputs
+from package_runtime import DATA, DATA_SECTION, LATER, LATER_FOLDER, LATER_START, LICENSES, TOOL_DATA, abi_manifest, build_inputs
 import base64
 import gzip
 import hashlib
@@ -24,6 +24,11 @@ PINS = {(Path(__file__).parent / 'VERSION').read_text().strip(): {
 WASM_TYPES = {'i32': 0x7f, 'utf8': 0x7f, 'bytes': 0x7f, 'f64': 0x7c}
 # older packages carry the data as base64 in the script.
 PACK_START = 'var Module = typeof Module !== "undefined" ? Module : {};\n(function (module, files) {'
+
+
+def later_files(manifest):
+    """places of the files that rizin reads when it needs them. packages from before have none."""
+    return sorted({f"{LATER_FOLDER}/{entry['sha256']}" for entry in manifest.get('later', {}).values()})
 
 
 def leb(data, position):
@@ -123,8 +128,8 @@ def read_section(module, tool):
     data = found[0]
     position = 4 + int.from_bytes(data[:4], 'little')
     files = {}
-    for name, size in json.loads(data[4:position]):
-        files[name] = data[position:position + size]
+    for name, size, *later in json.loads(data[4:position]):
+        files[name] = (data[position:position + size], *later) if later else data[position:position + size]
         position += size
     if position != len(data):
         raise ValueError(f'damaged database pack: {tool}')
@@ -249,7 +254,21 @@ def verify(read, native_data=None, check_sources=False, pinned=True):
             contents[tool] = (read_section if section else read_pack)(data, tool)
         elif tool in packs and section and f'"{section}"'.encode() not in data[:4096]:
             raise ValueError(f'script does not mount its data: {tool}')
+    later = manifest.get('later', {})
+    if check_sources and not later:
+        raise ValueError('signatures missing')
+    for path, entry in later.items():
+        if not re.fullmatch('[0-9a-f]{64}', entry['sha256']):
+            raise ValueError(f'invalid digest: {path}')
+        content = read(f"{LATER_FOLDER}/{entry['sha256']}")
+        if len(content) != entry['bytes'] or hashlib.sha256(content).hexdigest() != entry['sha256']:
+            raise ValueError(f'asset mismatch: {path}')
+        for tool, found in contents.items():
+            if found.get(path) == (content[:LATER_START], entry['sha256'], entry['bytes']):
+                found[path] = content
     files = contents.get('rizin', {})
+    if wrong := [path for path, content in files.items() if isinstance(content, tuple) or (path.split('/')[0] == LATER) != (path in later)]:
+        raise ValueError(f'invalid entry: {wrong[0]}')
     for path, content in files.items():
         if path.split('/')[0] not in DATA or '\\' in path or set(path.split('/')) & {'', '.', '..'}:
             raise ValueError(f'invalid database path: {path}')
@@ -266,7 +285,7 @@ def verify(read, native_data=None, check_sources=False, pinned=True):
             raise ValueError(f'database inventory mismatch: {tool}')
     if native_data is not None:
         compare_data(files, native_data, packs['rizin'])
-    print(f"verified {version} {manifest['variant']}, {len(ASSETS)} assets, {len(files)} databases")
+    print(f"verified {version} {manifest['variant']}, {len(ASSETS)} assets, {len(files)} databases, {len(later)} of them for later")
     try:
         packed = read(INVENTORY)
     except (KeyError, FileNotFoundError):
@@ -300,17 +319,19 @@ def compare_builds(first, second):
         raise ValueError('expected two distinct build directories')
     for root in (first, second):
         verify(lambda name: (root / name).read_bytes())
+    names = FILES + later_files(json.loads((first / 'manifest.json').read_bytes()))
     changed = [name for name in FILES if not equal(name)]
     if changed:
         raise ValueError('build outputs differ: ' + ', '.join(changed))
-    print(f'matched all {len(FILES)} packaged files across two builds')
+    print(f'matched all {len(names)} packaged files across two builds')
 
 
 def verify_archive(path):
     with ZipFile(path) as release:
-        collected = 'licenses' in json.loads(release.read('manifest.json'))
+        manifest = json.loads(release.read('manifest.json'))
         names = release.namelist()
-        if sorted(names) != sorted([name for name in FILES if collected or name != LICENSES] + [INVENTORY] * (INVENTORY in names)):
+        if sorted(names) != sorted([name for name in FILES if 'licenses' in manifest or name != LICENSES]
+                                   + later_files(manifest) + [INVENTORY] * (INVENTORY in names)):
             raise ValueError('unexpected or duplicate runtime ZIP entries')
         verify(release.read)
 
@@ -322,7 +343,8 @@ def archive(dist, target):
         staging = Path(temp.name)
     try:
         with ZipFile(staging, 'w', ZIP_DEFLATED) as output:
-            for name in FILES + [INVENTORY] * (dist / INVENTORY).exists():
+            later = later_files(json.loads((dist / 'manifest.json').read_bytes()))
+            for name in FILES + later + [INVENTORY] * (dist / INVENTORY).exists():
                 add_file(output, dist / name, name)
         verify_archive(staging)
         staging.chmod(0o644)
