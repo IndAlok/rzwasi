@@ -1,0 +1,57 @@
+diff --git a/src/plugin_analysis.c b/src/plugin_analysis.c
+index 1d53b8b..0992a08 100644
+--- a/src/plugin_analysis.c
++++ b/src/plugin_analysis.c
+@@ -14,11 +14,19 @@ static int analysis_op_mc7(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, co
+ 	if (read > 0) {
+ 		op->size = read;
+ 		if (instr.jump != UT64_MAX) {
+-			op->type = RZ_ANALYSIS_OP_TYPE_CJMP;
+ 			op->jump = instr.jump;
+-			op->fail = addr + op->size;
++			if (data[0] == 0x70 && data[1] == 0x0B) { // JU
++				op->type = RZ_ANALYSIS_OP_TYPE_JMP;
++			} else {
++				op->type = RZ_ANALYSIS_OP_TYPE_CJMP;
++				op->fail = addr + op->size;
++			}
++		}
++		if (instr.is_return) {
++			// only BEC goes on when its condition is false
++			op->type = data[0] == 0x05 ? RZ_ANALYSIS_OP_TYPE_CRET : RZ_ANALYSIS_OP_TYPE_RET;
++			op->eob = op->type == RZ_ANALYSIS_OP_TYPE_RET;
+ 		}
+-		op->eob = instr.is_return;
+ 	}
+ 	return op->size;
+ }
+diff --git a/src/simatic.c b/src/simatic.c
+index dabc221..14b87e7 100644
+--- a/src/simatic.c
++++ b/src/simatic.c
+@@ -475,7 +475,8 @@ static int s7_decode_bitlogic_mem(const char *zero_op, bool_t zero_op_value, con
+ static int s7_decode_jump(const char *op, ut64_t addr, const ut8_t *buffer, const ut64_t size, S7Instr *instr) {
+ 	if (size > 2) {
+ 		st16_t N = (st16_t)s7_ut16(buffer + 1);
+-		addr += N;
++		// the distance is counted in words
++		addr += (st64_t)N * 2;
+ 		instr->jump = addr;
+ 		s7_instr(instr, "%s 0x%" PFMT64x, op, addr);
+ 		return 4;
+@@ -2007,13 +2008,8 @@ int simatic_s7_decode_instruction(const ut8_t *buffer, const ut64_t size, const
+ 		return s7_decode_byte("T", "MB ", buffer + 1, size - 1, instr);
+ 	case 0x0C:
+ 		return s7_decode_byte("LC", "T ", buffer + 1, size - 1, instr);
+-	case 0x10: {
+-		int ret = s7_decode_byte("BLD", "", buffer + 1, size - 1, instr);
+-		if (ret > 0) {
+-			instr->is_return = true;
+-		}
+-		return ret;
+-	}
++	case 0x10:
++		return s7_decode_byte("BLD", "", buffer + 1, size - 1, instr);
+ 	case 0x11:
+ 		return s7_decode_byte("INC", "", buffer + 1, size - 1, instr);
+ 	case 0x12:
