@@ -1,6 +1,7 @@
 // one check for each engine patch in patches/series, and for the session api. each fails on a runtime built without it.
 const { strict: assert } = require('node:assert');
-const { execFile, execFileSync } = require('node:child_process');
+const { execFile, execFileSync, spawnSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const { dirname, join, resolve } = require('node:path');
 const { constants, deflateRawSync, inflateRawSync } = require('node:zlib');
@@ -20,6 +21,7 @@ function engine(mod) {
   return {
     fs: mod.FS,
     own: () => mod.ownPlugins,
+    linked: () => mod.linkedPlugins,
     heap: () => mod.HEAPU8.length,
     // the memory at address 0 can be read and is zero, so reading through a null pointer goes unnoticed. 255 makes it trap.
     null(value) { mod.HEAPU8.fill(value, 0, 16); },
@@ -274,6 +276,26 @@ function lua(levels) {
   const start = [...Array(9).fill(0), 0, 2, 2, ...word(1), ...word(0x800026), ...word(0), ...word(0)];
   return Uint8Array.from([0x1b, 0x4c, 0x75, 0x61, 0x53, 0, 0x19, 0x93, 13, 10, 0x1a, 10, 4, 8, 4, 8, 8, 0x78, 0x56, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0x28, 0x77, 0x40, 1, ...times(levels, () => [...start, ...word(1)]), ...start, ...word(0), ...Array((levels + 1) * 12).fill(0)]);
+}
+
+// python 3.13: two functions with the same constants, a closure over two variables, and one more function.
+const sharedPython = Buffer.from(
+  '8w0NCgEAAACSrg9WYiwifuMAAAAAAAAAAAAAAAABAAAAAAAAAPMcAAAAlQBTABoAcgBTARoAcgFTAhoAcgJTAxoAcgNnBCkFYwEAAAAAAAAAAAAAAAQAAAADAAAA8xQAAACVAFUAUwEtBQAAUwJTA1MENAQkAKkF' +
+  'TmcAAAAAAAD4Py5sBQAAACMB3huvJjwrNBJsAwAAAAByC1QEAKkAqQHaAXhzAQAAACDaCXNoYXJlZC5wedoFc2NhbGVyCAAAAAEAAADzFgAAAIAA2AsMiHOJN5BD0BkusArQCzrQBDrzAAAAAGMBAAAAAAAAAAAA' +
+  'AAAEAAAAAwAAAPMUAAAAlQBVAFMBLQUAAFMCUwNTBDQEJAByAwAAAHIEAAAAcgUAAABzAQAAACByBwAAANoFYWdhaW5yDAAAAAUAAAByCQAAAHIKAAAAYwIAAAAAAAAAAAAAAAIAAAADAAAA8xgAAABeAF4BlQBV' +
+  'AFUBNAJTARoAaghuAlUCJAApAk5jAQAAAAAAAAAAAAAABAAAABMAAADzFgAAAD4ClQBUAVQCVQBTATsAAABTAjQEJAApA06+AgAAANoDb25l2gN0d2/5AAAAAAAAAAAAAAAAAAAEQHIEAAAAKQPaAWPaAWHaAWJz' +
+  'AwAAACCAgHIHAAAA2gVpbm5lctoUb3V0ZXIuPGxvY2Fscz4uaW5uZXIKAAAAcxcAAAD4gADYDxCQIZBRmC7RFSioJNAPLtAILnIKAAAAcgQAAAApA3IUAAAAchUAAAByFgAAAHMDAAAAYGAgcgcAAADaBW91dGVy' +
+  'chgAAAAJAAAAcw8AAAD5gAD2AgEFL/AGAAwRgExyCgAAAGMBAAAAAAAAAAAAAAAEAAAAAwAAAPMUAAAAlQBVAFMBOwAAAFMCUwNTBDQEJAApBU5yDwAAAHISAAAA9AIAAADDqXMCAAAAAAFyBAAAACkB2gFkcwEA' +
+  'AAAgcgcAAADaBGxhc3RyHAAAABAAAABzFgAAAIAA2AsMkA7RCx6gBKBkqEfQCzPQBDNyCgAAAE4pBHIIAAAAcgwAAAByGAAAAHIcAAAAcgQAAAByCgAAAHIHAAAA2gg8bW9kdWxlPnIdAAAAAQAAAHMZAAAA8AMB' +
+  'AQHyAgEBO/IIAQE78ggEARHzDgEBNHIKAAAA',
+  'base64');
+
+// python 3.8: one function for each entry of `functions`, all in the constants of the module. a number stands for the function with that index.
+function linkedPython(functions) {
+  const name = (flag) => [0x7a | flag, 1, 0x66];
+  const code = (constants, flag) => [0x63 | flag, ...Array(24).fill(0), 0x73, ...word(2), 0x53, 0, ...constants, ...times(4, () => [0x29, 0]), ...name(0), ...name(0), ...word(1), 0x73, ...word(0)];
+  const all = functions.map((constants) => code([0x28, ...word(constants.length), ...constants.flatMap((index) => [0x72, ...word(index)])], 0x80));
+  return Uint8Array.from([0x55, 13, 13, 10, ...Array(12).fill(0), ...code([0x28, ...word(all.length), ...all.flat()], 0)]);
 }
 
 // compiled python 3.8 with tuples inside each other as constant.
@@ -1476,6 +1498,11 @@ const checks = {
     }
     rz.text('wc-*; e io.cache=false; /Rg');
     assert.equal(rz.text('e io.cache').trim(), 'false');
+    // mov byte [rdi], 77; add byte [rdi], 1; ret. the second gadget begins behind the first write.
+    rz.raw('/kept', Uint8Array.from([0xc6, 7, 77, 0x80, 7, 1, 0xc3, ...Array(57).fill(0)]), 'x86', 64, '0x1000');
+    const written = address => rz.text(`/Rg ${address}`).match(/Initial Value: \w+ New Value: \w+/g);
+    assert.deepEqual(written('0x1000'), ['Initial Value: 0xff New Value: 0x4d', 'Initial Value: 0x4d New Value: 0x4e'], 'an instruction reads what the one before it wrote');
+    assert.deepEqual(written('0x1003'), ['Initial Value: 0xff New Value: 0x0'], 'a gadget reads nothing that another one wrote');
     // struct a { virtual int f(int) { return 1; } };
     // struct b : a { int f(int x) override { return x; } };
     // int g(int n) { b m; a *p = &m; return p->f(n); }
@@ -1733,7 +1760,7 @@ const checks = {
     assert.deepEqual(places('/z "|aaaa" e'), places('/z aaaa e'));
     assert.equal(places('/z aaaa e').length, 3);
 
-    for (const name of ['pascal __$_$_', 'c++ _222222222222222222222222222222222222222', `c++ _D2st__${'3'.repeat(64)}ZN`]) {
+    for (const name of ['pascal __$_$_', 'c++ _222222222222222222222222222222222222222', `c++ _D2st__${'3'.repeat(64)}ZN`, 'c++ foo__FiiN2999999999_0']) {
       rz.run(`iD ${name}`);
       works(name);
     }
@@ -1768,12 +1795,38 @@ const checks = {
     rz.run('/m /rules');
     rz.null(0);
     works('a strength without a pattern');
+    // a number of the rules that is nothing in the size of the type, and the smallest number by -1.
+    write('/rules', '0 ubeshort/65536 x divided\n0 ubyte%256 x divided\n0 bequad/0xffffffffffffffff x turned\n');
+    rz.open('/numbers', Uint8Array.from([0x80, 0, 0, 0, 0, 0, 0, 0, 0, 1]));
+    assert.match(rz.text('/m /rules @ 0'), /turned/);
+    works('a division by nothing');
     // each argument is a function that takes the one before it eight times.
     const doubled = `?f@@YAXP6AX${'H'.repeat(8)}@Z${times(9, (level) => [`P6AX${String(level).repeat(8)}@Z`]).join('')}@Z`;
     const before = Date.now();
     assert.equal(rz.run(`iD msvc "${doubled}"`).text.trim(), doubled);
     assert.ok(Date.now() - before < 10000, 'a name that doubles takes too long');
     assert.match(rz.text('iD msvc "?f@@YAXP6AXHH@ZP6AX00@Z@Z"'), /^void __cdecl f\(void \(__cdecl \*\)\(int, int\), /);
+    // a count of drivers or pages that no file can hold.
+    for (const name of ['drivers', 'pages']) {
+      rz.open('/crash.dmp', known(`bin/crash-${name}-without-an-end`));
+      works(`${name} without an end`);
+    }
+    // each page of a dump lies at its address, the bits of the last ones do not fill a byte.
+    const crash = (kind, words, at, start) => {
+      const file = Buffer.alloc(start + 4 * 0x1000);
+      file.write('PAGEDU64');
+      file.writeUInt32LE(0x8664, 0x30);
+      file.writeUInt32LE(kind, 0xf98);
+      words.forEach((word, index) => file.writeBigUInt64LE(BigInt(word), at + 8 * index));
+      for (let page = 0; page < 4; page++) file.fill(page + 1, start + page * 0x1000, start + (page + 1) * 0x1000);
+      return file;
+    };
+    const bitmap = crash(6, [0x3000, 4, 10, 0b1100000110], 0x2020, 0x3000);
+    bitmap.write('SDMPDUMP', 0x2000);
+    for (const file of [crash(1, [2, 4, 1, 2, 8, 2], 0x88, 0x2000), bitmap]) {
+      rz.open('/whole.dmp', file);
+      assert.deepEqual(['0x1000', '0x2fff', '0x8000', '0x9fff'].map((place) => rz.text(`p8 1 @ ${place}`).trim()), ['01', '02', '03', '04']);
+    }
     // a function of a project without a name.
     rz.open('/tiny', readFileSync(sample));
     rz.text('af @ main');
@@ -1796,7 +1849,7 @@ const checks = {
     for (const command of [...lengths.map((name) => `${name} 64`), `cx ${'.'.repeat(128)}`]) {
       assert.equal(sized(16, command), sized(1024, command), command);
     }
-    for (const command of ['pc -1', 'pu 0x7fffffff', 'pxe 0x7fffffff']) assert.match(rz.log(command), /Size exceeds max size/, command);
+    for (const command of ['pc -1', 'pu 0x7fffffff', 'pxe 0x7fffffff', 'pB 3000000000', 'pB -3000000000']) assert.match(rz.log(command), /Size exceeds max size/, command);
     for (const command of ['wox 9', 'pox 9', 'wm 9', 'aex 9']) {
       assert.match(rz.log(command), /Cannot convert '9' to hex data/, command);
     }
@@ -1839,7 +1892,7 @@ const checks = {
     assert.match(sh('mov r1, r2'), /^[0-9a-f]{4}\n$/);
     assert.equal(sh(`mov r1,${' '.repeat(300)}r2`), sh('mov r1, r2'));
     // enough steps for more than five questions, few enough to end without an answer to them.
-    for (const command of ['pxe 0x100000', 'pxa 0x100000', 'pCx 0x4000', 'Cd 1 0x100000', 'Cd- 1 0x100000', '%s 0 0x100000 1', 'pDt 0x10000', 'pds 0x10000', 'pdj 0x10000', '/o 0x10000', 'sleep 5', '100000echo a', 'pf 4096xxxx']) {
+    for (const command of ['pxe 0x100000', 'pxa 0x100000', 'pCx 0x4000', 'Cd 1 0x100000', 'Cd- 1 0x100000', '%s 0 0x100000 1', 'pDt 0x10000', 'pds 0x10000', 'pdj 0x10000', '/o 0x10000', '/p 0x10 @e:search.in=range,search.from=0,search.to=0x1000000', 'ccd entry0 @!0x100000', 'pxj 0x400000', 'sleep 5', '100000echo a', 'pf 4096xxxx']) {
       const start = Date.now();
       let asked = 0;
       rz.stop(() => ++asked >= 5);
@@ -1857,7 +1910,55 @@ const checks = {
     const file = join(__dirname, 'fuzz/found/bin/omf-checksum');
     const found = execFileSync(process.execPath, [join(__dirname, 'run-tool.cjs'), directory, 'rz-find', file, '--', '-X', '-x', readFileSync(file).subarray(-4).toString('hex'), '/input/0']);
     assert.equal(found.toString().match(/^.*0x[0-9a-f]{8}/gm).length, 1);
+    // no blocks and a negative number of rounds never ended.
+    for (const [tool, args, reason] of [['rz-find', ['-n', '-b', '0', '-x', '90'], /must be above 0, not '0'/], ['rz-hash', ['-i', '-1', '-a', 'md5'], /argument must be > 0/]]) {
+      const { status, stderr } = spawnSync(process.execPath, [join(__dirname, 'run-tool.cjs'), directory, tool, file, '--', ...args, '/input/0'], { timeout: 20000 });
+      assert.equal(status, 1, tool);
+      assert.match(stderr.toString(), reason);
+    }
     assert.match(rz.text('p8 1 @ entry0').trim(), /^[0-9a-f]{2}$/);
+    // the second side was disassembled at the place of the first, and wide columns were padded behind their buffer.
+    rz.open('/jumps', Buffer.concat([Buffer.alloc(32, 0x90), Buffer.from('4889e5eb02', 'hex'), Buffer.alloc(32, 0x90)]));
+    for (const setting of ['asm.arch=x86', 'asm.bits=64', 'hex.cols=100']) rz.run(`e ${setting}`);
+    assert.match(rz.text('ccd 0x20 @ 0!0x10'), /nop {190,}! 0x0+23  jmp 0x27\n/);
+    // this pattern reads to the end of the file from each of its places.
+    rz.open('/letters', Buffer.concat([Buffer.alloc(300000, 'a'), Buffer.from('xb')]));
+    rz.text('e io.va=false; e str.encoding=utf8');
+    const begin = Date.now();
+    let asked = 0;
+    rz.stop(() => ++asked >= 5);
+    rz.run('/z "(?:|a*b)" e');
+    rz.stop();
+    assert.ok(asked >= 5 && Date.now() - begin < 4000, `a pattern asked ${asked} times in ${Date.now() - begin} ms`);
+    assert.match(rz.text('/z "ax" e'), /^0x0+493df /m);
+  },
+  'python-constants'(rz) {
+    rz.open('/shared.pyc', sharedPython);
+    const functions = () => rz.text('is~FUNC').trim().split('\n').map((line) => line.trim().split(/ +/)).map((row) => [row[1], row.at(-1)]);
+    assert.deepEqual(functions().map(([, name]) => name.replace('<module>', 'module')), ['module', 'module.scale', 'module.again', 'module.outer', 'module.outer.inner', 'module.last']);
+    // the operands python itself gives.
+    const operands = (index) => rz.text(`pi 12 @ ${functions()[index][0]}`).split('\n').filter((line) => /^LOAD_(CONST|DEREF)/.test(line)).map((line) => line.split(/ +/)[1]);
+    assert.deepEqual(operands(1).slice(0, 3), ['1.5', 'Ellipsis', '0x123456789abcdef0123']);
+    assert.deepEqual(operands(2), operands(1));
+    assert.deepEqual(operands(4), ['a', 'b', '(one,two)', '0+2.5j']);
+    assert.deepEqual(operands(5).slice(0, 3), ['(one,two)', '0+2.5j', "'\u00e9'"]);
+    assert.doesNotMatch(rz.log('o /shared.pyc'), /not implemented|Undefined type/);
+    // python 2.7: the name of a function that calls itself is a reference to the text among its names.
+    const old = (names, name, constants) => [0x63, ...Array(16).fill(0), 0x73, ...word(1), 0x53, ...constants, ...names, ...times(3, () => [0x28, ...word(0)]), 0x73, ...word(1), 0x61, ...name, ...word(1), 0x73, ...word(0)];
+    const text = (value) => [0x74, ...word(value.length), ...Buffer.from(value)];
+    rz.open('/old.pyc', Uint8Array.from([3, 0xf3, 13, 10, ...word(0), ...old([0x28, ...word(0)], text('main'), [0x28, ...word(1), ...old([0x28, ...word(1), ...text('fact')], [0x52, ...word(0)], [0x28, ...word(0)])])]));
+    assert.deepEqual(functions().map(([, name]) => name), ['main', 'main.fact']);
+    // functions that name the one before twice: each is listed once.
+    rz.open('/doubled.pyc', linkedPython([[], ...times(40, (i) => [[i, i]])]));
+    assert.equal(functions().length, 42);
+    // thousands behind each other are refused like nested ones.
+    rz.open('/linked.pyc', linkedPython([[], ...times(5000, (i) => [[i]])]));
+    assert.match(rz.log('o /linked.pyc'), /nested too deeply/);
+    // a tuple of a list that ends early is named again.
+    const nothing = [0x29, 0];
+    rz.open('/freed.pyc', Uint8Array.from([0x55, 13, 13, 10, ...Array(12).fill(0), 0x63, ...Array(24).fill(0), 0x29, 2, 0xa9, 2, 0x4e, 0x4e, 0x3f, 0x72, ...word(0),
+      ...times(4, () => nothing), 0x7a, 1, 0x61, 0x7a, 1, 0x66, ...word(1), 0x73, ...word(0)]));
+    assert.equal(functions().length, 1);
   },
   'analysis-stops'(rz) {
     const look = () => JSON.parse(rz.text('aflj')).map((fn) => [fn.offset, fn.realsz, fn.nbbs]);
@@ -2375,7 +2476,105 @@ const checks = {
     assert.match(rz.text('tsc tail'), /char rest\[\];/);
     rz.restore('/list.c166');
     assert.equal(rz.text('tsc node'), list);
+    // each piece of a long text was looked up as a type name, three thousand words took half a minute.
+    rz.open('/tiny', readFileSync(sample));
+    const start = Date.now();
+    assert.match(rz.run(`tx "${'b '.repeat(3000)}"`).error, /Cannot parse type/);
+    assert.ok(Date.now() - start < 4000, `a long type took ${Date.now() - start} ms`);
     rz.text('o--');
+  },
+  'whole-texts'(rz) {
+    const texts = ['größe — 名前 wk', 'naïve café 12 €', 'emoji 🚲 bike', '“quoted” → done…', 'Привет мир', '日本語テキスト', 'plain ascii text'];
+    const wide = (text, method) => Buffer.concat([...text].map((sign) => { const unit = Buffer.alloc(4); unit[method](sign.codePointAt(0)); return unit; }));
+    const encodings = {
+      utf8: ['', (text) => Buffer.from(text)],
+      utf16le: ['u', (text) => Buffer.from(text, 'utf16le')],
+      utf16be: ['ub', (text) => Buffer.from(text, 'utf16le').swap16()],
+      utf32le: ['U', (text) => wide(text, 'writeUInt32LE')],
+      utf32be: ['Ub', (text) => wide(text, 'writeUInt32BE')],
+    };
+    for (const [name, [prefix, encode]] of Object.entries(encodings)) {
+      const parts = [Buffer.alloc(64)], places = [];
+      let end = 64;
+      texts.forEach((text, i) => {
+        // lea rdi, [rip + text]
+        parts[0].set([0x48, 0x8d, 0x3d], i * 7);
+        parts[0].writeInt32LE(end - (i + 1) * 7, i * 7 + 3);
+        const bytes = encode(text + '\0'), size = Math.ceil(bytes.length / 4) * 4;
+        parts.push(bytes, Buffer.alloc(size - bytes.length));
+        places.push(end);
+        end += size;
+      });
+      rz.open('/texts.' + name, Buffer.concat(parts));
+      rz.text('e asm.arch=x86; e asm.bits=64');
+      const found = JSON.parse(rz.text('izzj'));
+      assert.deepEqual(found.map(({ string }) => string), texts, name);
+      texts.forEach((text, i) => {
+        // ascii in big endian reads the same in little endian one byte later.
+        if (i < texts.length - 1) assert.deepEqual([found[i].paddr, found[i].type], [places[i], name], text);
+        assert.equal(rz.text('ps @ ' + places[i]), text + '\n', name);
+        assert.equal(JSON.parse(rz.text('psj @ ' + places[i])).string, text, name);
+        const [, type, shown] = /; (\w*)"(.*)"/.exec(rz.text('pd 1 @ ' + i * 7)) ?? [];
+        assert.deepEqual([type, shown], [i === texts.length - 1 && name === 'utf8' ? '' : prefix, text], name);
+      });
+      // a block with nothing but ascii and zeros.
+      rz.open('/plain.' + name, encode(['first text', 'second', 'the third of them', ''].join('\0').repeat(8)));
+      assert.equal(rz.text('ps'), 'first text\n', name);
+      // a file with one text and no zero behind it.
+      rz.open('/whole.' + name, encode(texts[0]));
+      assert.deepEqual(JSON.parse(rz.text('izzj')).map(({ string }) => string), [texts[0]], name);
+    }
+    // the zero of an ascii text that fills its section is not counted, as before.
+    rz.open('/ascii', Buffer.from('plain text\0'));
+    assert.equal(rz.text('izzq'), '0x0 10 10 plain text\n');
+    // the size of the next text stands behind this one, and numbers of a table are no letters.
+    rz.open('/sizes', Buffer.concat([Buffer.alloc(4), Buffer.from('café 東京\0', 'utf16le'), Buffer.from([44, 0, 1, 0])]));
+    assert.deepEqual(JSON.parse(rz.text('izzj')).map(({ string, type }) => [string, type]), [['café 東京', 'utf16le']]);
+    rz.open('/table', Buffer.from([192, 204, 216, 228, 240].flatMap((number) => [number, 0, 0, 0])));
+    assert.doesNotMatch(rz.text('izzq'), /À/);
+  },
+  'format-texts'(rz) {
+    // both formats write a sign beyond the first plane as two surrogates of three bytes each.
+    const units = (text) => Buffer.concat(Array.from({ length: text.length }, (_, i) => {
+      const unit = text.charCodeAt(i);
+      return unit >> 11 === 27 ? Buffer.from([0xed, 0x80 | unit >> 6 & 63, 0x80 | unit & 63]) : Buffer.from(text[i]);
+    }));
+    const texts = ['größe — 名前 wk', 'emoji 🚲 bike', 'plain', 'Ünal'];
+    const listed = () => JSON.parse(rz.text('izj')).map(({ string, length, size }) => [string, length, size]);
+    const expected = texts.map((text) => [text, [...text].length, units(text).length]);
+
+    const head = Buffer.alloc(144 + 4 * texts.length), parts = [head], tables = 112 + 4 * texts.length;
+    const put = (at, ...values) => values.forEach((value, i) => head.writeUInt32LE(value, at + i * 4));
+    head.write('dex\n035');
+    let end = head.length;
+    texts.forEach((text, i) => {
+      const part = Buffer.concat([Buffer.from([text.length]), units(text), Buffer.alloc(1)]);
+      put(112 + 4 * i, end);
+      parts.push(part);
+      end += part.length;
+    });
+    put(32, end, 112, 0x12345678);
+    // one type, prototype, field, method and class, all with the first text as their name.
+    put(56, texts.length, 112, 1, tables, 1, tables, 1, tables, 1, tables, 1, tables);
+    rz.open('/texts.dex', Buffer.concat(parts));
+    assert.deepEqual(listed(), expected);
+    assert.match(rz.text('is'), /imp\.größe — 名前 wk\n/);
+
+    const half = (value) => [value >> 8, value & 255];
+    rz.open('/texts.class', [0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 52, 0, texts.length + 2, 7, 0, 4,
+      ...texts.flatMap((text) => [1, ...half(units(text).length), ...units(text)]), 0, 0x21, 0, 1, ...Array(10).fill(0)]);
+    assert.deepEqual(listed(), expected);
+
+    // go keeps its texts without an end between them, the length is in the code.
+    const text = 'größe — 名前', size = Buffer.byteLength(text), program = segment(0x400000);
+    // lea rax, [rip + 9], mov ebx, size, ret
+    program.set([0x48, 0x8d, 0x05, 9, 0, 0, 0, 0xbb, size, 0, 0, 0, 0xc3], 0x1000);
+    program.write(text + 'wörter', 0x1010);
+    rz.open('/texts.go', program);
+    rz.text('e asm.bits=64; f+ sym.go.main 13 @ 0x400000; aF @ 0x400000');
+    assert.deepEqual(listed().slice(0, 2), [[text + 'wörter', 16, size + 7], [text, [...text].length, size]]);
+    assert.match(rz.text('fl~str.'), /^0x00400010 18 str\.gr/);
+    assert.match(rz.text('pd 1 @ 0x400000'), /qword str\.gr/);
   },
   'heap-dumps'(rz) {
     // the memory of glibc 2.31: the arena at 0x10000, its heap at 0x20000 with two chunks that wait for a thread, and the heap of a thread at 0x30000.
@@ -2907,6 +3106,110 @@ const checks = {
     assert.equal(rz.text('pi 2 @ 0x34'), 'alignv $a1 = $a2, $a3, 0x4\ncopyo $r0r1r2r3 = $r4r5r6r7 ;;\n');
     assert.deepEqual(JSON.parse(rz.text('aoj 2 @ 0x20')).map(({ type }) => type), ['sub', 'store']);
   },
+  'yara/search'(rz) {
+    // a match across the first megabyte, one at the end, and a header that names a place behind it.
+    const file = Buffer.alloc(3 << 20), places = [(1 << 20) - 6, file.length - 12];
+    for (const at of places) file.write('found here', at);
+    rz.open('/large', file);
+    const digest = createHash('sha256').update(file).digest('hex');
+    rz.fs.mkdir('/rules');
+    rz.fs.writeFile('/rules/first.yar', `import "hash"\nimport "console"\ninclude "second.yar"\nrule text { strings: $here = "found here" condition: #here == 2 }
+rule whole { condition: hash.sha256(0, filesize) == "${digest}" and console.log("asked") }`);
+    rz.fs.writeFile('/rules/second.yar', 'rule nothing { strings: $a = "not there" condition: $a }');
+    const found = () => JSON.parse(rz.text('yaraMj')).map(({ name, offset, size }) => [name, offset, size]);
+    assert.equal(rz.text('yaral /rules/first.yar'), 'asked\n3 matches (check yaraM)\n');
+    const expected = [['yara.match.pa.whole_0', 0, 1], ...places.map((at) => [`yara.match.pa.text_here_${at.toString(16)}`, at, 10])];
+    assert.deepEqual(found(), expected);
+    assert.equal(rz.text('yaraMq'), expected.map(([name]) => `${name}\n`).join(''));
+    assert.equal(rz.text('yaraM'), expected.map(([name, at, size]) => `0x${at.toString(16)} 0x${size.toString(16)} ${name}\n`).join(''));
+    // a search that does not reach its end finds nothing and says why.
+    rz.text('fs *; f- yara*');
+    rz.fs.writeFile('/slow.yar', 'rule slow { condition: for all i in (0..4000000000) : (uint8(i % filesize) < 256) }');
+    const refused = (command, reason) => {
+      assert.match(rz.log(command), reason);
+      assert.notEqual(rz.run(command).status, 0, command);
+      assert.deepEqual(found(), []);
+    };
+    let asked = 0;
+    rz.stop(() => ++asked > 50);
+    refused('yaral /slow.yar', /the search was stopped/);
+    rz.stop();
+    rz.text('e yara.timeout=1');
+    refused('yaral /slow.yar', /took longer than yara\.timeout allows/);
+    rz.text('e yara.timeout=300');
+    // a mistake in the rules is said once, by its line.
+    rz.fs.writeFile('/wrong.yar', 'rule wrong {\n condition: nowhere }');
+    assert.equal(rz.log('yaral /wrong.yar').trim(), 'ERROR: YARA: /wrong.yar:2: undefined identifier "nowhere"');
+    refused('yaral /none.yar', /'\/none\.yar' cannot be opened/);
+    refused('yarad /rules', /duplicated identifier "nothing"/);
+    // the only quotient of two numbers that is too large.
+    rz.fs.writeFile('/quotient.yar', ['\\', '%'].map((sign, at) => `rule large${at} { condition: defined ((-9223372036854775807 - 1) ${sign} -1) }`).join('\n'));
+    assert.equal(rz.text('yaral /quotient.yar'), '0 matches (check yaraM)\n');
+    // more bytes than there is memory for.
+    rz.sparse('/huge', 2 ** 32 - 1);
+    refused('yaral /rules/first.yar', /bytes of the file do not fit into the memory/);
+  },
+  'yara/later'(rz) {
+    // a session that uses no rules does not read yara. what could not be read is asked for again, also in the next session.
+    const read = [];
+    const reading = answer => rz.later((digest, name) => {
+      if (name === 'plugins/yara.so') read.push(name);
+      return answer(join(directory, 'data', digest));
+    }, () => {});
+    reading(readFileSync);
+    rz.raw('/code', [0x31, 0xc0, 0xc3], 'x86', 64, '0');
+    rz.fs.writeFile('/first.yar', 'rule first { strings: $a = { 31 c0 c3 } condition: $a }');
+    rz.text('yaraM; yaras; yaram');
+    assert.deepEqual(read, []);
+    reading(() => { throw new Error('no connection'); });
+    for (const command of ['yaral /first.yar', 'yarad /', 'yaral /first.yar']) {
+      assert.equal(rz.log(command).trim(), 'ERROR: plugins/yara.so could not be read: no connection\nERROR: yara cannot be used: the file cannot be read');
+      assert.notEqual(rz.run(command).status, 0, command);
+      assert.equal(rz.text('yaraMq'), '');
+    }
+    reading(readFileSync);
+    read.length = 0;
+    for (let session = 0; session < 3; session++) {
+      assert.equal(rz.text('yaral /first.yar'), '1 matches (check yaraM)\n');
+      rz = rz.next();
+      rz.raw('/code', [0x31, 0xc0, 0xc3], 'x86', 64, '0');
+    }
+    assert.deepEqual(read, ['plugins/yara.so']);
+  },
+  'yara/rules'(rz) {
+    const wide = Buffer.from('wide text', 'utf16le');
+    const file = Buffer.concat([Buffer.from('a "quoted"\\\t\x07\x1f\xe9 text\0', 'latin1'), wide, Buffer.alloc(4), Buffer.from('zero\0inside', 'latin1')]);
+    const at = [0, file.indexOf(wide), file.indexOf('zero')];
+    // what is made of a place finds this place.
+    const matches = (count) => {
+      rz.text('yarac made > /made.yar');
+      assert.equal(rz.text('yaral /made.yar'), `${count} matches (check yaraM)\n`);
+      return rz.fs.readFile('/made.yar', { encoding: 'utf8' });
+    };
+    rz.open('/text', file);
+    assert.match(rz.log('yarac empty'), /the rule has no strings/);
+    rz.text(`yarasas plain ${at[1]} @ ${at[0]}; yarasas wide ${wide.length + 4} @ ${at[1]}; yarasas zero 11 @ ${at[2]}`);
+    rz.text('e yara.tags=one,two; yarama author "\\"me\\""; yarama level -5; yarama known trueish; yarama entropy; yarama md5; yarama version 1.5');
+    const rule = matches(3);
+    for (const line of ['rule made: one two', '\t\tauthor = "\\"me\\""', '\t\tlevel = -5', '\t\tknown = "trueish"', '\t\tversion = "1.5"',
+      '\t\t$plain = "a \\"quoted\\"\\\\\\t\\x07\\x1f\\xe9 text"', '\t\t$wide = "wide text" wide', '\t\t$zero = "zero\\x00inside"']) {
+      assert.ok(rule.split('\n').includes(line), `${line} in ${rule}`);
+    }
+    assert.match(rule, /\t\tmd5 = "[0-9a-f]{32}"\n/);
+    assert.match(rule, /\t\tentropy = "\d\.\d+"\n/);
+    for (const [command, reason] of [['yarac 1st', /rule name contains an invalid char/], ['yarac private', /yara does not take the rule/],
+      ['yarasab plain 4 @ 1', /already exists/], ['yarasab a-b 4 @ 1', /string name contains an invalid char/], ['yarama a-b c', /metadata name contains an invalid char/],
+      ['yarasr yara.rule.str.none', /there is no yara rule flag/], ['yaramr none', /there is no metadata none/]]) {
+      assert.match(rz.log(command), reason);
+      assert.notEqual(rz.run(command).status, 0, command);
+    }
+    // half of a byte is masked. comments name the address of the instruction.
+    rz.raw('/thumb', Buffer.from('00bf124800f002f87047', 'hex'), 'arm', 16, '0x1000');
+    rz.text('yarasam masked 10 @ 0x1000; yarasau whole 4 @ 0x1004');
+    const code = matches(2);
+    assert.match(code, /\n\t\t\t1\? \?\? \/\/ ldr r0, \[/);
+    assert.match(code, /\n\t\t\t00 F0 02 F8 \/\/ bl 0x100c\n/);
+  },
   'zpu/names'(rz) {
     rz.raw('/code', Buffer.from('1521505270717385', 'hex'), 'zpu', 32, '0', 1);
     assert.equal(rz.text('pi 8'), 'ADDTOP 5\nEMULATE 1\nPOP\nSTORESP 2\nDUP\nDUPSTACKB\nLOADSP 3\nIM 5\n');
@@ -3272,6 +3575,7 @@ const checks = {
     failed('/hello.so', plugin, /already been loaded/);
     failed('/half.so', plugin.subarray(0, plugin.length / 2), /half\.so/);
     failed('/native.so', [0x7f, 0x45, 0x4c, 0x46, 2, 1, 1], /operating system/);
+    assert.deepEqual(rz.linked(), ['/hello.so']);
     const version = plugin.indexOf(Buffer.from(manifest.version + '\0'));
     const older = Buffer.from(plugin);
     older[version] = 0x39;
@@ -3304,6 +3608,41 @@ const checks = {
     assert.match(old, /different Rizin version/);
     assert.deepEqual(rest, {});
   },
+  // a file in the place of yara calls a function that ends with longjmp. the call comes back and the stack is where it was.
+  'plugin-jumps'(rz) {
+    const part = (bytes) => [...(bytes.length < 128 ? [bytes.length] : [bytes.length & 127 | 128, bytes.length >> 7]), ...bytes], text = (word) => part([...Buffer.from(word)]);
+    const section = (id, items) => [id, ...part([items.length, ...items.flat()])];
+    const from = (name, ...kind) => [...text('env'), ...text(name), ...kind], wide = Array(16).fill(0x7e);
+    const code = (...bytes) => part([0, ...bytes, 0x0b]);
+    const jumping = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+      0, ...part([...text('dylink.0'), 1, ...part([0, 0, 1, 0])]),
+      ...section(1, [[0x60, 1, 0x7f, 1, 0x7f], [0x60, 0, 0], [0x60, ...part(wide), 1, 0x7e], [0x60, 2, 0x7f, 0x7f, 0], [0x60, 0, 1, 0x7f], [0x60, 2, 0x7f, 0x7f, 1, 0x7f]]),
+      ...section(2, [from('invoke_i', 0, 0), from('_emscripten_throw_longjmp', 0, 1), from('memory', 2, 0, 1), from('__indirect_function_table', 1, 0x70, 0, 1),
+        from('__stack_pointer', 3, 0x7f, 1), from('__table_base', 3, 0x7f, 0)]),
+      ...section(3, [[2], [3], [4], [5]]),
+      ...section(6, [[0x7f, 1, 0x41, 0, 0x0b]]),
+      ...section(7, [[...text('setThrew'), 0, 3], [...text('yr_initialize'), 0, 4], [...text('yr_get_configuration_uint32'), 0, 5]]),
+      ...section(9, [[0, 0x23, 1, 0x0b, 1, 2]]),
+      ...section(10, [
+        code(0x23, 0, 0x41, 16, 0x6b, 0x24, 0, 0x10, 1, 0x42, 0),
+        code(0x20, 0, 0x24, 2),
+        // the stack before and after, a difference is a trap. then whether the jump came back.
+        code(0x23, 0, 0x23, 1, 0x10, 0, 0x1a, 0x23, 0, 0x47, 0x04, 0x40, 0x00, 0x0b, 0x23, 2),
+        // it is there and has a setting.
+        code(0x20, 1, 0x41, 0, 0x36, 2, 0, 0x41, 0),
+      ])];
+    // a last section without a meaning makes it as long as the manifest says.
+    const file = new Uint8Array(manifest.later['plugins/yara.so'].bytes), rest = file.length - jumping.length - 6;
+    file.set([...jumping, 0, ...[0, 7, 14, 21].map((bits) => rest >> bits & 127 | 128), rest >> 28]);
+    rz.later((digest, name) => name === 'plugins/yara.so' ? file : readFileSync(join(directory, 'data', digest)), () => {});
+    rz.raw('/code', [0xc3], 'x86', 64, '0');
+    rz.fs.writeFile('/first.yar', 'rule first { condition: true }');
+    for (let time = 0; time < 3; time++) {
+      const { status, error } = rz.run('yaral /first.yar');
+      assert.notEqual(status, 0);
+      assert.match(error, /Cannot allocate yara compiler/);
+    }
+  },
   'later-plugins'(rz) {
     const files = Object.keys(manifest.later).filter(name => name.startsWith('plugins/'));
     const read = [];
@@ -3321,22 +3660,30 @@ const checks = {
       for (const setting of Object.keys(settings)) rz.text(`e ${setting}`);
     }
     assert.deepEqual(read, []);
-    if (!files.includes('plugins/jsdec.so')) return;
     // without its file the command fails and says why. it works as soon as the file can be read.
-    reading(() => { throw new Error('no connection'); });
-    const { status, error } = rz.run('pdd @ 0');
-    assert.notEqual(status, 0);
-    assert.match(error, /jsdec cannot be used/);
-    reading(readFileSync);
-    assert.match(rz.text('pdd @ 0'), /return/);
-    rz.text('pdd @ 0');
-    assert.deepEqual(read, ['plugins/jsdec.so', 'plugins/jsdec.so']);
+    rz.fs.writeFile('/first.yar', 'rule first { strings: $a = { 31 c0 c3 } condition: $a }');
+    const uses = { ghidra: ['pdg @ 0', /return/], jsdec: ['pdd @ 0', /return/], yara: ['yaral /first.yar', /1 matches/] };
+    // the second file of one plugin is for browsers without exceptions in webassembly.
+    const taken = files.filter(name => !name.endsWith('-js.so'));
+    assert.deepEqual(taken.map(name => name.slice(8, -3)).filter(name => !uses[name]), []);
+    for (const file of taken) {
+      const name = file.slice(8, -3), [command, answer] = uses[name];
+      read.length = 0;
+      reading(() => { throw new Error('no connection'); });
+      const { status, error } = rz.run(command);
+      assert.notEqual(status, 0);
+      assert.match(error, new RegExp(`${name} cannot be used`));
+      reading(readFileSync);
+      assert.match(rz.text(command), answer);
+      rz.text(command);
+      assert.deepEqual(read, [file, file]);
+    }
   },
 };
 
 // rizin does this by itself now.
 const fixed = ['hint-bits', 'emulation-hooks'];
-const session = ['later-files', 'later-plugins', 'own-plugin', 'settings', 'out-of-memory', 'refused-memory', 'large-memory'];
+const session = ['later-files', 'later-plugins', 'plugin-jumps', 'own-plugin', 'settings', 'out-of-memory', 'refused-memory', 'large-memory'];
 
 async function check(name) {
   const mod = require(resolve(directory, 'rizin.js'));
