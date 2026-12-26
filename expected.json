@@ -358,10 +358,10 @@
    "commands": {
     "functions.elf": {
      "aaa": {
-      "elJ": "4783e72821b08c8c30046c60d73b95793362fa7b3b8502c9fa6faf9c72946cc2",
-      "elj": "3437d3eff24619515a56adb15ecd323be5149c8370bbf7158dc97ce047100348",
-      "ell": "be8657f969b30b217e1a4abec85dbd5791b47577262bb81b33316b7a530e0c44",
-      "elq": "f92572c83ff57c0bc20a3765b2b8fa5c001fa2473e6ee870db561e81a5d74a4e"
+      "elJ": "a872e2bcd80620eab5c7fb6632e81715051ed440ac8671fc1732b2d99f849ecd",
+      "elj": "e12651552e07cb3f78cd0f1928b3f513cbf6ac3437bb432373218bcda42cc08f",
+      "ell": "1ebd02121adb013f4709466a76f91dc757db0056721f18ebdcfbfa623e66f25c",
+      "elq": "8b05aa88128b2674ccdf5fbe7b5e520f0acd30070a830777c42154d9775d0377"
      }
     }
    }
@@ -885,9 +885,7 @@
   "review": "0.11.0",
   "answers": {},
   "settings": {
-   "dbg.backend": "esil",
-   "dbg.glibc.fc_offset": "328",
-   "dbg.glibc.ma_offset": "0x001bb000"
+   "dbg.backend": "esil"
   }
  },
  "A path in the file system of the browser": {
@@ -930,7 +928,7 @@
   }
  },
  "The search reads a region in pieces and ends when its strings take too much memory, so regions up to 512 MiB are searched": {
-  "owner": "limit-strings",
+  "owner": "browser",
   "review": "0.11.0",
   "answers": {},
   "settings": {
@@ -1099,12 +1097,12 @@
    "plugin.binary/omf166"
   ]
  },
- "Rizin 0.10 prints nothing where 0.9.1 printed a table without rows, and no sample has virtual calls": {
-  "owner": "release",
+ "A browser has no program that runs": {
+  "owner": "browser",
   "review": "0.11.0",
   "answers": {},
   "items": [
-   "command/avxt"
+   "plugin.io/debug"
   ]
  },
  "It is about the memory of a process, and a browser has none": {
@@ -1168,6 +1166,25 @@
      },
      "aaa": {
       "pxtj": "[]\n"
+     }
+    }
+   }
+  }
+ },
+ "Strings of an ELF file are where they are in the file": {
+  "owner": "string-offsets",
+  "review": "0.11.0",
+  "answers": {}
+ },
+ "A file that its first reader refuses goes to the next one": {
+  "owner": "refused-files",
+  "review": "0.11.0",
+  "answers": {
+   "kinds": {
+    "modem.bin": {
+     "without -F": {
+      "iej": "[{\"vaddr\":32768,\"paddr\":256,\"baddr\":32768,\"laddr\":0,\"hvaddr\":32792,\"haddr\":24,\"type\":\"program\"}]\n",
+      "iSSj": "[{\"name\":\"LOAD0\",\"size\":32,\"vsize\":32,\"perm\":\"-r--\",\"paddr\":256,\"vaddr\":32768,\"align\":4096},{\"name\":\"ehdr\",\"size\":52,\"vsize\":52,\"perm\":\"-rw-\",\"paddr\":0,\"vaddr\":32768}]\n"
      }
     }
    }
