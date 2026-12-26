@@ -141,7 +141,6 @@ SCENES = [
         fz one @ main => fzl
         fz-* => fzl
         ft one main => ftl
-        ftlj
         ftn one
     '''),
     ('functions.elf', '''

@@ -1091,66 +1091,82 @@
    }
   }
  },
- "A saved function keeps that it takes variable arguments": {
-  "owner": "project-types",
+ "A value that is not 0 holds as a condition without a comparison": {
+  "owner": "typed-commands",
   "review": "0.11.0",
   "answers": {
-   "own": {
+   "commands": {
     "functions.elf": {
-     "open": {
-      "e io.cache=true; wx 84c0c3 @ entry0; af @ entry0; Ps saved.rzdb; Poo saved.rzdb; Ps again.rzdb; cat again.rzdb~name\":\"entry0\",\"bits": "077a9854b9b0d1c1c4876a3187d9f63c5e12a4d88aaaa015a6314a67a48269c1"
+     "aaa": {
+      "%if entry0": "0\u0000true\n"
      }
     }
    }
   }
  },
- "Rizin 0.10 calls the reader omf": {
-  "owner": "release",
+ "The highlight of this address is shown, not the comments of the function": {
+  "owner": "typed-commands",
   "review": "0.11.0",
-  "answers": {},
-  "items": [
-   "plugin.binary/omf166"
-  ]
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "aaa": {
+      "ecH.": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+     }
+    }
+   }
+  }
  },
- "Rizin 0.10 prints nothing where 0.9.1 printed a table without rows, and no sample has virtual calls": {
-  "owner": "release",
+ "The help names the searches that work without a terminal": {
+  "owner": "typed-commands",
   "review": "0.11.0",
-  "answers": {},
-  "items": [
-   "command/avxt"
-  ]
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "aaa": {
+      "help": "3923c9e13c03e4bc5bd1f9149d19f28b3f88c5584ddaa1cff11e65220f0fc7ce"
+     }
+    }
+   }
+  }
  },
- "It is about the memory of a process, and a browser has none": {
-  "owner": "browser",
+ "A command that prints in another format on its own is completed and searched under its own name too": {
+  "owner": "typed-commands",
   "review": "0.11.0",
-  "answers": {},
-  "items": [
-   "plugin.io/self",
-   "plugin.io/shm"
-  ]
+  "answers": {
+   "completion": {
+    "functions.elf": {
+     "aa": {
+      "completion of \"a\"": "1c05824bab84f544fb8f468ed0acbbf5e0d88e998efec4f669d15cbe5d70eb37",
+      "completion of \"af\"": "52745bd6087776a07966d1ef391aceb20fc1b82be1914cec05aa593238094896",
+      "completion of \"iz\"": "{\"start\":0,\"end\":2,\"endString\":\" \",\"options\":[\"iz\",\"izj\",\"izq\",\"izQ\",\"izt\",\"izz\",\"izzj\",\"izzq\",\"izzQ\",\"izzt\",\"iz-\",\"izx\",\"izxj\",\"izxq\",\"izxQ\",\"izxt\"]}",
+      "completion of \"?\"": "{\"start\":0,\"end\":1,\"endString\":\" \",\"options\":[\"?*\",\"?*j\",\"?**\",\"?**e\",\"?***\",\"?+\",\"?+j\"]}",
+      "completion of \"pd 5; af\"": "0f9e16ae03fbf65f46f8e70a446735cfaba58a8b9da67631c28f2ccede29361a"
+     }
+    },
+    "tiny": {
+     "aa": {
+      "completion of \"a\"": "1c05824bab84f544fb8f468ed0acbbf5e0d88e998efec4f669d15cbe5d70eb37",
+      "completion of \"af\"": "52745bd6087776a07966d1ef391aceb20fc1b82be1914cec05aa593238094896",
+      "completion of \"iz\"": "{\"start\":0,\"end\":2,\"endString\":\" \",\"options\":[\"iz\",\"izj\",\"izq\",\"izQ\",\"izt\",\"izz\",\"izzj\",\"izzq\",\"izzQ\",\"izzt\",\"iz-\",\"izx\",\"izxj\",\"izxq\",\"izxQ\",\"izxt\"]}",
+      "completion of \"?\"": "{\"start\":0,\"end\":1,\"endString\":\" \",\"options\":[\"?*\",\"?*j\",\"?**\",\"?**e\",\"?***\",\"?+\",\"?+j\"]}",
+      "completion of \"pd 5; af\"": "0f9e16ae03fbf65f46f8e70a446735cfaba58a8b9da67631c28f2ccede29361a"
+     }
+    }
+   }
+  }
  },
- "Rizin 0.10 took this setting out": {
-  "owner": "release",
+ "The closest symbol is a list by itself, not half of an object": {
+  "owner": "typed-commands",
   "review": "0.11.0",
-  "answers": {},
-  "items": [
-   "setting/esil.stack.pattern"
-  ]
- },
- "Rizin 0.10 calls it esil.noNULL": {
-  "owner": "release",
-  "review": "0.11.0",
-  "answers": {},
-  "items": [
-   "setting/esil.nonull"
-  ]
- },
- "This version of the decompiler has no such setting": {
-  "owner": "browser",
-  "review": "0.11.0",
-  "answers": {},
-  "items": [
-   "setting/jsdec.slow"
-  ]
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "scene": {
+      "dmi.j": "[{\"name\":\"main\",\"flagname\":\"sym.main\",\"realname\":\"main\",\"ordinal\":1,\"bind\":\"GLOBAL\",\"size\":65,\"type\":\"FUNC\",\"vaddr\":4194816,\"paddr\":512,\"is_imported\":false,\"lib\":\"\"}]\n"
+     }
+    }
+   }
+  }
  }
 }
