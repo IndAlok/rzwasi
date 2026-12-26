@@ -309,7 +309,7 @@ print_status "Editing sources..."
 cp "${SCRIPT_DIR}/patches/rz_emscripten_thread_stubs.h" "${RIZIN_DIR}/librz/include/"
 python3 "${SCRIPT_DIR}/patches/edit_sources.py" "$RIZIN_DIR"
 python3 "${SCRIPT_DIR}/patches/patch_threads.py" "$RIZIN_DIR"
-if [ "$VARIANT" = full ]; then python3 "${SCRIPT_DIR}/build_plugins.py" link "$RIZIN_DIR" "$BUILD_DIR"; fi
+if [ "$VARIANT" = full ]; then CC=emcc python3 "${SCRIPT_DIR}/build_plugins.py" link "$RIZIN_DIR" "$BUILD_DIR"; fi
 print_success "Sources ready"
 
 print_status "Configuring Rizin..."
@@ -348,6 +348,7 @@ python3 "${SCRIPT_DIR}/patches/edit_sources.py" --generated "$BUILD_DIR"
 if [ "$VARIANT" = full ]; then
     print_status "Building the plugins..."
     CC=emcc CXX=em++ AR=emar python3 "${SCRIPT_DIR}/build_plugins.py" compile "$BUILD_DIR" "$BUILD_JOBS"
+    CC=emcc python3 "${SCRIPT_DIR}/build_plugins.py" offer "$BUILD_DIR" "$BUILD_JOBS"
 fi
 
 print_status "Building Rizin..."

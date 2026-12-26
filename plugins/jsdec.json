@@ -12,7 +12,7 @@
       "folder": "subprojects/libquickjs"
     }
   ],
-  "patches": ["x86.patch", "ppc.patch", "reads.patch", "names.patch"],
+  "patches": ["x86.patch", "ppc.patch", "reads.patch", "names.patch", "stop.patch"],
   "generate": [
     "cp subprojects/packagefiles/libquickjs/meson.build subprojects/libquickjs/",
     "meson setup .tools -Dbuild_type=standalone",
@@ -25,10 +25,16 @@
     {
       "library": "jsdec",
       "kind": "core",
-      "files": ["c/jsdec.c", "c/jsdec-plugin.c"],
+      "files": ["c/jsdec-plugin.c"],
       "flags": ["-I.", "-Ic", "-Iinclude", "-Isubprojects/libquickjs", "-I.gen"]
     },
     {
+      "later": true,
+      "files": ["c/jsdec.c"],
+      "flags": ["-I.", "-Ic", "-Iinclude", "-Isubprojects/libquickjs", "-I.gen"]
+    },
+    {
+      "later": true,
       "files": ["cutils.c", "libbf.c", "libregexp.c", "libunicode.c", "quickjs.c"],
       "folder": "subprojects/libquickjs",
       "flags": ["-D_GNU_SOURCE=1", "-fvisibility=hidden", "-Wno-implicit-fallthrough", "-Wno-sign-compare", "-Wno-unused-parameter"]
