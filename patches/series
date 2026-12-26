@@ -4,6 +4,7 @@ fat-files.patch
 operand-names.patch
 label-list.patch
 pattern-search.patch
+linked-plugins.patch
 callable-index.patch
 flag-size.patch
 report-text.patch
@@ -64,3 +65,7 @@ search-windows.patch
 absurd-arguments.patch
 damaged-input.patch
 print-answers.patch
+string-offsets.patch
+refused-files.patch
+reopened-slice.patch
+zero-register.patch

@@ -199,8 +199,8 @@ def compare(group, every, engines, sample, recorded):
                 continue
             row = dict(suite='commands', stage='aaa', cmd=line, command=group[at - 1][1], **row)
             known = recorded.get(('aaa', line), (None, None))
-            if engines.jsdec and not known[0] and b'jsdec' in listing[at].text:
-                known = written([listing[at].text]), 'The optional decompiler adds a plug-in and its settings'
+            if not known[0] and any(plugin['name'].encode() in listing[at].text for plugin in engines.plugins):
+                known = written([listing[at].text]), 'The package has plugins that the official program does not have'
             yield settle(row, *known)
         if not every:
             yield dict(suite='commands', stage='aaa', cmd='Ps after ' + line, command='Ps', **leftover(*states[at], *states[0], engines.patched))
@@ -239,7 +239,7 @@ if __name__ == '__main__':
     records = with_plain_names(json.loads(engines.official(samples[0], ['?*j'])[0].text))
     # answers that differ on purpose are only recorded for the sample that is the same on every machine. the others skip these
     # calls, but not the ones that only leave marks.
-    known = {cmd for (_, cmd), (_, why) in expected('commands', Path('functions.elf'), engines.jsdec).items() if why != MARKS}
+    known = {cmd for (_, cmd), (_, why) in expected('commands', Path('functions.elf'), engines.plugins).items() if why != MARKS}
     jobs = [('commands', partial(refused, records), samples[0])]
     jobs += [('commands', partial(scenes.compare, at, records), samples[0].with_name(name)) for at, (name, _) in enumerate(scenes.SCENES)]
     for sample in samples:

@@ -48,7 +48,7 @@ done
 | `string-scan.patch` | listing the strings of a 100 mib file takes about a minute, because every blank byte allocates memory | open |
 | `inflate-limit.patch` | a compressed debug section is unpacked as a whole even if nobody asks for it, and memory that grew once is never given back. a lua file of 80 bytes can promise two billion line numbers or instructions, a table larger than its file is refused | open |
 | `manual-names.patch` | another `aaa` replaces names, signatures, parameters and variables that were set by hand, or adds a variable under its old name or at the place debug information gives it, and `afn` drops the signature of a function with debug information. each further analysis also lists variables whose place is worked out by the running program once more. such edits are now marked and stored in the project as `manual_name` and `manual_type`, which 0.9.1 ignores | open |
-| `unavailable.patch` | `VV`, the other full-screen views and `R=` wait forever for a keyboard, `B` for a terminal that tells its cursor line. `q!!` ends the sessions of all files. commands that start a debugger or choose, attach to or signal a process, `cfg.debug`, `#!` interpreters and the pagers `~..` and `~...` report success and do nothing. `Rg` closes the open file before it fails, and after `R!=` every command goes to a host that can't be reached | open |
+| `unavailable.patch` | `VV`, the other full-screen views, `rz-diff -H` and `R=` wait forever for a keyboard, `B` for a terminal that tells its cursor line. `q!!` ends the sessions of all files. commands that start a debugger or choose, attach to or signal a process, `cfg.debug`, `#!` interpreters and the pagers `~..` and `~...` report success and do nothing. `Rg` closes the open file before it fails, and after `R!=` every command goes to a host that can't be reached | open |
 | `signatures.patch` | `afs char *f(int a)` names the function `*f`, `(void)` becomes a parameter, dotted names lose theirs, and a signature with a typo renames the function and drops the old one | open |
 | `source-paths.patch` | `ixj` looks for a setting that does not exist, so it never prints full source paths | open |
 | `debug-base.patch` | debug information keeps its old addresses when a file is opened at another base. source lines, function names, argument names and the places of variables are lost | open |
@@ -76,6 +76,7 @@ done
 | `operand-names.patch` | things without an address, such as classes, are at the last one. every constant of -1 gets the name of a class, and so does an offset beside it. the name of a stored address is put on the offset in front of it | open |
 | `label-list.patch` | `f.l*` crashes natively and prints nothing here, because it names no console | open |
 | `pattern-search.patch` | `/p` crashes natively and can't be stopped here, because it asks for ctrl-c without a session | open |
+| `linked-plugins.patch` | plugins are only read from shared libraries, which a static program and a page do not have. `rz_lib` opens the ones that are linked into the program at the place where it looks for files | open |
 | `speed-projects.patch` | a saved project copies all its entries to sort them, and an opened one is read letter by letter | open |
 | `object-modules.patch` | the new reader for x86 object modules refuses files with a name of one letter, a full data record or line numbers, reads 32-bit names with 16-bit offsets, loses segments whose name has a number above 127, puts the entry at a wrong address and 16-bit code where near calls have no target | open |
 | `flag-names.patch` | a flag is also found by its real name. a new flag, function or variable with that name then moves the old flag to its own address instead of getting one | open |
@@ -88,11 +89,22 @@ done
 | `temporary-target.patch` | `@a:` leaves `asm.bits` at the word size of the other processor. a raw x86-64 file is read with 32 bits after `pad b5 @a:lh5801` | open |
 | `analysis-stops.patch` | an analysis stopped with ctrl-c leaves half functions that no later analysis completes, and functions whose calls are never followed. the next one goes on with them now. a stopped emulation leaves emulated values in the registers, and the next analysis finds variables that are none | open |
 | `search-windows.patch` | a search lists all its windows of 4 kib before it reads the first one. a damaged header that claims a section of a terabyte takes all memory and ends the session | open |
-| `absurd-arguments.patch` | `@i:0x7fffffff` and `so 0x7fffffff` walk over that many instructions and ctrl-c does not end it. it does now, and the command that waited for the address does not run at another one |
-| `damaged-input.patch` | small damaged files and texts that end rizin or never let it go: patterns for `/m` without a text or a name, android xml with a part of no size or wrong counts, an omf record behind the end, a pdb name without a letter, `iD pascal __$_$_`, old c++ names with a wrong length, and an expression that can match nothing (`/z "\|aaaa" e`). they are refused or read to their end now. android xml ends at 256 mib of text | open |
-| `absurd-arguments.patch` | `p8 1 @i:0x7fffffff` and `so 0x7fffffff` go over every instruction up to that one, and ctrl-c does not end them | open |
-| `damaged-input.patch` | damaged input ends the program or never comes back: patterns of `/m` without a length or a name, android xml with parts of size 0 or wrong counts, omf records, pdb names without a valid letter, pascal and old c++ symbols, `/z` with an empty match | open |
 | `print-answers.patch` | `pi`, `pI`, `pds` and `pf.` refuse to run without the argument that their help calls optional, `pp1` without a number does too and prints three digits above 255, `ppd/` counts the whole pattern for each letter, so a value that is not there takes half a minute. `pFa`, `pFx`, `pFp`, `pF8`, `pFA`, `pxF`, `p6d`, `plF` and `Cs` fail without naming the size, the values or the setting that they need. `pxtj` prints text instead of json, `pxt` says nothing where no table is, and `gr` resets nothing | open |
+| `absurd-arguments.patch` | `@i:0x7fffffff` and `so 0x7fffffff` walk over that many instructions and ctrl-c does not end it. it does now, and the command that waited for the address does not run at another one | open |
+| `damaged-input.patch` | small damaged files and texts that end rizin or never let it go: patterns for `/m` without a text or a name, android xml with a part of no size or wrong counts, the byte behind the last omf record, a pdb name without a letter, `iD pascal __$_$_`, old c++ names with a wrong length, and an expression that can match nothing (`/z "\|aaaa" e`). they are refused or read to their end now. android xml ends at 256 mib of text | open |
+| `string-offsets.patch` | strings of an elf whose first segment starts behind the beginning of the file have the wrong offset and address, because the start of that segment is added to an offset that counts from the file already. references to them are missing | open |
+| `refused-files.patch` | the first loader that claims a file is the only one that is tried. firmware for qualcomm chips in one complete elf is claimed by `mdt` for its flags, refused for its name and opened as raw bytes. the other loaders that claim the file get their turn now, and a warning names both | open |
+| `reopened-slice.patch` | the name of the processor is read after its slice of a fat file was closed. a file with a chosen slice that is opened again comes back with the first one | open |
+| `zero-register.patch` | `adcs` and `sbcs` of arm64 with the zero register as target read their operands after they were freed, so the lifted code and the flags are garbage. the flags come from the result now, which nothing else keeps | open |
+
+### the plugins
+
+`plugins/<name>/` has the patches for the pinned commit of each plugin, in the order of `plugins/<name>.json`. `open` means the same for its repository.
+
+| patch | without it | upstream |
+|---|---|---|
+| `jsdec/x86.patch` | jumps, `set` and `cmov` with the names of zydis (`jz`, `jnbe`, `cmovnl`) stay assembly and their conditions are lost. `lea` drops the constant of `[rdi + rdi*2 + 1]`. string instructions print empty assignments or end the decompiler, registers of the x87 stack print as `?`. `neg`, `not`, `xchg`, `bt` and `set` treat memory as a register. a copied register shows a value that another path or its own load has changed | open |
+| `jsdec/ppc.patch` | conditional branches written `bt eq` or `bf 4*cr7+lt` stay assembly and their conditions are lost | open |
 
 ## other inputs
 

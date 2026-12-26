@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 from shutil import copyfile
+from struct import pack
 import subprocess
 import sys
 from tempfile import TemporaryDirectory, TemporaryFile
@@ -22,7 +23,7 @@ from time import monotonic
 
 from fixtures import FACTS
 from formats import NEWER
-from kinds import ELSEWHERE, READERS, WRITTEN
+from kinds import ELSEWHERE, READERS, REFUSED, WRITTEN
 from package_runtime import data_section
 import plugins
 from verify_runtime import split_section
@@ -71,10 +72,6 @@ REGISTER = json.loads((HERE / 'expected.json').read_text())
 SETTINGS = {name: (value, reason) for reason, entry in REGISTER.items() for name, value in entry.get('settings', {}).items()}
 # these are only read. a change would reach the host, run commands between the questions or keep the answers of the session.
 READ_ONLY = re.compile(r'(cmd|dir|http)[.]|(cfg[.](debug|editor|plugins|user)|dbg[.]backend|file[.](last)?path|log[.]file|prj[.]file)$')
-
-# the settings of the optional decompiler, which the official program does not have.
-JSDEC = ''.join(f'jsdec.{setting}\n' for setting in ('asm=false', 'blocks=false', 'casts=false', 'debug=false', 'highlight=false',
-                                                     'il=false', 'il.sh.fixed.bank=true', 'paddr=false', 'xrefs=false'))
 
 Answer = namedtuple('Answer', 'status text')
 # steps with one label answer one row together.
@@ -133,12 +130,12 @@ class Engines:
         self.rizin, self.dist, self.worker, self.log = Path(rizin).resolve(), Path(dist).resolve(), None, TemporaryFile()
         metadata = (self.dist / 'manifest.json').read_bytes()
         self.build, self.manifest = digest(metadata), json.loads(metadata)
-        self.jsdec = self.manifest['variant'] == 'jsdec'
+        self.plugins = self.manifest.get('plugins', [])
         # some commands leave files behind.
         self.folder = TemporaryDirectory()
         # with more than one core the native string scan cuts strings at multiples of 64 kib.
         self.native = ['taskset', '-c', str(next(CORES))]
-        self.driver = self.rizin.with_name('rzweb-native-' + ('jsdec' if self.jsdec else 'session'))
+        self.driver = self.rizin.parent.parent / ('full/bin' if self.plugins else 'bin') / 'rzweb-native-session'
         version = subprocess.check_output([self.rizin, '-v'], text=True)
         if f"rizin {self.manifest['version']} " not in version or 'commit: ' + self.manifest['source'] not in version:
             raise ValueError('The native release and the package have different sources')
@@ -244,9 +241,11 @@ class Engines:
         return answers[:len(commands)]
 
     def project(self, answer):
-        """a saved project as text, without the settings of the decompiler if the package has it."""
+        """a saved project as text, without the settings of the plugins, which the official program does not have."""
         text = answer.text.decode(errors='replace')
-        return text.replace(JSDEC, '') if self.jsdec else text
+        for plugin in self.plugins:
+            text = text.replace(''.join(f'{name}={value}\n' for name, value in plugin['settings'].items()), '')
+        return text
 
     def close(self):
         if self.worker:
@@ -389,6 +388,8 @@ def reports(engines, sample, recorded):
                         moved(engines.official(sample, STAGES, **said)), engines.program(sample, STAGES, **said))
     steps = schedule(sample.name, functions)
     commands = [step.command for step in steps]
+    if sample.name in ('zero.elf', 'stopped.core'):
+        recorded = recorded | accepted(engines, in_place(engines, sample))
     official = engines.official(sample, commands)
     yield from rows('matrix', steps, moved(official), engines.program(sample, commands), recorded)
     adapter = engines.adapter(sample, commands)
@@ -402,6 +403,22 @@ def reports(engines, sample, recorded):
     if sample.name == 'flow.wasm' and len(browser) == len(steps):
         yield from described(sample, json.loads(browser[commands.index('aflj', commands.index('aaa'))].text),
                              lambda at: json.loads(browser[steps.index(Step('aaa', 'pdfj @ functions', f'pdfj @ {at:#x}'))].text))
+
+
+IN_PLACE = 'Strings of an ELF file are where they are in the file'
+
+
+def in_place(engines, sample):
+    """the strings of a program or a memory dump whose first segment starts behind the beginning of the file. the release adds that start to their
+    offsets. it does not in a copy with an empty segment at the beginning."""
+    data = bytearray(sample.read_bytes())
+    # the header of the stack, or of the notes in a memory dump
+    spare, = (at for at in range(64, 64 + 56 * data[56], 56) if data[at:at + 4] in (b'\x51\xe5\x74\x64', b'\4\0\0\0'))
+    data[spare:spare + 56] = pack('<II6Q', 1, 0, 0, 0, 0, 0, 0, 1)
+    copy = Path(engines.folder.name, 'in-place.elf')
+    copy.write_bytes(data)
+    commands = [cmd for cmd in OPENING if cmd.startswith('izz')]
+    return {('open', cmd): (written([answer.text]), IN_PLACE) for cmd, answer in zip(commands, engines.official(copy, commands), strict=True)}
 
 
 def described(sample, functions, listing):
@@ -1029,16 +1046,20 @@ def kinds(engines, sample, recorded):
     kind = READERS.get(sample.name)
     if not kind:
         return
-    chosen = ['-F', kind] if kind in CHOSEN else []
+    chosen = ['-F', kind] if kind in CHOSEN or sample.name in REFUSED else []
     steps = [Step('open', cmd, cmd) for cmd in SAID]
     official = engines.official(sample, SAID, options=chosen)
     core = json.loads(official[0].text)['core']
     yield known_row('open', 'the reader', kind, core.get('packet') if kind.startswith('xtr.') else core['format'])
     inside = [Answer(None, answer.text.replace(str(sample).encode(), b'/input/0')) for answer in official]
     if kind not in NAMED:
-        yield from rows('program', steps, inside, engines.program(sample, SAID, options=chosen), recorded)
-    if not chosen:
+        yield from rows('program', steps, inside, engines.program(sample, SAID, options=chosen if kind in CHOSEN else []), recorded)
+    if kind not in CHOSEN:
         yield from rows('opened', steps, official, engines.browser(sample, SAID), recorded)
+    if sample.name in REFUSED:
+        commands = ['iej', 'iSSj']
+        yield from rows('opened', [Step('without -F', cmd, cmd) for cmd in commands], engines.official(sample, commands),
+                        engines.browser(sample, commands), recorded)
     if kind == 'any':
         listed = {reader['name'] for reader in json.loads(engines.official(sample, ['iLj'])[0].text)}
         yield known_row('open', 'readers without a sample', [], sorted(listed - WRITTEN.keys() - ELSEWHERE.keys()))
@@ -1056,9 +1077,9 @@ def tally(counts):
     return ', '.join(f'{count} {status}' for status, count in sorted(counts.items()))
 
 
-def expected(suite, sample, jsdec=False):
-    """the recorded answers for a sample, by stage and command. the package with the decompiler has some of its own."""
-    return {(stage, cmd): (answer, reason) for name in [suite, *[suite + ' with jsdec'] * jsdec] for reason, entry in REGISTER.items()
+def expected(suite, sample, plugins=()):
+    """the recorded answers for a sample, by stage and command. a package with plugins has some of its own."""
+    return {(stage, cmd): (answer, reason) for name in [suite, *[suite + ' with plugins'] * bool(plugins)] for reason, entry in REGISTER.items()
             for stage, answers in entry['answers'].get(name, {}).get(sample.name, {}).items() for cmd, answer in answers.items()}
 
 
@@ -1077,7 +1098,7 @@ def run(rizin, dist, jobs, patched=False, bare=False):
         if not hasattr(thread, 'engines'):
             thread.engines = Engines(rizin, dist, patched, bare)
             opened.append(thread.engines)
-        start, found, recorded = monotonic(), [], {} if patched else expected(name, sample, thread.engines.jsdec)
+        start, found, recorded = monotonic(), [], {} if patched else expected(name, sample, thread.engines.plugins)
         try:
             for row in suite(thread.engines, sample, recorded):
                 found.append(row)
