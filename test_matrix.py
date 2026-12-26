@@ -10,11 +10,12 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from commands import BYTES, GIVEN, LATE, MARKS, SETUP, SKIP, SKIPPED, calls, compare, leftover, plan
-from compare import JSDEC, REGISTER, SETTINGS, STAGES, Answer, Engines, Step, compare_projects, complete, debug, digest, expected, facts, frames, hollow, judge
+from commands import BYTES, GIVEN, LATE, MARKS, SETUP, SKIP, SKIPPED, byte_lines, calls, compare, leftover, plan
+from compare import ended, REGISTER, SETTINGS, STAGES, Answer, Engines, Step, compare_projects, complete, debug, digest, expected, facts, frames, hollow, judge
 from compare import as_released, as_saved, opened, renamed, rows, run, schedule, settings, settle, through_project, untyped, widened, with_members, without_data, written
 from fixtures import FACTS, MADE_BY, NAMES, STARTED
 from package_runtime import data_section
+from kinds import REFUSED
 from matrix import accept, answered, cause, changes, count, gaps, load, owners, resolve, side_by_side, stale, strays, summary, write_differences, write_tables
 
 HERE = Path(__file__).resolve().parent
@@ -110,6 +111,9 @@ class JudgeTests(unittest.TestCase):
         # a command that ends in another way is never on purpose.
         native, known = [Answer(2, b'one')], {('aa', 'afl'): ('two', 'ends elsewhere')}
         self.assertEqual((row(b'two', known)['status'], row(b'two', {})['answer']), ('different', None))
+        # only a report that asks for it records the other status with the answer.
+        ends = [ended(Answer(2, b'one'), Answer(0, b'')), ended(Answer(0, b'x'), Answer(None, b'x')), ended(Answer(2, b''), None)]
+        self.assertEqual(ends, [(Answer(None, b'2\none'), Answer(None, b'0\n')), (Answer(0, b'x'), Answer(None, b'x')), (Answer(2, b''), None)])
 
 
 class StopTests(unittest.TestCase):
@@ -227,7 +231,7 @@ class ReleaseTests(unittest.TestCase):
 
 class RunTests(unittest.TestCase):
     def test_a_recorded_answer_needs_its_report(self):
-        engines = SimpleNamespace(jsdec=False, build='b', close=lambda: None)
+        engines = SimpleNamespace(plugins=[], build='b', close=lambda: None)
         suite = lambda *_: rows('own', [Step('open', 'fl', 'fl')], [Answer(0, b'1')], [Answer(0, b'1')])
         for known, failed in [({}, False), ({('open', 'fl='): ('1', 'why')}, True)]:
             said = StringIO()
@@ -237,7 +241,7 @@ class RunTests(unittest.TestCase):
             self.assertEqual('README.md: no report for the recorded answer to open, fl=' in said.getvalue(), failed)
 
     def test_a_suite_without_reports_fails(self):
-        engines, said = SimpleNamespace(jsdec=False, build='b', close=lambda: None), StringIO()
+        engines, said = SimpleNamespace(plugins=[], build='b', close=lambda: None), StringIO()
         with (patch('compare.Engines', return_value=engines), patch('compare.expected', return_value={}),
               redirect_stdout(StringIO()), redirect_stderr(said)):
             self.assertTrue(run('rizin', 'dist', [('own', lambda *_: [], HERE / 'README.md')]))
@@ -413,8 +417,11 @@ class ProjectTests(unittest.TestCase):
 
     def test_a_command_that_ends_the_official_program_is_named(self):
         engines = SimpleNamespace(native=[], rizin='rizin')
-        engines.split = lambda _, sample, commands: [Answer(None, b'')] * next((at for at, cmd in enumerate(commands) if cmd in ('aflj', 'afvlj')), len(commands))
+        until = lambda commands, *fatal: [Answer(None, b'')] * next((at for at, cmd in enumerate(commands) if cmd in fatal), len(commands))
+        engines.split = lambda _, sample, commands: until(commands, 'aflj', 'afvlj')
+        engines.adapted = lambda sample, commands, *options: until(commands, 'aflj', *['tfj'] * (options == ('--resume', 'a')))
         self.assertEqual(Engines.fatal(engines, 'templates', ['Poo a'], ['aflj', 'tj', 'afvlj', 'fl']), ['aflj', 'afvlj'])
+        self.assertEqual(Engines.fatal(engines, 'templates', ['Poo a'], ['fl', 'tfj', 'aflj'], '--resume', 'a'), ['aflj', 'tfj'])
         with self.assertRaisesRegex(ValueError, "stopped at 'aflj'"):
             Engines.fatal(engines, 'templates', ['aflj'], ['tj'])
 
@@ -428,6 +435,11 @@ class ProjectTests(unittest.TestCase):
             marked = named[0].replace(f'"{name}",', f'"{name}","manual_name":true,'), '90'
             self.assertEqual(settle(leftover(named, marked, before, before), 'inc manual_name', 'named')['status'], status)
             self.assertEqual(leftover(named, marked, named, named)['status'], 'different')
+
+    def test_written_bytes_are_an_answer_without_the_program_around_them(self):
+        answers = [leftover(*map(byte_lines, [(SAVED, code + '3930'), (SAVED, code + '9090'), *[(SAVED, code + '0000')] * 2]))['answer']
+                   for code in ('5548', '31c0')]
+        self.assertEqual(answers, ['-2: 39\n-3: 30\n+2: 90\n+3: 90'] * 2)
 
     def test_a_native_program_with_the_patches_has_the_marks_too(self):
         text = SAVED.replace('"main",', '"main","manual_name":true,')
@@ -470,7 +482,7 @@ class ExampleTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertFalse(SKIP.match(name))
 
-    def outcomes(self, *calls, ignored=(), said=({}, {}, {}), jsdec=False, failed=(), recorded={}):
+    def outcomes(self, *calls, ignored=(), said=({}, {}, {}), plugins=(), failed=(), recorded={}):
         def answers(commands, said, ignored=(), failed=()):
             marks, named = [], ''
             for command in commands:
@@ -486,7 +498,7 @@ class ExampleTests(unittest.TestCase):
                 text = project if word == '@project' else {BYTES: b'90\n', 'tfj': b'[]'}.get(command) or said.get(command, b'')
                 yield Answer(2 * (command in failed), text)
         official, driver, browser = said
-        engines = SimpleNamespace(patched=False, official=lambda _, commands: list(answers(commands, official)), jsdec=jsdec,
+        engines = SimpleNamespace(patched=False, official=lambda _, commands: list(answers(commands, official)), plugins=plugins,
                                   adapter=lambda _, commands: list(answers(commands, driver)),
                                   browser=lambda _, commands: list(answers(commands, browser, ignored, failed)),
                                   project=lambda answer: answer.text.decode())
@@ -504,18 +516,19 @@ class ExampleTests(unittest.TestCase):
         outcome = lambda known, *failed: self.outcomes('wrong', failed=failed, recorded={('aaa', 'wrong'): (known, 'refused')})
         self.assertEqual((outcome('2\0', 'wrong'), outcome('2\0'), outcome(written([b'']), 'wrong')), (['expected'], ['different'], ['different']))
 
-    def test_only_its_own_package_has_the_decompiler(self):
+    def test_only_the_full_package_has_plugins(self):
+        jsdec = [dict(name='jsdec', settings={'jsdec.il': 'false', 'jsdec.paddr': 'false'})]
         short, long = b'dex\n', b'dex\njsdec\n'
-        for jsdec, official, driver, browser, status in [
-                (True, short, long, long, 'expected'), (True, short, long, short, 'different'), (True, short, short, long, 'different'),
-                (False, short, short, long, 'different'), (True, long, short, short, 'different')]:
-            with self.subTest(jsdec=jsdec, official=official, driver=driver, browser=browser):
-                self.assertEqual(self.outcomes('Lcq', said=[{'Lcq': text} for text in (official, driver, browser)], jsdec=jsdec), [status])
-        saved = 'cfg.wseek=false\n' + JSDEC
-        for jsdec, text, left in [(True, saved, 'cfg.wseek=false\n'), (False, saved, saved),
-                                  (True, saved.replace('paddr=false', 'paddr=true'), saved.replace('paddr=false', 'paddr=true'))]:
-            self.assertEqual(Engines.project(SimpleNamespace(jsdec=jsdec), Answer(0, text.encode())), left)
-        stock, own = (expected('commands', Path('functions.elf'), jsdec) for jsdec in (False, True))
+        for plugins, official, driver, browser, status in [
+                (jsdec, short, long, long, 'expected'), (jsdec, short, long, short, 'different'), (jsdec, short, short, long, 'different'),
+                ([], short, short, long, 'different'), (jsdec, long, short, short, 'different')]:
+            with self.subTest(plugins=plugins, official=official, driver=driver, browser=browser):
+                self.assertEqual(self.outcomes('Lcq', said=[{'Lcq': text} for text in (official, driver, browser)], plugins=plugins), [status])
+        saved = 'cfg.wseek=false\njsdec.il=false\njsdec.paddr=false\nscr.color=0\n'
+        for plugins, text, left in [(jsdec, saved, 'cfg.wseek=false\nscr.color=0\n'), ([], saved, saved),
+                                  (jsdec, saved.replace('paddr=false', 'paddr=true'), saved.replace('paddr=false', 'paddr=true'))]:
+            self.assertEqual(Engines.project(SimpleNamespace(plugins=plugins), Answer(0, text.encode())), left)
+        stock, own = (expected('commands', Path('functions.elf'), plugins) for plugins in ([], jsdec))
         self.assertEqual(stock.keys(), own.keys())
         self.assertNotEqual(stock['aaa', 'elJ'][0], own['aaa', 'elJ'][0])
 
@@ -614,7 +627,7 @@ class BaselineTests(unittest.TestCase):
         rows, _ = load(lines(CELLS) + [json.dumps(dict(name='tiny', suite='own', stage='open', cmd='te', status='expected', reason='half an enum',
                                                        first=['te sum', 'line 2', 'one', 'two']))])
         entry = lambda review, answers={}: dict(owner='report-text', review=review, answers=answers)
-        register = {'half an enum': entry('0.10.0'), 'gone': entry('0.9.2'), 'decompiler': entry('0.9.2', {'commands with jsdec': {}})}
+        register = {'half an enum': entry('0.10.0'), 'gone': entry('0.9.2'), 'decompiler': entry('0.9.2', {'commands with plugins': {}})}
         self.assertEqual(list(stale(rows, register, '0.9.1')), ['no report differs any more, report-text: gone'])
         self.assertEqual([line[:20] for line in stale(rows, register, '0.10.0')], ['due for review since'] * 3)
         with TemporaryDirectory() as folder:
@@ -715,10 +728,12 @@ class CommittedTests(unittest.TestCase):
             self.assertTrue(reason and not reason.endswith('.'))
             self.assertLessEqual(set(entry['owner'].split(', ')), patches | {'browser', 'release'}, reason)
             self.assertRegex(entry['review'], r'^\d+\.\d+\.\d+$')
-            for samples in entry['answers'].values():
+            for suite, samples in entry['answers'].items():
                 for name, stages in samples.items():
-                    # the facts of a compiled sample follow from its source.
-                    self.assertTrue(MADE_BY[name] == () or stages.keys() <= {'native', 'package'})
+                    # the facts of a compiled sample follow from its source, the names of commands from none. what has an answer for all samples depends on no compiler.
+                    shared = {stage: answers.keys() for stage, answers in samples.get('*', {}).items()}
+                    self.assertTrue(suite == 'completion' or name == '*' or (MADE_BY | dict.fromkeys(REFUSED, ())).get(name) == () or stages.keys() <= {'native', 'package'}
+                                    or all(answers.keys() <= shared.get(stage, set()) for stage, answers in stages.items()), name)
                     self.assertTrue(all(answers and all(isinstance(text, str) for text in answers.values()) for answers in stages.values()))
 
 
