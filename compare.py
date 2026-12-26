@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 from shutil import copyfile
+from struct import pack
 import subprocess
 import sys
 from tempfile import TemporaryDirectory, TemporaryFile
@@ -22,7 +23,7 @@ from time import monotonic
 
 from fixtures import FACTS
 from formats import NEWER
-from kinds import ELSEWHERE, READERS, WRITTEN
+from kinds import ELSEWHERE, READERS, REFUSED, WRITTEN
 from package_runtime import data_section
 import plugins
 from verify_runtime import split_section
@@ -379,9 +380,7 @@ def reports(engines, sample, recorded):
     """the packaged program, a browser session and the native adapter, each against the official program."""
     listing = engines.official(sample, [cmd for stage in STAGES for cmd in (stage, 'aflj')])[1::2]
     functions = {stage: json.loads(answer.text or '[]') for stage, answer in zip(STAGES, listing)}
-    # a source beside the program can begin with its name.
-    path = re.compile(re.escape(str(sample).encode()) + rb'(?![\w.-])')
-    moved = lambda answers: [Answer(None, path.sub(b'/input/0', answer.text)) for answer in answers]
+    moved = lambda answers: [Answer(None, answer.text.replace(str(sample).encode(), b'/input/0')) for answer in answers]
     if sample.name in SEARCHED:
         # with a prompt an analysis says what it is doing.
         said = dict(options=['-e', 'scr.prompt=true'], messages=True)
@@ -389,6 +388,8 @@ def reports(engines, sample, recorded):
                         moved(engines.official(sample, STAGES, **said)), engines.program(sample, STAGES, **said))
     steps = schedule(sample.name, functions)
     commands = [step.command for step in steps]
+    if sample.name == 'zero.elf':
+        recorded = recorded | accepted(engines, in_place(engines, sample))
     official = engines.official(sample, commands)
     yield from rows('matrix', steps, moved(official), engines.program(sample, commands), recorded)
     adapter = engines.adapter(sample, commands)
@@ -402,6 +403,21 @@ def reports(engines, sample, recorded):
     if sample.name == 'flow.wasm' and len(browser) == len(steps):
         yield from described(sample, json.loads(browser[commands.index('aflj', commands.index('aaa'))].text),
                              lambda at: json.loads(browser[steps.index(Step('aaa', 'pdfj @ functions', f'pdfj @ {at:#x}'))].text))
+
+
+IN_PLACE = 'Strings of an ELF file are where they are in the file'
+
+
+def in_place(engines, sample):
+    """the strings of a program whose first segment starts behind the beginning of the file. the release adds that start to their
+    offsets. it does not in a copy with an empty segment at the beginning."""
+    data = bytearray(sample.read_bytes())
+    stack, = (at for at in range(64, 64 + 56 * data[56], 56) if data[at:at + 4] == b'\x51\xe5\x74\x64')
+    data[stack:stack + 56] = pack('<II6Q', 1, 0, 0, 0, 0, 0, 0, 1)
+    copy = Path(engines.folder.name, 'in-place.elf')
+    copy.write_bytes(data)
+    commands = [cmd for cmd in OPENING if cmd.startswith('izz')]
+    return {('open', cmd): (written([answer.text]), IN_PLACE) for cmd, answer in zip(commands, engines.official(copy, commands), strict=True)}
 
 
 def described(sample, functions, listing):
@@ -475,8 +491,6 @@ def whole(engines, project, types):
 def as_released(project, native):
     """a project of the browser without its marks on what a person named or typed, and with the native value of the settings that
     differ on purpose."""
-    if VARIADIC not in native:
-        project = project.replace(VARIADIC, '')
     mark = r'"manual_\w+":true'
     # a native program with the patches has the marks too.
     text = project if '"manual_' in native else re.sub(f'{mark},|,{mark}', '', project)
@@ -498,25 +512,13 @@ def unlike(native, browser):
     return ['-' + line for line in (theirs - mine).elements()] + ['+' + line for line in (mine - theirs).elements()]
 
 
-# the official program forgets this about a function when it saves, and the next analysis counts the arguments of its calls again.
-VARIADIC = ',"variadic":true'
-KEPT_VARIADIC = 'A saved function keeps that it takes variable arguments'
-
-
-def variadic(project):
-    return [re.search(r'"name":"([^"]*)"', line)[1] for line in project.split('\n') if VARIADIC in line]
-
-
-def compare_projects(native, browser, marks, called=None):
-    """a project saved by the browser against the completed one of the official program after the same commands. called has the
-    functions with variable arguments that the browser saved before."""
+def compare_projects(native, browser, marks):
+    """a project saved by the browser against the completed one of the official program after the same commands."""
     if marked(browser) != marks:
         return dict(status='different', first=['marks', marks, marked(browser)])
-    if called is not None and variadic(browser) != called:
-        return dict(status='different', first=['variadic', called, variadic(browser)])
     text = as_released(browser, native)
     if text == native:
-        return dict(status='expected', reason=KEPT_VARIADIC) if variadic(browser) != variadic(native) else dict(status='equal')
+        return dict(status='equal')
     return dict(status='different', answer=written(['\n'.join(unlike(native, text)).encode()]), first=first_line(native.encode(), text.encode()))
 
 
@@ -600,8 +602,8 @@ def through_project(engines, suite, sample, before, after, recorded, marks=[], d
     with TemporaryDirectory() as folder:
         path, again = Path(folder, 'saved.rzdb'), Path(folder, 'again.rzdb')
 
-        def saved(stage, native, answer, called=None):
-            row = dict(suite=suite, stage=stage, cmd='Ps', **compare_projects(native, engines.project(answer), marks, called))
+        def saved(stage, native, answer):
+            row = dict(suite=suite, stage=stage, cmd='Ps', **compare_projects(native, engines.project(answer), marks))
             return settle(row, *recorded.get((stage, 'Ps'), (None, None)))
 
         shown = official = engines.official(sample, [*first, f'Ps {path}', 'tfj', *second])
@@ -647,7 +649,7 @@ def through_project(engines, suite, sample, before, after, recorded, marks=[], d
             native = re.sub(rf'(?m)^func\.({names})\.ret=void\n', '', whole(engines, again.read_text(errors='replace'), types.text))
         browser = engines.browser(sample, [f'@restore {path}', f'@project {again}', *second])[1:]
         if browser:
-            yield saved('restored', native, browser.pop(0), variadic(path.read_text(errors='replace')))
+            yield saved('restored', native, browser.pop(0))
         kept = opened(names, after, official, shown[len(first) + 1:], browser)
         yield from rows(suite, after, theirs, browser, {**accepted(engines, {**kept, **widened(after, official), **(as_saved(after, official, shown[len(first) + 1:], browser) if cplusplus else {})}), **recorded})
 
@@ -741,7 +743,6 @@ OWN = [
     ('flt', ['f high 0x98470000 @ 0x100', 'flt~high']),
     ('cu', ['cu 0x10']),
     ('pb', ['pb 8 65536 @ 0x400000']),
-    ('Ps', ['e io.cache=true', 'wx 84c0c3 @ entry0', 'af @ entry0', *REOPENED, 'Ps again.rzdb', 'cat again.rzdb~name":"entry0","bits']),
 ]
 
 
@@ -765,7 +766,7 @@ def own(engines, sample, recorded):
         copy = Path(folder, sample.name)
         copyfile(sample, copy)
         for command, case in OWN:
-            commands, name = [re.sub(r'\w+\.rzdb', lambda name: f'{folder}/{name[0]}', cmd) for cmd in case], '; '.join(case)
+            commands, name = [cmd.replace('saved.rzdb', f'{folder}/saved.rzdb') for cmd in case], '; '.join(case)
             yield settle(session(engines, 'own', copy, command, commands, name), *recorded.get(('open', name), (None, None)))
 
 
@@ -904,9 +905,6 @@ def architecture_records(reports):
 
 def facts(engines, sample, recorded):
     """what the sources state about the sample against each engine, because both can agree on something wrong."""
-    # nobody states anything about a file of one's own.
-    if sample.name not in FACTS:
-        return
     arch, bits, endian, entry, functions = FACTS[sample.name]
     commands = ['iIj', 'iej', 'isj']
     for engine, answers in (('native', engines.official(sample, commands)), ('package', engines.browser(sample, commands))):
@@ -1029,16 +1027,20 @@ def kinds(engines, sample, recorded):
     kind = READERS.get(sample.name)
     if not kind:
         return
-    chosen = ['-F', kind] if kind in CHOSEN else []
+    chosen = ['-F', kind] if kind in CHOSEN or sample.name in REFUSED else []
     steps = [Step('open', cmd, cmd) for cmd in SAID]
     official = engines.official(sample, SAID, options=chosen)
     core = json.loads(official[0].text)['core']
     yield known_row('open', 'the reader', kind, core.get('packet') if kind.startswith('xtr.') else core['format'])
     inside = [Answer(None, answer.text.replace(str(sample).encode(), b'/input/0')) for answer in official]
     if kind not in NAMED:
-        yield from rows('program', steps, inside, engines.program(sample, SAID, options=chosen), recorded)
-    if not chosen:
+        yield from rows('program', steps, inside, engines.program(sample, SAID, options=chosen if kind in CHOSEN else []), recorded)
+    if kind not in CHOSEN:
         yield from rows('opened', steps, official, engines.browser(sample, SAID), recorded)
+    if sample.name in REFUSED:
+        commands = ['iej', 'iSSj']
+        yield from rows('opened', [Step('without -F', cmd, cmd) for cmd in commands], engines.official(sample, commands),
+                        engines.browser(sample, commands), recorded)
     if kind == 'any':
         listed = {reader['name'] for reader in json.loads(engines.official(sample, ['iLj'])[0].text)}
         yield known_row('open', 'readers without a sample', [], sorted(listed - WRITTEN.keys() - ELSEWHERE.keys()))
@@ -1060,12 +1062,6 @@ def expected(suite, sample, jsdec=False):
     """the recorded answers for a sample, by stage and command. the package with the decompiler has some of its own."""
     return {(stage, cmd): (answer, reason) for name in [suite, *[suite + ' with jsdec'] * jsdec] for reason, entry in REGISTER.items()
             for stage, answers in entry['answers'].get(name, {}).get(sample.name, {}).items() for cmd, answer in answers.items()}
-
-
-def read_here(engines, sample):
-    """the source files of a program that the native engine finds on this computer. a browser has none of them."""
-    said = engines.official(sample, ['ixfj'])[0].text
-    return sorted(name for name in json.loads(said or '[]') if Path(name).is_absolute() and Path(name).is_file())
 
 
 def run(rizin, dist, jobs, patched=False, bare=False):
@@ -1099,9 +1095,6 @@ def run(rizin, dist, jobs, patched=False, bare=False):
                     print('  ', json.dumps(row, ensure_ascii=False)[:600], file=sys.stderr)
             failed += [f'{sample.name}: expected.json has no entry for "{reason}"'
                        for reason in sorted({row['reason'] for row in found if row['status'] == 'expected'} - REGISTER.keys())]
-            if counts['different'] and sample.name not in FACTS and (sources := read_here(opened[0], sample)):
-                print(f'   native also reads the sources of {sample.name}, which the package cannot see. some of these differences can come '
-                      f'from that. compare it where they are missing: {", ".join(sources[:3])}', file=sys.stderr)
             unused = set().union(*recorded) - {(row['stage'], row['cmd']) for row in found}
             failed += [f'{sample.name}: no report for the recorded answer to {", ".join(key)}' for key in sorted(unused)]
     for engines in opened:

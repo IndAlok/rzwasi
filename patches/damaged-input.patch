@@ -1,16 +1,17 @@
 diff --git a/librz/bin/format/omf/omf_common.c b/librz/bin/format/omf/omf_common.c
-index 4674b77..ce1d890 100644
+index 4674b771..3b6f30c0 100644
 --- a/librz/bin/format/omf/omf_common.c
 +++ b/librz/bin/format/omf/omf_common.c
-@@ -131,7 +131,7 @@ static OMF_record *rz_bin_format_omf_load_record_omf(RZ_NONNULL rz_bin_omf_base_
- 	}
- 	// at least a record have a type a size and a checksum
- 	if (tainted_value > max_record_size ||
--		tainted_value > buf_size - 3 || buf_size < 4) {
-+		buf_size < 4 || tainted_value > buf_size - 4) {
- 		RZ_LOG_ERROR("Invalid record (too long)\n");
+@@ -146,7 +146,8 @@ static OMF_record *rz_bin_format_omf_load_record_omf(RZ_NONNULL rz_bin_omf_base_
  		RZ_FREE(new);
  		return NULL;
+ 	}
+-	new->checksum = buf[offset + new->size];
++	// the length counts the checksum, which is the last byte of the record
++	new->checksum = buf[offset + new->size - 1];
+ 	return new;
+ }
+ 
 diff --git a/librz/magic/magic-load.c b/librz/magic/magic-load.c
 index 2ea6a12..c501845 100644
 --- a/librz/magic/magic-load.c

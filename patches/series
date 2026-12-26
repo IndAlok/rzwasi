@@ -63,3 +63,7 @@ analysis-stops.patch
 search-windows.patch
 absurd-arguments.patch
 damaged-input.patch
+string-offsets.patch
+refused-files.patch
+reopened-slice.patch
+zero-register.patch
