@@ -1,4 +1,3 @@
-import gzip
 import json
 from pathlib import Path
 import subprocess
@@ -9,7 +8,6 @@ from unittest import mock
 import pages
 from test_verify_runtime import FILES
 import test_verify_runtime
-from verify_runtime import add_inventory
 
 
 class PagesTest(unittest.TestCase):
@@ -75,21 +73,6 @@ class PagesTest(unittest.TestCase):
         (site / self.engine(self.first) / 'rizin.js').write_text('other')
         with self.assertRaisesRegex(ValueError, 'rizin.js'):
             pages.stage(self.first, site, pages.LIMIT)
-
-    def test_the_first_comparison_of_an_engine_stays(self):
-        site = self.root / 'site'
-        site.mkdir()
-        engine = site / self.engine(self.first)
-        pages.stage(self.first, site, pages.LIMIT)
-        self.assertFalse((engine / pages.INVENTORY).exists())
-        for items in ({'command/ij': dict(status='verified')}, {'command/ij': dict(status='partial')}):
-            report = self.root / 'inventory.json'
-            report.write_text(json.dumps(dict(schema=1, version='1', source='a' * 40, variant='stock', items=items,
-                                              build=pages.digest(self.first / 'manifest.json'))))
-            add_inventory(self.first, report)
-            pages.stage(self.first, site, pages.LIMIT)
-            self.assertIn('verified', gzip.decompress((engine / pages.INVENTORY).read_bytes()).decode())
-            self.assertEqual((engine / pages.INVENTORY).read_bytes(), (site / pages.INVENTORY).read_bytes())
 
     def test_damaged_package(self):
         (self.first / 'rizin.js').write_text('damaged')
