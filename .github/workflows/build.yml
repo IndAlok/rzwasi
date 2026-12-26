@@ -22,26 +22,27 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  full:
+    uses: ./.github/workflows/package.yml
+    with:
+      variant: full
+      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.rizin_version }}
+
+  # without plugins every answer is the one of the official program.
   stock:
     uses: ./.github/workflows/package.yml
     with:
       variant: stock
-      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.rizin_version }}
-
-  jsdec:
-    uses: ./.github/workflows/package.yml
-    with:
-      variant: jsdec
 
   publish:
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
-    needs: stock
+    needs: [full, stock]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
     env:
-      RIZIN_VERSION: ${{ needs.stock.outputs.version }}
+      RIZIN_VERSION: ${{ needs.full.outputs.version }}
     steps:
       - uses: actions/checkout@v7
 

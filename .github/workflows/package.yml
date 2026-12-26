@@ -5,7 +5,7 @@ on:
   workflow_call:
     inputs:
       variant:
-        description: stock or jsdec
+        description: full or stock
         type: string
         required: true
       version:
@@ -28,8 +28,6 @@ jobs:
     name: Build and compare
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    # the decompiler is experimental, and nothing of it is published.
-    continue-on-error: ${{ inputs.variant == 'jsdec' }}
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -39,7 +37,7 @@ jobs:
         id: version
         env:
           REQUESTED_RIZIN_VERSION: ${{ inputs.version }}
-          SUFFIX: ${{ inputs.variant == 'jsdec' && '-jsdec' || '' }}
+          SUFFIX: ${{ inputs.variant == 'stock' && '-stock' || '' }}
         run: |
           pinned=$(tr -d '\r\n' < VERSION)
           version=${REQUESTED_RIZIN_VERSION:-$pinned}
@@ -66,7 +64,7 @@ jobs:
           actions-cache-folder: 'emsdk-cache'
 
       - name: Build
-        run: ./build.sh -o dist -v "$RIZIN_VERSION" ${{ inputs.variant == 'jsdec' && '--jsdec' || '' }}
+        run: ./build.sh -o dist -v "$RIZIN_VERSION" ${{ inputs.variant == 'stock' && '--stock' || '' }}
 
       - uses: actions/setup-node@v7
         with:
@@ -91,7 +89,6 @@ jobs:
         run: |
           ./build.sh --native -o reference
           python3 verify_runtime.py dist --check-sources
-          if [[ -d .jsdec-src ]]; then export JSDEC_DIR=$PWD/.jsdec-src; fi
           CC=musl-gcc ./build-native-session.sh reference
           ./test-profile.sh reference/bin/rizin dist reports
           python3 verify_runtime.py dist "$PACKAGE.zip" --inventory reports/inventory.json

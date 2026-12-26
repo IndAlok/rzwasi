@@ -1,0 +1,40 @@
+diff --git a/librz/arch/asm.c b/librz/arch/asm.c
+index 4cc3c645..231ffdcf 100644
+--- a/librz/arch/asm.c
++++ b/librz/arch/asm.c
+@@ -793,9 +793,10 @@ static RzAsmAssembleCallback find_assembler(RZ_NONNULL const RzAsm *a, RZ_NULLAB
+ /**
+  * \brief Returns the assemble() callback to use with the selected plugin.
+  *
++ * The assembler of asm.assembler comes first, when it knows the architecture.
+  * When the selected plugin does not support assembling, another plugin of
+- * the same architecture is used: for the AT&T syntax the GNU as one, otherwise
+- * keystone first, then the nz one and at last any other plugin.
++ * the same architecture is used: for the AT&T syntax keystone, then the GNU as
++ * one, otherwise the nz one first, then keystone and at last any other plugin.
+  *
+  * \param a The RzAsm to use
+  * \return The callback or NULL when no plugin can assemble.
+@@ -804,14 +805,18 @@ RZ_IPI RzAsmAssembleCallback asm_get_assemble_callback(RZ_NONNULL const RzAsm *a
+ 	rz_return_val_if_fail(a, NULL);
+ 	if (!a->cur) {
+ 		return NULL;
++	} else if (a->acur && assembler_matches(a, a->acur)) {
++		return a->acur->assemble;
+ 	} else if (a->cur->assemble) {
+ 		return a->cur->assemble;
+-	} else if (a->syntax == RZ_ASM_SYNTAX_ATT) {
+-		return find_assembler(a, ".as");
+ 	}
+-	RzAsmAssembleCallback ase = find_assembler(a, ".ks");
++	const bool att = a->syntax == RZ_ASM_SYNTAX_ATT;
++	RzAsmAssembleCallback ase = find_assembler(a, att ? ".ks" : ".nz");
+ 	if (!ase) {
+-		ase = find_assembler(a, ".nz");
++		ase = find_assembler(a, att ? ".as" : ".ks");
++	}
++	if (att) {
++		return ase;
+ 	}
+ 	return ase ? ase : find_assembler(a, NULL);
+ }
