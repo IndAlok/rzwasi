@@ -533,10 +533,10 @@
    "commands with plugins": {
     "functions.elf": {
      "aaa": {
-      "elJ": "c850b5c7e5854859371a9e1c43b39bcd9913dade40bd93720270b7094cd8e5ab",
-      "elj": "f0e881a5d314071a5dfb43d59d498ffb8a2aaedda48089cd544a5cb1159759cd",
-      "ell": "fb6a486336e64fb3ad876abe817fce1ec0d1a8e0d46a8bd4faaba38f08910a9a",
-      "elq": "57b701a70e912a3cc7fbcf34aae76305df6324062ede17592cbec1060fd716fa"
+      "elJ": "3b09c16e2adbf9e6582634d106bf89b4648433d33d7e8854ed4953b98bd12413",
+      "elj": "26beb7cfa4e02acd2f8c9271d908f35569c61a2ec7ec8d7bbdd0839444fe8922",
+      "ell": "6d2a5bc6bd54299cad7e79ddc9d920a9010b8a469c22a77c0b48c4c9bb1c1475",
+      "elq": "68f4af8bc467bf0f4e572360e2dfaad83bc087645a09f78368b498192a7aba31"
      }
     }
    }
