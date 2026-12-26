@@ -1,0 +1,1055 @@
+diff --git a/src/RizinPrintC.cpp b/src/RizinPrintC.cpp
+index 77ec979..63d40ab 100644
+--- a/src/RizinPrintC.cpp
++++ b/src/RizinPrintC.cpp
+@@ -13,12 +13,14 @@
+ 
+ using namespace ghidra;
+ 
++const char *const RizinPrintC::language = "rizin-c-language";
++
+ // Constructing this registers the capability
+ RizinPrintCCapability RizinPrintCCapability::inst;
+ 
+ RizinPrintCCapability::RizinPrintCCapability(void)
+ {
+-	name = "rizin-c-language";
++	name = RizinPrintC::language;
+ 	isdefault = false;
+ }
+ 
+diff --git a/src/RizinPrintC.h b/src/RizinPrintC.h
+index afaf607..169e896 100644
+--- a/src/RizinPrintC.h
++++ b/src/RizinPrintC.h
+@@ -13,6 +13,9 @@ class RizinPrintC : public ghidra::PrintC
+ 		std::string genericFunctionName(const ghidra::Address &addr) override;
+ 
+ 	public:
++		// who asks for the language by this name also links the object that registers it.
++		static const char *const language;
++
+ 		explicit RizinPrintC(ghidra::Architecture *g, const std::string &nm = "c-language");
+ 
+ };
+diff --git a/src/SleighAsm.cpp b/src/SleighAsm.cpp
+index bce85a3..78c20e0 100644
+--- a/src/SleighAsm.cpp
++++ b/src/SleighAsm.cpp
+@@ -5,6 +5,7 @@
+ #include "SleighAsm.h"
+ #include "ArchMap.h"
+ #include "rz_ghidra_internal.h"
++#include "rz_ghidra_parts.h"
+ 
+ using namespace ghidra;
+ 
+@@ -29,6 +30,7 @@ void SleighAsm::init(const char *cpu, int bits, bool bigendian, RzConfig *cfg)
+ 	if(description.empty())
+ 	{
+ 		/* Initialize sleigh spec files */
++		rz_ghidra_lib_init();
+ 		scanSleigh(getSleighHome(cfg));
+ 		collectSpecfiles();
+ 	}
+@@ -458,34 +460,14 @@ std::string SleighAsm::getSleighHome(RzConfig *cfg)
+ 			return path;
+ 	}
+ 
+-	// SLEIGHHOME env
+-	path = getenv("SLEIGHHOME");
+-	if(path && *path)
+-	{
+-		if(cfg)
+-			rz_config_set(cfg, varname, path);
+-		return path;
+-	}
+-
+-	std::string shared = SharedSleighHome();
+-	if(!shared.empty())
+-	{
+-		if(cfg)
+-			rz_config_set(cfg, varname, shared.c_str());
+-		return shared;
+-	}
+-
+-	path = rz_str_home(".local/share/rizin/rz-pm/git/ghidra");
+-	if(rz_file_is_directory(path))
+-	{
+-		if(cfg)
+-			rz_config_set(cfg, varname, path);
+-		std::string res(path);
+-		rz_mem_free((void *)path);
+-		return res;
+-	}
+-	else
++	char *home = rz_ghidra_find_home();
++	if(!home)
+ 		throw LowlevelError("No Sleigh Home found!");
++	std::string found(home);
++	rz_mem_free(home);
++	if(cfg)
++		rz_config_set(cfg, varname, found.c_str());
++	return found;
+ }
+ 
+ int SleighAsm::disassemble(RzAsmOp *op, ut64 offset, const ut8 *buf, size_t size)
+diff --git a/src/analysis_ghidra.cpp b/src/analysis_ghidra.cpp
+index 8542e69..703bbd2 100644
+--- a/src/analysis_ghidra.cpp
++++ b/src/analysis_ghidra.cpp
+@@ -3,7 +3,6 @@
+ // SPDX-FileCopyrightText: 2020 pancake <pancake@youterm.com>
+ // SPDX-License-Identifier: LGPL-3.0-or-later
+ 
+-#include <rz_lib.h>
+ #include <rz_analysis.h>
+ #include <rz_esil/rz_esil.h>
+ #include <cfloat>
+@@ -12,6 +11,7 @@
+ #include "SleighAsm.h"
+ #include "SleighAnalysisValue.h"
+ #include "rz_ghidra_internal.h"
++#include "rz_ghidra_parts.h"
+ 
+ #define EANALYSIS(e) ((RzAnalysis *)(esil->panalysis))
+ 
+@@ -42,7 +42,7 @@ static bool setup_sleigh(RzAnalysis *analysis)
+ 	return true;
+ }
+ 
+-static int archinfo(RzAnalysis *analysis, RzAnalysisInfoType query)
++int rz_ghidra_archinfo(RzAnalysis *analysis, RzAnalysisInfoType query)
+ {
+ 	if(!setup_sleigh(analysis))
+ 		return -1;
+@@ -1394,8 +1394,8 @@ static bool analysis_type_NOP(const std::vector<Pcodeop> &Pcodes)
+ }
+ */
+ 
+-static int sleigh_op(RzAnalysis *a, RzAnalysisOp *analysis_op, ut64 addr, const ut8 *data, int len,
+-                     RzAnalysisOpMask mask)
++int rz_ghidra_op(RzAnalysis *a, RzAnalysisOp *analysis_op, ut64 addr, const ut8 *data, int len,
++                 RzAnalysisOpMask mask)
+ {
+ 	if(!setup_sleigh(a))
+ 		return -1;
+@@ -1801,7 +1801,7 @@ static void append_hardcoded_regs(std::stringstream &buf, const std::string &arc
+ 	}
+ }
+ 
+-static char *get_reg_profile(RzAnalysis *analysis)
++char *rz_ghidra_reg_profile(RzAnalysis *analysis)
+ try
+ {
+ 	if(!setup_sleigh(analysis))
+@@ -3275,7 +3275,7 @@ end1:
+ 	return ret;
+ }
+ 
+-static bool esil_sleigh_init(void *pesil)
++bool rz_ghidra_esil_init(void *pesil)
+ {
+ 	RzAnalysisEsil *esil = (RzAnalysisEsil *)pesil;
+ 	if(!esil)
+@@ -3319,33 +3319,8 @@ static bool esil_sleigh_init(void *pesil)
+ 	return true;
+ }
+ 
+-static bool esil_sleigh_fini(void *pesil)
++bool rz_ghidra_esil_fini(void *pesil)
+ {
+ 	float_mem.clear();
+ 	return true;
+ }
+-
+-RzAnalysisPlugin rz_analysis_plugin_ghidra = {
+-	.name = "ghidra",
+-	.desc = "SLEIGH Disassembler from Ghidra",
+-	.license = "GPL3",
+-	.arch = "sleigh",
+-	.author = "FXTi",
+-	.esil = true,
+-	.archinfo = archinfo,
+-	.op = sleigh_op,
+-	.get_reg_profile = get_reg_profile,
+-	.esil_init = esil_sleigh_init,
+-	.esil_fini = esil_sleigh_fini,
+-};
+-
+-#ifndef CORELIB
+-extern "C" {
+-RZ_API RzLibStruct rizin_plugin = {
+-	/* .type = */ RZ_LIB_TYPE_ANALYSIS,
+-	/* .data = */ &rz_analysis_plugin_ghidra,
+-	/* .version = */ RZ_VERSION,
+-	/* .free = */ nullptr,
+-};
+-}
+-#endif
+diff --git a/src/analysis_plugin.c b/src/analysis_plugin.c
+new file mode 100644
+index 0000000..9f1251b
+--- /dev/null
++++ b/src/analysis_plugin.c
+@@ -0,0 +1,24 @@
++// SPDX-FileCopyrightText: 2020 FXTi <zjxiang1998@gmail.com>
++// SPDX-License-Identifier: LGPL-3.0-or-later
++
++#include <rz_analysis.h>
++#include <rz_lib.h>
++#include "rz_ghidra_parts.h"
++
++RzAnalysisPlugin rz_analysis_plugin_ghidra = {
++	.name = "ghidra",
++	.desc = "SLEIGH Disassembler from Ghidra",
++	.license = "GPL3",
++	.arch = "sleigh",
++	.author = "FXTi",
++	.esil = true,
++	.archinfo = rz_ghidra_archinfo,
++	.op = rz_ghidra_op,
++	.get_reg_profile = rz_ghidra_reg_profile,
++	.esil_init = rz_ghidra_esil_init,
++	.esil_fini = rz_ghidra_esil_fini,
++};
++
++#ifndef CORELIB
++RZ_API RzLibStruct rizin_plugin = { .type = RZ_LIB_TYPE_ANALYSIS, .data = &rz_analysis_plugin_ghidra, .version = RZ_VERSION };
++#endif
+diff --git a/src/asm_ghidra.cpp b/src/asm_ghidra.cpp
+index 59b4593..52e5924 100644
+--- a/src/asm_ghidra.cpp
++++ b/src/asm_ghidra.cpp
+@@ -1,19 +1,18 @@
+ // SPDX-FileCopyrightText: 2019-2021 Florian Märkl <info@florianmaerkl.de>
+ // SPDX-License-Identifier: LGPL-3.0-or-later
+ 
+-#include <rz_lib.h>
+ #include <rz_asm.h>
+ #include "SleighAsm.h"
+ #include "rz_ghidra_internal.h"
++#include "rz_ghidra_parts.h"
+ 
+ using namespace ghidra;
+ 
+ static SleighAsm sasm;
+-static RzIO *rio = nullptr;
+ 
+ //#define DEBUG_EXCEPTIONS
+ 
+-static int disassemble(const RzAsm *a, RzAsmOp *op, const ut8 *buf, int len)
++int rz_ghidra_disassemble(const RzAsm *a, RzAsmOp *op, const ut8 *buf, int len)
+ {
+ 	int r = 0;
+ 
+@@ -38,48 +37,3 @@ static int disassemble(const RzAsm *a, RzAsmOp *op, const ut8 *buf, int len)
+ 	op->size = r;
+ 	return r;
+ }
+-
+-static bool init(void **user)
+-{
+-	rz_ghidra_lib_init();
+-	return true;
+-}
+-
+-static bool fini(void *p)
+-{
+-	rz_ghidra_lib_fini();
+-	if(rio)
+-		rz_io_free(rio);
+-	rio = nullptr;
+-	return true;
+-}
+-
+-RzAsmPlugin rz_asm_plugin_ghidra = {
+-	/* .name = */ "ghidra",
+-	/* .arch = */ "sleigh",
+-	/* .author = */ "FXTi",
+-	/* .version = */ nullptr,
+-	/* .cpus = */ nullptr,
+-	/* .desc = */ "SLEIGH Disassembler from Ghidra",
+-	/* .license = */ "LGPL3",
+-	/* .bits = */ 8 | 16 | 32 | 64,
+-	/* .endian = */ 0,
+-	/* .init = */ &init,
+-	/* .fini = */ &fini,
+-	/* .disassemble = */ &disassemble,
+-	/* .assemble = */ nullptr,
+-	/* .modify */ nullptr,
+-	/* .mnemonics = */ nullptr,
+-	/* .features = */ nullptr
+-};
+-
+-#ifndef CORELIB
+-extern "C" {
+-RZ_API RzLibStruct rizin_plugin = {
+-	/* .type = */ RZ_LIB_TYPE_ASM,
+-	/* .data = */ &rz_asm_plugin_ghidra,
+-	/* .version = */ RZ_VERSION,
+-	/* .free = */ nullptr,
+-};
+-}
+-#endif
+diff --git a/src/asm_plugin.c b/src/asm_plugin.c
+new file mode 100644
+index 0000000..602e12d
+--- /dev/null
++++ b/src/asm_plugin.c
+@@ -0,0 +1,20 @@
++// SPDX-FileCopyrightText: 2019-2021 Florian Märkl <info@florianmaerkl.de>
++// SPDX-License-Identifier: LGPL-3.0-or-later
++
++#include <rz_asm.h>
++#include <rz_lib.h>
++#include "rz_ghidra_parts.h"
++
++RzAsmPlugin rz_asm_plugin_ghidra = {
++	.name = "ghidra",
++	.arch = "sleigh",
++	.author = "FXTi",
++	.desc = "SLEIGH Disassembler from Ghidra",
++	.license = "LGPL3",
++	.bits = 8 | 16 | 32 | 64,
++	.disassemble = rz_ghidra_disassemble,
++};
++
++#ifndef CORELIB
++RZ_API RzLibStruct rizin_plugin = { .type = RZ_LIB_TYPE_ASM, .data = &rz_asm_plugin_ghidra, .version = RZ_VERSION };
++#endif
+diff --git a/src/core_ghidra.cpp b/src/core_ghidra.cpp
+index 26cb88b..cb92feb 100644
+--- a/src/core_ghidra.cpp
++++ b/src/core_ghidra.cpp
+@@ -5,11 +5,13 @@
+ // SPDX-License-Identifier: LGPL-3.0-or-later
+ 
+ #include "RizinArchitecture.h"
++#include "RizinPrintC.h"
+ #include "CodeXMLParse.h"
+ #include "ArchMap.h"
+ #include "PcodeFixupPreprocessor.h"
+ #include "rz_ghidra.h"
+ #include "rz_ghidra_internal.h"
++#include "rz_ghidra_parts.h"
+ 
+ // Windows clash
+ #ifdef restrict
+@@ -23,138 +25,72 @@
+ 
+ #include <vector>
+ #include <functional>
++#include <map>
+ #include <mutex>
+ #include <new>
+ 
+ using namespace ghidra;
+ 
+-#define CMD_PREFIX "pdg"
+-#define CFG_PREFIX "ghidra"
+-
+-class ConfigBase
++// the settings, core_plugin.c adds them.
++struct ConfigBool
+ {
+-	private:
+-		static std::vector<ConfigBase *> vars_all;
+-
+-	protected:
+-		const std::string name;
+-		const std::string desc;
+-
+-		virtual ~ConfigBase() {};
+-		ConfigBase(std::string var, const char* desc) : name(CFG_PREFIX "." + var), desc(desc) { vars_all.push_back(this); };
+-
+-	public:
+-		const char *GetName() const	{ return name.c_str(); }
+-		const char *GetDesc() const	{ return desc.c_str(); }
+-
+-		virtual void Add(RzConfig *cfg) = 0;
+-
+-		static const std::vector<ConfigBase *> &GetAll()	{ return vars_all; }
++	const char *name;
++	bool Get(RzConfig *cfg) const { return rz_config_get_bool(cfg, name); }
+ };
+ 
+-std::vector<ConfigBase *> ConfigBase::vars_all;
+-
+-class ConfigBool : ConfigBase
++struct ConfigInt
+ {
+-	private:
+-		bool defval;
+-
+-	public:
+-		ConfigBool(std::string var, const bool defval, const char *desc)
+-			: ConfigBase(var, desc), defval(defval) {}
+-
+-		bool Get(RzConfig *cfg) const		{ return rz_config_get_bool(cfg, name.c_str()); };
+-		void Set(RzConfig *cfg, bool value)	{ rz_config_set_bool(cfg, name.c_str(), value); };
+-		void Add(RzConfig *cfg)				{ rz_config_add_bool(cfg, name.c_str(), desc.c_str(), defval); };
++	const char *name;
++	ut64 Get(RzConfig *cfg) const { return rz_config_get_integer(cfg, name); }
+ };
+ 
+-class ConfigInt : ConfigBase
++struct ConfigStr
+ {
+-	private:
+-		ut64 defval;
+-
+-	public:
+-		ConfigInt(std::string var, const ut64 defval, const char *desc)
+-			: ConfigBase(var, desc), defval(defval) {}
+-
+-		ut64 Get(RzConfig *cfg) const		{ return rz_config_get_integer(cfg, name.c_str()); };
+-		void Set(RzConfig *cfg, ut64 value)	{ rz_config_set_integer(cfg, name.c_str(), value); };
+-		void Add(RzConfig *cfg)				{ rz_config_add_integer(cfg, name.c_str(), desc.c_str(), defval); };
++	const char *name;
++	std::string Get(RzConfig *cfg) const { return rz_config_get_string(cfg, name); }
+ };
+ 
+-class ConfigStr : ConfigBase
+-{
+-	private:
+-		std::string defval;
+-
+-	public:
+-		ConfigStr(std::string var, const std::string defval, const char *desc)
+-			: ConfigBase(var, desc), defval(defval) {}
++static std::recursive_mutex decompiler_mutex;
+ 
+-		std::string Get(RzConfig *cfg) const		{ return rz_config_get_string(cfg, name.c_str()); };
+-		void Set(RzConfig *cfg, std::string value)	{ rz_config_set_string(cfg, name.c_str(), value.c_str()); };
+-		void Add(RzConfig *cfg)						{ rz_config_add_string(cfg, name.c_str(), desc.c_str(), defval.c_str()); };
+-};
++static const ConfigStr cfg_var_sleighhome = {"ghidra.sleighhome"};
++static const ConfigStr cfg_var_sleighid = {"ghidra.lang"};
++static const ConfigBool cfg_var_cmt_cpp = {"ghidra.cmt.cpp"};
++static const ConfigInt cfg_var_cmt_indent = {"ghidra.cmt.indent"};
++static const ConfigBool cfg_var_nl_brace_fcn = {"ghidra.nl.brace.fcn"};
++static const ConfigBool cfg_var_nl_brace_ifelse = {"ghidra.nl.brace.ifelse"};
++static const ConfigBool cfg_var_nl_brace_loop = {"ghidra.nl.brace.loop"};
++static const ConfigBool cfg_var_nl_brace_switch = {"ghidra.nl.brace.switch"};
++static const ConfigBool cfg_var_nl_else = {"ghidra.nl.else"};
++static const ConfigInt cfg_var_indent = {"ghidra.indent"};
++static const ConfigInt cfg_var_linelen = {"ghidra.linelen"};
++static const ConfigInt cfg_var_maximplref = {"ghidra.maximplref"};
++static const ConfigBool cfg_var_rawptr = {"ghidra.rawptr"};
++static const ConfigBool cfg_var_ropropagate = {"ghidra.ropropagate"};
++static const ConfigBool cfg_var_verbose = {"ghidra.verbose"};
+ 
+-class ConfigBind : public ConfigBase
++void rz_ghidra_lib_init(void)
+ {
+-	private:
+-		RzConfigBindGet get;
+-		RzConfigBindSet set;
+-		RzConfigBindOpts opts;
+-		std::string bind_value;
+-
+-	public:
+-		ConfigBind(std::string var, const char *desc, RzConfigBindGet get, RzConfigBindSet set, RzConfigBindOpts opts = nullptr)
+-			: ConfigBase(var, desc), get(get), set(set), opts(opts) {}
+-
+-		const char* Get(RzConfig *cfg) const		{ return bind_value.c_str(); };
+-		void Set(RzConfig *cfg, const char* value)	{
+-			if (set(NULL, value)) {
+-				bind_value = value;
+-			}
+-		};
+-		void Add(RzConfig *cfg)						{
+-			rz_config_add_string_bind(cfg, name.c_str(), desc.c_str(), get, set, opts, static_cast<void *>(this));
+-		};
+-};
+-
+-static std::recursive_mutex decompiler_mutex;
+-static int lib_init_refcount = 0; // protected by decompiler_mutex, refcounts rz_ghidra_lib_init initialization
++	static struct Library
++	{
++		Library() { startDecompilerLibrary(nullptr); }
++		~Library() { shutdownDecompilerLibrary(); }
++	} library;
++}
+ 
+-static bool SleighHomeConfigSet(void */* user */, const void *pvalue) {
+-	std::lock_guard<std::recursive_mutex> lock(decompiler_mutex);
+-	auto value = reinterpret_cast<const char *>(pvalue);
++// starts the library with the descriptions that the settings name.
++static void Start(RzConfig *cfg)
++{
++	rz_ghidra_lib_init();
++	static std::string used;
++	std::string home = cfg_var_sleighhome.Get(cfg);
++	if(home == used)
++		return;
+ 	SleighArchitecture::shutdown();
+ 	SleighArchitecture::specpaths = FileManage();
+-	if(value && *value)
+-		SleighArchitecture::scanForSleighDirectories(value);
+-	return true;
++	SleighArchitecture::scanForSleighDirectories(home);
++	used = home;
+ }
+ 
+-static bool SleighHomeConfigGet(void *user, void *pvalue) {
+-	auto cfgbind = reinterpret_cast<ConfigBind *>(user);
+-	auto value = reinterpret_cast<const char **>(pvalue);
+-	*value = cfgbind->Get(NULL);
+-	return true;
+-}
+-
+-static ConfigBind cfg_var_sleighhome      ("sleighhome",            "SLEIGHHOME", SleighHomeConfigGet, SleighHomeConfigSet);
+-static ConfigStr  cfg_var_sleighid        ("lang",         "",       "Custom Sleigh ID to override auto-detection (e.g. x86:LE:32:default)");
+-static ConfigBool cfg_var_cmt_cpp         ("cmt.cpp",      true,     "C++ comment style");
+-static ConfigInt  cfg_var_cmt_indent      ("cmt.indent",   4,        "Comment indent");
+-static ConfigBool cfg_var_nl_brace_fcn    ("nl.brace.fcn", true,     "Newline before opening '{' after function prototype");
+-static ConfigBool cfg_var_nl_brace_ifelse ("nl.brace.ifelse", false, "Newline before opening '{' in if/else");
+-static ConfigBool cfg_var_nl_brace_loop   ("nl.brace.loop", false,   "Newline before opening '{' in loop");
+-static ConfigBool cfg_var_nl_brace_switch ("nl.brace.switch", false, "Newline before opening '{' in switch");
+-static ConfigBool cfg_var_nl_else         ("nl.else",      false,    "Newline before else");
+-static ConfigInt  cfg_var_indent          ("indent",       4,        "Indent increment");
+-static ConfigInt  cfg_var_linelen         ("linelen",      120,      "Max line length");
+-static ConfigInt  cfg_var_maximplref      ("maximplref",   2,        "Maximum number of references to an expression before showing an explicit variable.");
+-static ConfigBool cfg_var_rawptr          ("rawptr",       true,     "Show unknown globals as raw addresses instead of variables");
+-static ConfigBool cfg_var_ropropagate     ("ropropagate",  true,     "Propagate read-only memory locations as constants");
+-static ConfigBool cfg_var_verbose         ("verbose",      true,     "Show verbose warning messages while decompiling");
+-
+ class DecompilerLock
+ {
+ 	public:
+@@ -282,7 +218,7 @@ static void Decompile(RzCore *core, ut64 addr, DecompileMode mode, std::stringst
+ 	arch.init(store);
+ 	Funcdata *func = arch.symboltab->getGlobalScope()->findFunction(Address(arch.getDefaultCodeSpace(), function->addr));
+ 	arch.print->setOutputStream(&out_stream);
+-	arch.setPrintLanguage("rizin-c-language");
++	arch.setPrintLanguage(RizinPrintC::language);
+ 	ApplyPrintCConfig(core->config, dynamic_cast<PrintC *>(arch.print));
+ 	if(!func)
+ 		throw LowlevelError("No function in Scope");
+@@ -376,6 +312,7 @@ RZ_API RzAnnotatedCode *rz_ghidra_decompile_annotated_code(RzCore *core, ut64 ad
+ 	{
+ #endif
+ 		std::stringstream out_stream;
++		Start(core->config);
+ 		Decompile(core, addr, DecompileMode::DEFAULT, out_stream, &code);
+ 		return code;
+ #ifndef DEBUG_EXCEPTIONS
+@@ -394,8 +331,6 @@ RZ_API RzAnnotatedCode *rz_ghidra_decompile_annotated_code(RzCore *core, ut64 ad
+ 
+ static RzCmdStatus DecompileCmd(RzCore *core, DecompileMode mode)
+ {
+-	DecompilerLock lock(core);
+-
+ #ifndef DEBUG_EXCEPTIONS
+ 	try
+ 	{
+@@ -570,7 +505,6 @@ class PcodeRawOut : public PcodeEmit
+ 
+ static void Disassemble(RzCore *core, ut64 ops)
+ {
+-	DecompilerLock lock(core);
+ 	if(!ops)
+ 		ops = 10; // random default value
+ 
+@@ -600,15 +534,13 @@ static void Disassemble(RzCore *core, ut64 ops)
+ 	}
+ }
+ 
+-static void ListSleighLangs(RzCore *core)
++static void ListSleighLangs(RzCore *core, ut64)
+ {
+-	DecompilerLock lock(core);
+-
+ 	SleighArchitecture::collectSpecFiles(std::cerr);
+ 	auto langs = SleighArchitecture::getLanguageDescriptions();
+ 	if(langs.empty())
+ 	{
+-		rz_cons_printf(core->cons, "No languages available, make sure %s is set correctly!\n", cfg_var_sleighhome.GetName());
++		rz_cons_printf(core->cons, "No languages available, make sure %s is set correctly!\n", cfg_var_sleighhome.name);
+ 		return;
+ 	}
+ 
+@@ -620,68 +552,37 @@ static void ListSleighLangs(RzCore *core)
+ 	});
+ }
+ 
+-static void PrintAutoSleighLang(RzCore *core)
++static void PrintAutoSleighLang(RzCore *core, ut64)
+ {
+-	DecompilerLock lock(core);
+ 	auto id = SleighIdFromCore(core);
+ 	rz_cons_printf(core->cons, "%s\n", id.c_str());
+ }
+ 
+-static void EnablePlugin(RzCore *core)
++static void EnablePlugin(RzCore *core, ut64)
+ {
+-	DecompilerLock lock(core);
+ 	auto id = SleighIdFromCore(core);
+ 	rz_config_set(core->config, "ghidra.lang", id.c_str());
+ 	rz_config_set(core->config, "asm.arch", "ghidra");
+ 	rz_config_set(core->config, "asm.cpu", id.c_str());
+ }
+ 
+-std::string SharedSleighHome()
+-{
+-	RzPath *share = rz_path_new();
+-	char *path = rz_path_system(share, RZ_DATADIR "/ghidra");
+-	std::string found = path && rz_file_is_directory(path) ? path : "";
+-	rz_mem_free(path);
+-	rz_path_free(share);
+-	return found;
+-}
+-
+-static void SetInitialSleighHome(RzConfig *cfg)
+-{
+-	// user-set, for example from .rizinrc
+-	std::string user_set = cfg_var_sleighhome.Get(cfg);
+-	if(!user_set.empty())
+-		return;
+-
+-	// SLEIGHHOME env
+-	const char *sleighhomepath = getenv("SLEIGHHOME");
+-	if(sleighhomepath && *sleighhomepath)
+-	{
+-		cfg_var_sleighhome.Set(cfg, sleighhomepath);
+-		return;
+-	}
+-
+-	std::string shared = SharedSleighHome();
+-	if(!shared.empty())
+-	{
+-		cfg_var_sleighhome.Set(cfg, shared.c_str());
+-		return;
+-	}
+-
+-	// rz-pm-installed ghidra
+-	char *homepath = rz_str_home(".local/share/rizin/rz-pm/git/ghidra");
+-	if(homepath && rz_file_is_directory(homepath))
+-	{
+-		cfg_var_sleighhome.Set(cfg, homepath);
+-	}
+-	rz_mem_free (homepath);
+-}
+-
+-static RzCmdStatus Try(const std::function<void()> &run)
++extern "C" RzCmdStatus rz_ghidra_command(RzCore *core, const char *name, ut64 count)
+ {
++	static const std::map<std::string, DecompileMode> modes = {
++		{"pdg", DecompileMode::DEFAULT}, {"pdgx", DecompileMode::XML}, {"pdgd", DecompileMode::DEBUG_XML},
++		{"pdgo", DecompileMode::OFFSET}, {"pdg*", DecompileMode::STATEMENTS}, {"pdgj", DecompileMode::JSON}
++	};
++	static const std::map<std::string, std::function<void(RzCore *, ut64)>> others = {
++		{"pdgs", ListSleighLangs}, {"pdgss", PrintAutoSleighLang}, {"pdgsd", Disassemble}, {"pdga", EnablePlugin}
++	};
++	DecompilerLock lock(core);
+ 	try
+ 	{
+-		run();
++		Start(core->config);
++		auto mode = modes.find(name);
++		if(mode != modes.end())
++			return DecompileCmd(core, mode->second);
++		others.at(name)(core, count);
+ 		return RZ_CMD_STATUS_OK;
+ 	}
+ 	catch(...)
+@@ -690,218 +591,3 @@ static RzCmdStatus Try(const std::function<void()> &run)
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+ }
+-
+-#define with(T, ...) ([]{ T ${}; __VA_ARGS__; return $; }())
+-
+-static const RzCmdDescArg args_none[] = {{}};
+-
+-static RzCmdDescDetailEntry root_details_env[] = {
+-	with(RzCmdDescDetailEntry,
+-		$.text = "$SLEIGHHOME";
+-		$.comment = "Path to ghidra build root directory"
+-	),
+-	{}
+-};
+-
+-static RzCmdDescDetail root_details[] = {
+-	with(RzCmdDescDetail,
+-		$.name = "Environment",
+-		$.entries = root_details_env
+-	),
+-	{}
+-};
+-
+-static const RzCmdDescHelp root_help = with(RzCmdDescHelp,
+-	$.summary = "Native Ghidra decompiler and Sleigh Disassembler plugin";
+-	$.args = args_none;
+-	$.details = root_details
+-);
+-
+-static const RzCmdDescHelp pdg_help = with(RzCmdDescHelp,
+-	$.summary = "Decompile current function with the Ghidra decompiler";
+-	$.args = args_none
+-);
+-
+-static RzCmdStatus pdg_handler(RzCore *core, int argc, const char **argv) {
+-	return DecompileCmd(core, DecompileMode::DEFAULT);
+-}
+-
+-static const RzCmdDescHelp pdgd_help = with(RzCmdDescHelp,
+-	$.summary = "Dump the debug XML Dump";
+-	$.args = args_none
+-);
+-
+-static RzCmdStatus pdgd_handler(RzCore *core, int argc, const char **argv) {
+-	return DecompileCmd(core, DecompileMode::DEBUG_XML);
+-}
+-
+-static const RzCmdDescHelp pdgx_help = with(RzCmdDescHelp,
+-	$.summary = "Dump the XML of the current decompiled function";
+-	$.args = args_none
+-);
+-
+-static RzCmdStatus pdgx_handler(RzCore *core, int argc, const char **argv) {
+-	return DecompileCmd(core, DecompileMode::XML);
+-}
+-
+-static const RzCmdDescHelp pdgj_help = with(RzCmdDescHelp,
+-	$.summary = "Dump the current decompiled function as JSON";
+-	$.args = args_none
+-);
+-
+-static RzCmdStatus pdgj_handler(RzCore *core, int argc, const char **argv) {
+-	return DecompileCmd(core, DecompileMode::JSON);
+-}
+-
+-static const RzCmdDescHelp pdgo_help = with(RzCmdDescHelp,
+-	$.summary = "Decompile current function side by side with offsets";
+-	$.args = args_none
+-);
+-
+-static RzCmdStatus pdgo_handler(RzCore *core, int argc, const char **argv) {
+-	return DecompileCmd(core, DecompileMode::OFFSET);
+-}
+-
+-static const RzCmdDescHelp pdgs_help = with(RzCmdDescHelp,
+-	$.summary = "Display loaded Sleigh Languages";
+-	$.args = args_none
+-);
+-
+-static RzCmdStatus pdgs_handler(RzCore *core, int argc, const char **argv) {
+-	return Try([&] { ListSleighLangs(core); });
+-}
+-
+-static const RzCmdDescHelp pdgss_help = with(RzCmdDescHelp,
+-	$.summary = "Display automatically matched Sleigh Language ID";
+-	$.args = args_none
+-);
+-
+-static RzCmdStatus pdgss_handler(RzCore *core, int argc, const char **argv) {
+-	return Try([&] { PrintAutoSleighLang(core); });
+-}
+-
+-static const RzCmdDescArg pdgsd_args[] = {
+-	with(RzCmdDescArg,
+-		$.name = "N";
+-		$.optional = true;
+-		$.type = RZ_CMD_ARG_TYPE_NUM;
+-	),
+-	{},
+-};
+-
+-static const RzCmdDescHelp pdgsd_help = with(RzCmdDescHelp,
+-	$.summary = "Disassemble N instructions with Sleigh and print pcode";
+-	$.args = pdgsd_args;
+-);
+-
+-static RzCmdStatus pdgsd_handler(RzCore *core, int argc, const char **argv) {
+-	ut64 ops = argc > 1 ? (ut64)strtoull(argv[1], nullptr, 0) : 0;
+-	return Try([&] { Disassemble(core, ops); });
+-}
+-
+-static const RzCmdDescHelp pdga_help = with(RzCmdDescHelp,
+-	$.summary = "Switch to RzAsm and RzAnalysis plugins driven by SLEIGH from Ghidra";
+-	$.args = args_none
+-);
+-
+-static RzCmdStatus pdga_handler(RzCore *core, int argc, const char **argv) {
+-	return Try([&] { EnablePlugin(core); });
+-}
+-
+-static const RzCmdDescHelp pdgstar_help = with(RzCmdDescHelp,
+-	$.summary = "Decompiled code is returned to rizin as comment";
+-	$.args = args_none
+-);
+-
+-static RzCmdStatus pdgstar_handler(RzCore *core, int argc, const char **argv) {
+-	return DecompileCmd(core, DecompileMode::STATEMENTS);
+-}
+-
+-void rz_ghidra_lib_init(void)
+-{
+-	std::lock_guard<std::recursive_mutex> lock(decompiler_mutex);
+-	lib_init_refcount++;
+-	startDecompilerLibrary(nullptr);
+-}
+-
+-void rz_ghidra_lib_fini(void)
+-{
+-	std::lock_guard<std::recursive_mutex> lock(decompiler_mutex);
+-	lib_init_refcount--;
+-	if(lib_init_refcount < 0)
+-		return;
+-	if(lib_init_refcount == 0)
+-		shutdownDecompilerLibrary();
+-}
+-
+-struct PluginContext
+-{
+-	RzCmdDesc *root_cd;
+-};
+-
+-static bool rz_ghidra_init(RzCore *core, void **user)
+-{
+-	std::lock_guard<std::recursive_mutex> lock(decompiler_mutex);
+-	rz_ghidra_lib_init();
+-
+-	RzConfig *cfg = core->config;
+-	for(auto var : ConfigBase::GetAll())
+-	{
+-		var->Add(cfg);
+-	}
+-
+-	auto rzcmd = core->rcmd;
+-	RzCmdDesc *root_cd = rz_cmd_desc_group_new(rzcmd, rz_cmd_get_desc(rzcmd, "pd"), "pdg", pdg_handler, &pdg_help, &root_help);
+-	rz_cmd_desc_argv_new(rzcmd, root_cd, "pdgd", pdgd_handler, &pdgd_help);
+-	rz_cmd_desc_argv_new(rzcmd, root_cd, "pdgx", pdgx_handler, &pdgx_help);
+-	rz_cmd_desc_argv_new(rzcmd, root_cd, "pdgj", pdgj_handler, &pdgj_help);
+-	rz_cmd_desc_argv_new(rzcmd, root_cd, "pdgo", pdgo_handler, &pdgo_help);
+-	rz_cmd_desc_argv_new(rzcmd, root_cd, "pdgs", pdgs_handler, &pdgs_help);
+-	rz_cmd_desc_argv_new(rzcmd, root_cd, "pdgss", pdgss_handler, &pdgss_help);
+-	rz_cmd_desc_argv_new(rzcmd, root_cd, "pdgsd", pdgsd_handler, &pdgsd_help);
+-	rz_cmd_desc_argv_new(rzcmd, root_cd, "pdga", pdga_handler, &pdga_help);
+-	rz_cmd_desc_argv_new(rzcmd, root_cd, "pdg*", pdgstar_handler, &pdgstar_help);
+-	SetInitialSleighHome(cfg);
+-
+-	auto ctx = new PluginContext;
+-	ctx->root_cd = root_cd;
+-	*user = ctx;
+-
+-	return true;
+-}
+-
+-static bool rz_ghidra_fini(RzCore *core, void *user)
+-{
+-	std::lock_guard<std::recursive_mutex> lock(decompiler_mutex);
+-	rz_ghidra_lib_fini();
+-
+-	auto ctx = reinterpret_cast<PluginContext *>(user);
+-	if(ctx)
+-	{
+-		rz_cmd_desc_remove(core->rcmd, ctx->root_cd);
+-		delete ctx;
+-	}
+-
+-	return true;
+-}
+-
+-RzCorePlugin rz_core_plugin_ghidra = {
+-	/* .name = */ "ghidra",
+-	/* .desc = */ "Ghidra integration",
+-	/* .license = */ "LGPL3",
+-	/* .author = */ "thestr4ng3r",
+-	/* .version = */ nullptr,
+-	/*.init = */ rz_ghidra_init,
+-	/*.fini = */ rz_ghidra_fini
+-};
+-
+-#ifndef CORELIB
+-extern "C" {
+-RZ_API RzLibStruct rizin_plugin = {
+-	/* .type = */ RZ_LIB_TYPE_CORE,
+-	/* .data = */ &rz_core_plugin_ghidra,
+-	/* .version = */ RZ_VERSION,
+-	/* .free = */ nullptr,
+-};
+-}
+-#endif
+diff --git a/src/core_plugin.c b/src/core_plugin.c
+new file mode 100644
+index 0000000..96d3c27
+--- /dev/null
++++ b/src/core_plugin.c
+@@ -0,0 +1,93 @@
++// SPDX-FileCopyrightText: 2019-2021 Florian Märkl <info@florianmaerkl.de>
++// SPDX-License-Identifier: LGPL-3.0-or-later
++
++#include <rz_core.h>
++#include <rz_lib.h>
++#include "rz_ghidra_parts.h"
++
++static const RzCmdDescArg args_none[] = { { 0 } };
++static const RzCmdDescArg args_count[] = {
++	{ .name = "N", .optional = true, .type = RZ_CMD_ARG_TYPE_NUM },
++	{ 0 }
++};
++
++static const RzCmdDescDetailEntry root_details_env[] = {
++	{ .text = "$SLEIGHHOME", .comment = "Path to ghidra build root directory" },
++	{ 0 }
++};
++static const RzCmdDescDetail root_details[] = {
++	{ .name = "Environment", .entries = root_details_env },
++	{ 0 }
++};
++static const RzCmdDescHelp root_help = {
++	.summary = "Native Ghidra decompiler and Sleigh Disassembler plugin", .args = args_none, .details = root_details
++};
++static const RzCmdDescHelp pdg_help = { .summary = "Decompile current function with the Ghidra decompiler", .args = args_none };
++
++static const struct {
++	const char *name;
++	RzCmdDescHelp help;
++} commands[] = {
++	{ "pdgd", { .summary = "Dump the debug XML Dump", .args = args_none } },
++	{ "pdgx", { .summary = "Dump the XML of the current decompiled function", .args = args_none } },
++	{ "pdgj", { .summary = "Dump the current decompiled function as JSON", .args = args_none } },
++	{ "pdgo", { .summary = "Decompile current function side by side with offsets", .args = args_none } },
++	{ "pdgs", { .summary = "Display loaded Sleigh Languages", .args = args_none } },
++	{ "pdgss", { .summary = "Display automatically matched Sleigh Language ID", .args = args_none } },
++	{ "pdgsd", { .summary = "Disassemble N instructions with Sleigh and print pcode", .args = args_count } },
++	{ "pdga", { .summary = "Switch to RzAsm and RzAnalysis plugins driven by SLEIGH from Ghidra", .args = args_none } },
++	{ "pdg*", { .summary = "Decompiled code is returned to rizin as comment", .args = args_none } },
++};
++
++static RzCmdStatus handler(RzCore *core, int argc, const char **argv)
++{
++	return rz_ghidra_command(core, argv[0], argc > 1 ? strtoull(argv[1], NULL, 0) : 0);
++}
++
++static bool rz_ghidra_init(RzCore *core, void **user)
++{
++	RzConfig *cfg = core->config;
++	char *home = rz_ghidra_find_home();
++	rz_config_add_string(cfg, "ghidra.sleighhome", "SLEIGHHOME", home ? home : "");
++	rz_mem_free(home);
++	rz_config_add_string(cfg, "ghidra.lang", "Custom Sleigh ID to override auto-detection (e.g. x86:LE:32:default)", "");
++	rz_config_add_bool(cfg, "ghidra.cmt.cpp", "C++ comment style", true);
++	rz_config_add_integer(cfg, "ghidra.cmt.indent", "Comment indent", 4);
++	rz_config_add_bool(cfg, "ghidra.nl.brace.fcn", "Newline before opening '{' after function prototype", true);
++	rz_config_add_bool(cfg, "ghidra.nl.brace.ifelse", "Newline before opening '{' in if/else", false);
++	rz_config_add_bool(cfg, "ghidra.nl.brace.loop", "Newline before opening '{' in loop", false);
++	rz_config_add_bool(cfg, "ghidra.nl.brace.switch", "Newline before opening '{' in switch", false);
++	rz_config_add_bool(cfg, "ghidra.nl.else", "Newline before else", false);
++	rz_config_add_integer(cfg, "ghidra.indent", "Indent increment", 4);
++	rz_config_add_integer(cfg, "ghidra.linelen", "Max line length", 120);
++	rz_config_add_integer(cfg, "ghidra.maximplref", "Maximum number of references to an expression before showing an explicit variable.", 2);
++	rz_config_add_bool(cfg, "ghidra.rawptr", "Show unknown globals as raw addresses instead of variables", true);
++	rz_config_add_bool(cfg, "ghidra.ropropagate", "Propagate read-only memory locations as constants", true);
++	rz_config_add_bool(cfg, "ghidra.verbose", "Show verbose warning messages while decompiling", true);
++
++	RzCmdDesc *root = rz_cmd_desc_group_new(core->rcmd, rz_cmd_get_desc(core->rcmd, "pd"), "pdg", handler, &pdg_help, &root_help);
++	for(size_t i = 0; i < RZ_ARRAY_SIZE(commands); i++)
++		rz_cmd_desc_argv_new(core->rcmd, root, commands[i].name, handler, &commands[i].help);
++	*user = root;
++	return true;
++}
++
++static bool rz_ghidra_fini(RzCore *core, void *user)
++{
++	if(user)
++		rz_cmd_desc_remove(core->rcmd, user);
++	return true;
++}
++
++RzCorePlugin rz_core_plugin_ghidra = {
++	.name = "ghidra",
++	.desc = "Ghidra integration",
++	.license = "LGPL3",
++	.author = "thestr4ng3r",
++	.init = rz_ghidra_init,
++	.fini = rz_ghidra_fini,
++};
++
++#ifndef CORELIB
++RZ_API RzLibStruct rizin_plugin = { .type = RZ_LIB_TYPE_CORE, .data = &rz_core_plugin_ghidra, .version = RZ_VERSION };
++#endif
+diff --git a/src/rz_ghidra_internal.h b/src/rz_ghidra_internal.h
+index 88cc9c7..9308345 100644
+--- a/src/rz_ghidra_internal.h
++++ b/src/rz_ghidra_internal.h
+@@ -1,15 +1,13 @@
+ // SPDX-FileCopyrightText: 2023 Florian Märkl <info@florianmaerkl.de>
+ // SPDX-License-Identifier: LGPL-3.0-or-later
+ 
+-#ifndef RZ_GHIDRA_H
+-#define RZ_GHIDRA_H
++#ifndef RZ_GHIDRA_INTERNAL_H
++#define RZ_GHIDRA_INTERNAL_H
+ 
+ #include <string>
+ 
++// starts the library of the decompiler, once.
+ void rz_ghidra_lib_init(void);
+-void rz_ghidra_lib_fini(void);
+-// the descriptions that lie in the share folder of rizin, empty without any.
+-std::string SharedSleighHome();
+ // the text of what was thrown, only inside of catch.
+ std::string WhatWasThrown();
+ 
+diff --git a/src/rz_ghidra_parts.h b/src/rz_ghidra_parts.h
+new file mode 100644
+index 0000000..e38bcda
+--- /dev/null
++++ b/src/rz_ghidra_parts.h
+@@ -0,0 +1,50 @@
++// SPDX-License-Identifier: LGPL-3.0-or-later
++
++#ifndef RZ_GHIDRA_PARTS_H
++#define RZ_GHIDRA_PARTS_H
++
++#include <rz_core.h>
++
++// the records of the plugins are c, these functions are c++. nothing else is shared, so that they can lie in a library of
++// their own, which is read when the first of them is called.
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++RzCmdStatus rz_ghidra_command(RzCore *core, const char *name, ut64 count);
++int rz_ghidra_disassemble(const RzAsm *a, RzAsmOp *op, const ut8 *buf, int len);
++int rz_ghidra_archinfo(RzAnalysis *analysis, RzAnalysisInfoType query);
++int rz_ghidra_op(RzAnalysis *a, RzAnalysisOp *op, ut64 addr, const ut8 *data, int len, RzAnalysisOpMask mask);
++char *rz_ghidra_reg_profile(RzAnalysis *analysis);
++bool rz_ghidra_esil_init(void *esil);
++bool rz_ghidra_esil_fini(void *esil);
++
++#ifdef __cplusplus
++}
++#endif
++
++// where the descriptions are, NULL without any.
++static inline char *rz_ghidra_find_home(void)
++{
++	char *path = rz_sys_getenv("SLEIGHHOME");
++	if(path && *path)
++		return path;
++	rz_mem_free(path);
++
++	RzPath *share = rz_path_new();
++	path = rz_path_system(share, RZ_DATADIR "/ghidra");
++	rz_path_free(share);
++	if(path && rz_file_is_directory(path))
++		return path;
++	rz_mem_free(path);
++
++	// installed with rz-pm
++	path = rz_str_home(".local/share/rizin/rz-pm/git/ghidra");
++	if(path && rz_file_is_directory(path))
++		return path;
++	rz_mem_free(path);
++	return NULL;
++}
++
++#endif
