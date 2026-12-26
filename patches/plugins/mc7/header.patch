@@ -1,0 +1,61 @@
+diff --git a/src/plugin_bin.c b/src/plugin_bin.c
+index c6f390c..62fe827 100644
+--- a/src/plugin_bin.c
++++ b/src/plugin_bin.c
+@@ -157,7 +157,7 @@ static bool mc7_parse_s7_date(RzBuffer *b, ut64 *offset, mc7_date_t *date) {
+ 	}
+ 
+ 	mc7_days_since_1984_to_date(days, date);
+-	mc7_millisecs_to_time(days, date);
++	mc7_millisecs_to_time(millisec, date);
+ 	return true;
+ }
+ 
+@@ -239,7 +239,7 @@ static const char *mc7_type_to_string(const mc7_block_t *blk) {
+ }
+ 
+ static void mc7_s7date_to_string(char *output, size_t o_size, const mc7_date_t *date) {
+-	snprintf(output, o_size, "%u/%02u/%02u %02u:%02u:%02u.%u",
++	snprintf(output, o_size, "%u/%02u/%02u %02u:%02u:%02u.%03u",
+ 		date->year,
+ 		date->month,
+ 		date->day,
+@@ -278,7 +278,7 @@ static RzBinInfo *mc7_info(RzBinFile *bf) {
+ static RzPVector *mc7_entries(RzBinFile *bf) {
+ 	RzPVector *ret;
+ 	RzBinAddr *ptr = NULL;
+-	if (!(ret = rz_pvector_new(NULL))) {
++	if (!(ret = rz_pvector_new(free))) {
+ 		return NULL;
+ 	}
+ 	if (!(ptr = RZ_NEW0(RzBinAddr))) {
+@@ -327,23 +327,19 @@ static RzPVector /*<RzBinSection *>*/ *mc7_sections(RzBinFile *bf) {
+ 
+ 	const bool is_data = blk->type == MC7_TYPE_DB || blk->type == MC7_TYPE_SDB;
+ 
++	// the body comes first. local data is only a size, its bytes are not in the file.
+ 	ut64 offset = MC7_BLOCK_SIZE;
+-	if (!mc7_bin_section_add(ret, "interface", offset, blk->iface_size, is_data ? RZ_PERM_RW : RZ_PERM_RX, is_data)) {
++	if (!mc7_bin_section_add(ret, is_data ? "data" : "code", offset, blk->data_size, is_data ? RZ_PERM_RW : RZ_PERM_RX, is_data)) {
+ 		return ret;
+ 	}
+-	offset += blk->iface_size;
++	offset += blk->data_size;
+ 
+-	if (!mc7_bin_section_add(ret, "segment", offset, blk->segment_size, is_data ? RZ_PERM_RW : RZ_PERM_RX, is_data)) {
++	if (!mc7_bin_section_add(ret, "interface", offset, blk->iface_size, RZ_PERM_R, true)) {
+ 		return ret;
+ 	}
+-	offset += blk->segment_size;
+-
+-	if (!mc7_bin_section_add(ret, "data_local", offset, blk->local_data_size, RZ_PERM_RW, true)) {
+-		return ret;
+-	}
+-	offset += blk->local_data_size;
++	offset += blk->iface_size;
+ 
+-	mc7_bin_section_add(ret, "data", offset, blk->data_size, RZ_PERM_RW, true);
++	mc7_bin_section_add(ret, "segment", offset, blk->segment_size, RZ_PERM_R, true);
+ 	return ret;
+ }
+ 
