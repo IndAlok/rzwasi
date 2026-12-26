@@ -210,6 +210,20 @@ index 25df87e..2c704fe 100644
  		return;
  	}
  
+diff --git a/librz/cons/histogram.c b/librz/cons/histogram.c
+index 51c182d..959012f 100644
+--- a/librz/cons/histogram.c
++++ b/librz/cons/histogram.c
+@@ -392,6 +392,9 @@ RZ_API RZ_OWN RzStrBuf *rz_histogram_vertical(RZ_NONNULL RzHistogramOptions *opt
+ 	}
+ 	cols /= 5;
+ 	for (i = 0; i < width; i++) {
++		if ((i & 0xfff) == 0xfff && rz_interrupt_is_breaked(opts->intr)) {
++			break;
++		}
+ 		ut8 next = (i + 1 < width) ? data[i + 1] : 0;
+ 		int base = 0, k = 0;
+ 		if (step > 0) {
 diff --git a/librz/core/canalysis.c b/librz/core/canalysis.c
 index d1b60ec..72e1aa8 100644
 --- a/librz/core/canalysis.c
@@ -281,7 +295,7 @@ index 9235f1d..6dd31cd 100644
  		}
  		RzAnalysisBlock *bb = ctx->cur_bb;
 diff --git a/librz/core/cfile.c b/librz/core/cfile.c
-index 9e79e80..8e2c903 100644
+index bf3ff3d..e8460a3 100644
 --- a/librz/core/cfile.c
 +++ b/librz/core/cfile.c
 @@ -109,6 +109,11 @@ static void sync_m68k_core_usp(RzCore *core, RzReg *reg) {
@@ -323,7 +337,7 @@ index 9e79e80..8e2c903 100644
  	int bits = rz_asm_get_bits(core->rasm);
  	char *bin_abspath = rz_file_abspath(binpath);
  	char *escaped_path = rz_str_arg_escape(bin_abspath);
-@@ -1692,7 +1697,7 @@ RZ_API void rz_core_io_file_open(RZ_NONNULL RzCore *core, int fd) {
+@@ -1698,7 +1703,7 @@ RZ_API void rz_core_io_file_open(RZ_NONNULL RzCore *core, int fd) {
  	char *file = rz_str_dup(bf->file);
  	// Backup the baddr and sections that were already rebased to
  	// revert the rebase after the debug session is closed
@@ -371,10 +385,10 @@ index e504efe..dd74b3a 100644
  	default:
  		break;
 diff --git a/librz/core/cmd/cmd.c b/librz/core/cmd/cmd.c
-index af2330d..341ecac 100644
+index 4872836..1203c20 100644
 --- a/librz/core/cmd/cmd.c
 +++ b/librz/core/cmd/cmd.c
-@@ -1362,23 +1362,24 @@ err:
+@@ -1381,23 +1381,24 @@ err:
  DEFINE_HANDLE_TS_FCN_AND_SYMBOL(repeat_stmt) {
  	TSNode number = ts_node_child_by_field_name(node, "arg", strlen("arg"));
  	char *number_str = ts_node_sub_string(number, state->input);
@@ -403,7 +417,7 @@ index af2330d..341ecac 100644
  	return res;
  }
  
-@@ -1652,7 +1653,7 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(tmp_fromto_op) {
+@@ -1676,7 +1677,7 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(tmp_fromto_op) {
  	TSNode next = tmp_get_next_node(node);
  	RzCmdStatus res = handle_ts_stmt(state, next);
  
@@ -412,7 +426,7 @@ index af2330d..341ecac 100644
  
  	rz_config_hold_free(hc);
  	rz_cmd_parsed_args_free(a);
-@@ -1782,7 +1783,7 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(tmp_eval_op) {
+@@ -1806,7 +1807,7 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(tmp_eval_op) {
  	TSNode next = tmp_get_next_node(node);
  	RzCmdStatus res = handle_ts_stmt(state, next);
  
@@ -421,7 +435,7 @@ index af2330d..341ecac 100644
  	rz_config_hold_free(hc);
  	return res;
  }
-@@ -1915,6 +1916,8 @@ static bool handle_tmp_desc(struct tsr2cmd_state *state, TSNode command, const u
+@@ -1939,6 +1940,8 @@ static bool handle_tmp_desc(struct tsr2cmd_state *state, TSNode command, const u
  	rz_core_block_size(core, rz_buf_size(b));
  	core->fixedblock = true;
  	rz_core_block_read(core);
@@ -430,7 +444,7 @@ index af2330d..341ecac 100644
  
  	res = handle_ts_stmt(state, command);
  
-@@ -1922,7 +1925,11 @@ static bool handle_tmp_desc(struct tsr2cmd_state *state, TSNode command, const u
+@@ -1946,7 +1949,11 @@ static bool handle_tmp_desc(struct tsr2cmd_state *state, TSNode command, const u
  	if (pamode) {
  		rz_config_set_i(core->config, "io.va", 0);
  	}
@@ -443,7 +457,16 @@ index af2330d..341ecac 100644
  	rz_core_block_size(core, obsz);
  	rz_io_use_fd(core->io, cur_fd);
  
-@@ -2022,6 +2029,38 @@ out:
+@@ -2032,7 +2039,7 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(tmp_hex_op) {
+ 	size_t len = strlen(arg_str);
+ 	ut8 *buf = RZ_NEWS(ut8, len + 1);
+ 	sz = rz_hex_str2bin(arg_str, buf);
+-	if (!sz) {
++	if (sz < 1) {
+ 		RZ_LOG_ERROR("core: Invalid hexpair for @x:\n");
+ 		goto out;
+ 	}
+@@ -2046,6 +2053,38 @@ out:
  	return res;
  }
  
@@ -482,7 +505,7 @@ index af2330d..341ecac 100644
  DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_flags_stmt) {
  	RzCore *core = state->core;
  	TSNode command = ts_node_named_child(node, 0);
-@@ -2224,36 +2263,20 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_offsetssizes_stmt) {
+@@ -2248,36 +2287,20 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_offsetssizes_stmt) {
  DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_instrs_stmt) {
  	TSNode command = ts_node_named_child(node, 0);
  	RzCore *core = state->core;
@@ -526,7 +549,7 @@ index af2330d..341ecac 100644
  }
  
  DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_step_stmt) {
-@@ -2304,6 +2327,7 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_hit_stmt) {
+@@ -2328,6 +2351,7 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_hit_stmt) {
  	rz_config_set(core->config, "cmd.hit", command_str);
  	RzCmdStatus res = handle_ts_stmt(state, search_cmd);
  	rz_config_set(core->config, "cmd.hit", cmdhit);
@@ -534,7 +557,7 @@ index af2330d..341ecac 100644
  	free(command_str);
  	return res;
  }
-@@ -2312,28 +2336,19 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_bbs_stmt) {
+@@ -2336,28 +2360,19 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_bbs_stmt) {
  	RzCore *core = state->core;
  	TSNode command = ts_node_named_child(node, 0);
  	RzAnalysisFunction *fcn = rz_analysis_get_fcn_in(core->analysis, core->offset, 0);
@@ -568,7 +591,7 @@ index af2330d..341ecac 100644
  }
  
  DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_interpret_stmt) {
-@@ -2419,8 +2434,8 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_comment_stmt) {
+@@ -2443,8 +2458,8 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_comment_stmt) {
  	char *glob = !ts_node_is_null(filter_node)
  		? ts_node_sub_string(filter_node, state->input)
  		: NULL;
@@ -579,7 +602,7 @@ index af2330d..341ecac 100644
  	RzIntervalTreeIter it;
  	RzAnalysisMetaItem *meta;
  	RzIntervalTree *meta_tree = rz_analysis_get_meta(core->analysis);
-@@ -2429,15 +2444,11 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_comment_stmt) {
+@@ -2453,15 +2468,11 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_comment_stmt) {
  			continue;
  		}
  		if (!glob || (meta->str && rz_str_glob(meta->str, glob))) {
@@ -597,7 +620,7 @@ index af2330d..341ecac 100644
  }
  
  DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_import_stmt) {
-@@ -2595,9 +2606,8 @@ static RzCmdStatus do_iter_sections(struct tsr2cmd_state *state, TSNode node, bo
+@@ -2619,9 +2630,8 @@ static RzCmdStatus do_iter_sections(struct tsr2cmd_state *state, TSNode node, bo
  	if (!obj) {
  		return false;
  	}
@@ -609,7 +632,7 @@ index af2330d..341ecac 100644
  	RzBinSection *sec;
  	void **iter;
  	rz_pvector_foreach (obj->sections, iter) {
-@@ -2608,15 +2618,9 @@ static RzCmdStatus do_iter_sections(struct tsr2cmd_state *state, TSNode node, bo
+@@ -2632,15 +2642,9 @@ static RzCmdStatus do_iter_sections(struct tsr2cmd_state *state, TSNode node, bo
  		if (sec->vaddr == UT64_MAX) {
  			continue;
  		}
@@ -627,7 +650,7 @@ index af2330d..341ecac 100644
  }
  
  DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_sections_stmt) {
-@@ -2633,24 +2637,15 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_iomap_stmt) {
+@@ -2657,24 +2661,15 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_iomap_stmt) {
  	int fd = rz_io_fd_get_current(core->io);
  	// only iterate maps of current fd
  	RzList *maps = rz_io_map_get_for_fd(core->io, fd);
@@ -659,7 +682,7 @@ index af2330d..341ecac 100644
  }
  
  DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_dbgmap_stmt) {
-@@ -2692,29 +2687,20 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_function_stmt) {
+@@ -2716,29 +2711,20 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(iter_function_stmt) {
  	if (!ts_node_is_null(filter_node)) {
  		filter = ts_node_sub_string(filter_node, state->input);
  	}
@@ -695,7 +718,7 @@ index af2330d..341ecac 100644
  	return res;
  }
  
-@@ -2782,6 +2768,7 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(grep_stmt) {
+@@ -2806,6 +2792,7 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(grep_stmt) {
  		rz_cons_push(cons);
  	}
  	RzCmdStatus res = handle_ts_stmt(state, command);
@@ -750,7 +773,7 @@ index 892743d..7186037 100644
  	if (ret > 0) {
  		const char *str = RZ_STRBUF_SAFEGET(&aop.esil);
 diff --git a/librz/core/cmd/cmd_api.c b/librz/core/cmd/cmd_api.c
-index 51531bb..ab93fad 100644
+index 51531bb..07dd3b8 100644
 --- a/librz/core/cmd/cmd_api.c
 +++ b/librz/core/cmd/cmd_api.c
 @@ -846,18 +846,21 @@ static RzCmdStatus argv_call_cb(RzCmd *cmd, RzCmdDesc *cd, RzCmdParsedArgs *args
@@ -779,7 +802,20 @@ index 51531bb..ab93fad 100644
  		}
  		rz_cmd_state_output_fini(&state);
  		return res;
-@@ -2076,16 +2079,18 @@ RZ_API RZ_OWN RzList /*<RzCmdMacro *>*/ *rz_cmd_macro_list(RZ_NONNULL RzCmd *cmd
+@@ -947,9 +950,11 @@ RZ_API RzCmdStatus rz_cmd_call_parsed_args(RzCmd *cmd, RzCmdParsedArgs *args) {
+ 	RzCmdParsedArgs *typed = cmd_has_json_status(cmd, cd, cmdid)
+ 		? rz_cmd_parsed_args_new(cmdid, args->argc - 1, args->argv + 1)
+ 		: NULL;
++	// the command can open another file, which frees cmd
++	RzCore *core = cmd->core;
+ 	RzCmdStatus res = cd ? call_cd(cmd, cd, args) : RZ_CMD_STATUS_NONEXISTINGCMD;
+ 	if (typed) {
+-		cmd_print_json_status(typed, res, cmd->core->cons);
++		cmd_print_json_status(typed, res, core->cons);
+ 		rz_cmd_parsed_args_free(typed);
+ 	}
+ 	return res;
+@@ -2076,16 +2081,18 @@ RZ_API RZ_OWN RzList /*<RzCmdMacro *>*/ *rz_cmd_macro_list(RZ_NONNULL RzCmd *cmd
  	return res;
  }
  
@@ -801,7 +837,7 @@ index 51531bb..ab93fad 100644
  	}
  	free(code);
  	return res;
-@@ -2154,14 +2159,17 @@ RZ_API RzCmdStatus rz_cmd_macro_call_multiple(RZ_NONNULL RzCmd *cmd, RZ_NONNULL
+@@ -2154,14 +2161,17 @@ RZ_API RzCmdStatus rz_cmd_macro_call_multiple(RZ_NONNULL RzCmd *cmd, RZ_NONNULL
  	}
  
  	RzCmdStatus res = RZ_CMD_STATUS_ERROR;
@@ -947,7 +983,7 @@ index 4b4e22f..93c1069 100644
  	if (!fname) {
  		return RZ_CMD_STATUS_ERROR;
 diff --git a/librz/core/cmd/cmd_print.c b/librz/core/cmd/cmd_print.c
-index 491ccea..c2b4bf3 100644
+index 491ccea..8ef2dc1 100644
 --- a/librz/core/cmd/cmd_print.c
 +++ b/librz/core/cmd/cmd_print.c
 @@ -286,6 +286,24 @@ static inline char *get_section_name(RzCore *core, ut64 offset) {
@@ -1299,7 +1335,28 @@ index 491ccea..c2b4bf3 100644
  		RzAnalysisOp *op = rz_core_analysis_op(core, offset, options);
  		if (!op || op->size < 1) {
  			i += minopsz;
-@@ -3908,12 +3965,9 @@ static void print_value_single(RzCore *core, PrintValueOptions *opts, ut64 addre
+@@ -3611,11 +3668,16 @@ RZ_IPI RzCmdStatus rz_print_bitstream_handler(RzCore *core, int argc, const char
+ 
+ RZ_IPI RzCmdStatus rz_print_byte_bitstream_handler(RzCore *core, int argc, const char **argv, RzOutputMode mode) {
+ 	ut64 start = core->offset;
+-	int len = (int)rz_num_math(core->num, argv[1]);
+-	if (len < 0) {
+-		start = core->offset + len;
+-		len *= -1;
++	st64 given = rz_num_math(core->num, argv[1]);
++	if (given < 0) {
++		start = core->offset + given;
+ 	}
++	const ut64 size = given < 0 ? 0 - (ut64)given : given;
++	if (size > RZ_MIN(core->blocksize_max, ST32_MAX / 8)) {
++		RZ_LOG_ERROR("Size exceeds max size (%u)\n", core->blocksize_max);
++		return RZ_CMD_STATUS_ERROR;
++	}
++	const int len = size;
+ 	ut8 *bit_buf = RZ_NEWS0(ut8, len);
+ 	char *str_buf = RZ_NEWS0(char, len * 8 + 1);
+ 	if (!bit_buf || !str_buf) {
+@@ -3908,12 +3970,9 @@ static void print_value_single(RzCore *core, PrintValueOptions *opts, ut64 addre
  
  static bool print_value(RzCore *core, PrintValueOptions *opts, RzCmdStateOutput *state) {
  	ut64 old_at = core->offset;
@@ -1313,7 +1370,7 @@ index 491ccea..c2b4bf3 100644
  		RZ_LOG_ERROR("core: block is truncated.\n");
  		return false;
  	}
-@@ -3921,6 +3975,11 @@ static bool print_value(RzCore *core, PrintValueOptions *opts, RzCmdStateOutput
+@@ -3921,6 +3980,11 @@ static bool print_value(RzCore *core, PrintValueOptions *opts, RzCmdStateOutput
  	if (opts->useBytes && opts->size > 0 && repeat > 0) {
  		repeat /= opts->size;
  	}
@@ -1325,7 +1382,7 @@ index 491ccea..c2b4bf3 100644
  	ut64 at = old_at;
  	rz_cmd_state_output_array_start(state);
  	do {
-@@ -3960,7 +4019,8 @@ static bool print_value(RzCore *core, PrintValueOptions *opts, RzCmdStateOutput
+@@ -3960,7 +4024,8 @@ static bool print_value(RzCore *core, PrintValueOptions *opts, RzCmdStateOutput
  		print_value_single(core, opts, at, v, state);
  		repeat--;
  		at += opts->size;
@@ -1335,7 +1392,7 @@ index 491ccea..c2b4bf3 100644
  	rz_cmd_state_output_array_end(state);
  	rz_core_seek(core, old_at, false);
  	return true;
-@@ -4002,45 +4062,71 @@ RZ_IPI RzCmdStatus rz_print_value8_handler(RzCore *core, int argc, const char **
+@@ -4002,45 +4067,71 @@ RZ_IPI RzCmdStatus rz_print_value8_handler(RzCore *core, int argc, const char **
  RZ_IPI RzCmdStatus rz_print_url_encode_handler(RzCore *core, int argc, const char **argv) {
  	ut64 len = argc > 1 ? rz_num_math(core->num, argv[1]) : core->blocksize;
  	RzStrStringifyOpt opt = { 0 };
@@ -1413,7 +1470,7 @@ index 491ccea..c2b4bf3 100644
  		rz_cons_print(core->cons, "00");
  	}
  	rz_cons_newline(core->cons);
-@@ -4049,12 +4135,11 @@ RZ_IPI RzCmdStatus rz_print_pattern0_handler(RzCore *core, int argc, const char
+@@ -4049,12 +4140,11 @@ RZ_IPI RzCmdStatus rz_print_pattern0_handler(RzCore *core, int argc, const char
  
  RZ_IPI RzCmdStatus rz_print_pattern1_handler(RzCore *core, int argc, const char **argv) {
  	st64 len = argc > 1 ? rz_num_math(core->num, argv[1]) : core->blocksize;
@@ -1428,7 +1485,7 @@ index 491ccea..c2b4bf3 100644
  		rz_cons_printf(core->cons, "%02x", (ut8)(i + min));
  	}
  	rz_cons_newline(core->cons);
-@@ -4063,13 +4148,12 @@ RZ_IPI RzCmdStatus rz_print_pattern1_handler(RzCore *core, int argc, const char
+@@ -4063,13 +4153,12 @@ RZ_IPI RzCmdStatus rz_print_pattern1_handler(RzCore *core, int argc, const char
  
  RZ_IPI RzCmdStatus rz_print_pattern2_handler(RzCore *core, int argc, const char **argv) {
  	st64 len = argc > 1 ? rz_num_math(core->num, argv[1]) : core->blocksize;
@@ -1444,7 +1501,7 @@ index 491ccea..c2b4bf3 100644
  		rz_cons_printf(core->cons, "%04x", (ut16)(i + min));
  	}
  	rz_cons_newline(core->cons);
-@@ -4078,13 +4162,12 @@ RZ_IPI RzCmdStatus rz_print_pattern2_handler(RzCore *core, int argc, const char
+@@ -4078,13 +4167,12 @@ RZ_IPI RzCmdStatus rz_print_pattern2_handler(RzCore *core, int argc, const char
  
  RZ_IPI RzCmdStatus rz_print_pattern4_handler(RzCore *core, int argc, const char **argv) {
  	st32 len = argc > 1 ? rz_num_math(core->num, argv[1]) : core->blocksize;
@@ -1460,7 +1517,7 @@ index 491ccea..c2b4bf3 100644
  		rz_cons_printf(core->cons, "%08" PFMT32x, i + min);
  	}
  	rz_cons_newline(core->cons);
-@@ -4093,13 +4176,12 @@ RZ_IPI RzCmdStatus rz_print_pattern4_handler(RzCore *core, int argc, const char
+@@ -4093,13 +4181,12 @@ RZ_IPI RzCmdStatus rz_print_pattern4_handler(RzCore *core, int argc, const char
  
  RZ_IPI RzCmdStatus rz_print_pattern8_handler(RzCore *core, int argc, const char **argv) {
  	st64 len = argc > 1 ? rz_num_math(core->num, argv[1]) : core->blocksize;
@@ -1476,7 +1533,7 @@ index 491ccea..c2b4bf3 100644
  		rz_cons_printf(core->cons, "%016" PFMT64x, i + min);
  	}
  	rz_cons_newline(core->cons);
-@@ -4108,8 +4190,7 @@ RZ_IPI RzCmdStatus rz_print_pattern8_handler(RzCore *core, int argc, const char
+@@ -4108,8 +4195,7 @@ RZ_IPI RzCmdStatus rz_print_pattern8_handler(RzCore *core, int argc, const char
  
  RZ_IPI RzCmdStatus rz_print_pattern_latin_alphabet_handler(RzCore *core, int argc, const char **argv) {
  	st64 len = argc > 1 ? rz_num_math(core->num, argv[1]) : core->blocksize;
@@ -1486,7 +1543,7 @@ index 491ccea..c2b4bf3 100644
  		return RZ_CMD_STATUS_ERROR;
  	}
  	size_t bs = 4;
-@@ -4118,7 +4199,7 @@ RZ_IPI RzCmdStatus rz_print_pattern_latin_alphabet_handler(RzCore *core, int arg
+@@ -4118,7 +4204,7 @@ RZ_IPI RzCmdStatus rz_print_pattern_latin_alphabet_handler(RzCore *core, int arg
  		RZ_LOG_ERROR("Cannot allocate buffer\n");
  		return RZ_CMD_STATUS_ERROR;
  	}
@@ -1495,7 +1552,7 @@ index 491ccea..c2b4bf3 100644
  		incAlphaBuffer(buf, bs);
  		for (st64 j = 0; j < bs; j++) {
  			rz_cons_printf(core->cons, "%c", buf[j] ? buf[j] : 'A');
-@@ -4132,8 +4213,7 @@ RZ_IPI RzCmdStatus rz_print_pattern_latin_alphabet_handler(RzCore *core, int arg
+@@ -4132,8 +4218,7 @@ RZ_IPI RzCmdStatus rz_print_pattern_latin_alphabet_handler(RzCore *core, int arg
  
  RZ_IPI RzCmdStatus rz_print_pattern_debruijn_handler(RzCore *core, int argc, const char **argv) {
  	st64 len = argc > 1 ? rz_num_math(core->num, argv[1]) : core->blocksize;
@@ -1505,7 +1562,7 @@ index 491ccea..c2b4bf3 100644
  		return RZ_CMD_STATUS_ERROR;
  	}
  	ut8 *buf = (ut8 *)rz_debruijn_pattern(len, 0, NULL);
-@@ -4141,7 +4221,7 @@ RZ_IPI RzCmdStatus rz_print_pattern_debruijn_handler(RzCore *core, int argc, con
+@@ -4141,7 +4226,7 @@ RZ_IPI RzCmdStatus rz_print_pattern_debruijn_handler(RzCore *core, int argc, con
  		RZ_LOG_ERROR("Cannot generate De Bruijn pattern\n");
  		return RZ_CMD_STATUS_ERROR;
  	}
@@ -1514,7 +1571,7 @@ index 491ccea..c2b4bf3 100644
  		rz_cons_printf(core->cons, "%02x", buf[i]);
  	}
  	rz_cons_newline(core->cons);
-@@ -4163,11 +4243,10 @@ RZ_IPI RzCmdStatus rz_print_pattern_debruijn_find_handler(RzCore *core, int argc
+@@ -4163,11 +4248,10 @@ RZ_IPI RzCmdStatus rz_print_pattern_debruijn_find_handler(RzCore *core, int argc
  
  RZ_IPI RzCmdStatus rz_print_pattern_oxff_handler(RzCore *core, int argc, const char **argv) {
  	st64 len = argc > 1 ? rz_num_math(core->num, argv[1]) : core->blocksize;
@@ -1528,7 +1585,7 @@ index 491ccea..c2b4bf3 100644
  		rz_cons_print(core->cons, "ff");
  	}
  	rz_cons_newline(core->cons);
-@@ -4176,8 +4255,7 @@ RZ_IPI RzCmdStatus rz_print_pattern_oxff_handler(RzCore *core, int argc, const c
+@@ -4176,8 +4260,7 @@ RZ_IPI RzCmdStatus rz_print_pattern_oxff_handler(RzCore *core, int argc, const c
  
  RZ_IPI RzCmdStatus rz_print_pattern_num_handler(RzCore *core, int argc, const char **argv) {
  	st64 len = argc > 1 ? rz_num_math(core->num, argv[1]) : core->blocksize;
@@ -1538,7 +1595,7 @@ index 491ccea..c2b4bf3 100644
  		return RZ_CMD_STATUS_ERROR;
  	}
  	size_t bs = 4;
-@@ -4186,7 +4264,7 @@ RZ_IPI RzCmdStatus rz_print_pattern_num_handler(RzCore *core, int argc, const ch
+@@ -4186,7 +4269,7 @@ RZ_IPI RzCmdStatus rz_print_pattern_num_handler(RzCore *core, int argc, const ch
  		RZ_LOG_ERROR("Cannot allocate buffer\n");
  		return RZ_CMD_STATUS_ERROR;
  	}
@@ -1547,7 +1604,7 @@ index 491ccea..c2b4bf3 100644
  		incDigitBuffer(buf, bs);
  		for (st64 j = 0; j < bs; j++) {
  			rz_cons_printf(core->cons, "%c", buf[j] ? buf[j] : '0');
-@@ -4276,6 +4354,10 @@ RZ_IPI RzCmdStatus rz_print_key_mosaic_handler(RzCore *core, int argc, const cha
+@@ -4276,6 +4359,10 @@ RZ_IPI RzCmdStatus rz_print_key_mosaic_handler(RzCore *core, int argc, const cha
  		rows = 1;
  	}
  	c = rz_cons_canvas_new(w, rows * 11, core->cons);
@@ -1558,7 +1615,7 @@ index 491ccea..c2b4bf3 100644
  	for (i = 0; i < rows; i++) {
  		for (j = 0; j < cols; j++) {
  			rz_cons_canvas_gotoxy(c, j * 20, i * 11);
-@@ -4316,6 +4398,10 @@ RZ_IPI RzCmdStatus rz_print_instr_opcodes_handler(RzCore *core, int argc, const
+@@ -4316,6 +4403,10 @@ RZ_IPI RzCmdStatus rz_print_instr_opcodes_handler(RzCore *core, int argc, const
  	if (N == 0) {
  		return RZ_CMD_STATUS_ERROR;
  	}
@@ -1569,7 +1626,7 @@ index 491ccea..c2b4bf3 100644
  	rz_core_print_disasm_all(core, core->offset, N, N);
  	return RZ_CMD_STATUS_OK;
  }
-@@ -4736,6 +4822,11 @@ RZ_IPI RzCmdStatus rz_print_columns_disassembly_handler(RzCore *core, int argc,
+@@ -4736,6 +4827,11 @@ RZ_IPI RzCmdStatus rz_print_columns_disassembly_handler(RzCore *core, int argc,
  	int user_rows = argc > 1 ? rz_num_math(core->num, argv[1]) : -1;
  	int rows = user_rows > 0 ? user_rows : h - 2;
  
@@ -1581,7 +1638,7 @@ index 491ccea..c2b4bf3 100644
  	RzConfigHold *ch = rz_config_hold_new(core->config);
  	rz_config_hold_var(ch, "asm.offset", "asm.bytes", NULL);
  	if (rz_config_get_i(core->config, "asm.minicols")) {
-@@ -4743,11 +4834,10 @@ RZ_IPI RzCmdStatus rz_print_columns_disassembly_handler(RzCore *core, int argc,
+@@ -4743,11 +4839,10 @@ RZ_IPI RzCmdStatus rz_print_columns_disassembly_handler(RzCore *core, int argc,
  	}
  	rz_config_set_b(core->config, "asm.bytes", false);
  
@@ -1594,7 +1651,7 @@ index 491ccea..c2b4bf3 100644
  		(void)rz_cons_canvas_gotoxy(c, i * (w / columns), 0);
  		// TODO: Use the API directly
  		char *cmd = rz_str_newf("pdq %d @i:%d", rows, pos_i);
-@@ -4819,6 +4909,11 @@ RZ_IPI RzCmdStatus rz_print_columns_debug_handler(RzCore *core, int argc, const
+@@ -4819,6 +4914,11 @@ RZ_IPI RzCmdStatus rz_print_columns_debug_handler(RzCore *core, int argc, const
  	if (user_rows > 0) {
  		rows = user_rows;
  	}
@@ -1606,7 +1663,7 @@ index 491ccea..c2b4bf3 100644
  	bool asm_minicols = rz_config_get_i(core->config, "asm.minicols");
  	char *o_ao = rz_str_dup(rz_config_get(core->config, "asm.offset"));
  	char *o_ab = rz_str_dup(rz_config_get(core->config, "asm.bytes"));
-@@ -4828,7 +4923,6 @@ RZ_IPI RzCmdStatus rz_print_columns_debug_handler(RzCore *core, int argc, const
+@@ -4828,7 +4928,6 @@ RZ_IPI RzCmdStatus rz_print_columns_debug_handler(RzCore *core, int argc, const
  		rz_config_set_b(core->config, "asm.bytes", false);
  	}
  	rz_config_set_b(core->config, "asm.bytes", false);
@@ -1614,7 +1671,7 @@ index 491ccea..c2b4bf3 100644
  	ut64 osek = core->offset;
  	c->color = rz_config_get_i(core->config, "scr.color");
  	rz_core_block_size(core, rows * 32);
-@@ -4895,7 +4989,7 @@ static bool print_hexdump_columns(RzCore *core, int user_rows, bool has_header,
+@@ -4895,7 +4994,7 @@ static bool print_hexdump_columns(RzCore *core, int user_rows, bool has_header,
  	if (!strcmp(xcmd, "pxAl")) {
  		bsize *= 12;
  	}
@@ -1623,7 +1680,7 @@ index 491ccea..c2b4bf3 100644
  		(void)rz_cons_canvas_gotoxy(c, i * (w / columns), 0);
  		char *cmd = rz_str_newf("%s %d @ %" PFMT64u, xcmd, bsize, tsek);
  		char *dis = rz_core_cmd_str(core, cmd);
-@@ -4924,7 +5018,9 @@ static bool print_hexdump_columns(RzCore *core, int user_rows, bool has_header,
+@@ -4924,7 +5023,9 @@ static bool print_hexdump_columns(RzCore *core, int user_rows, bool has_header,
  		tsek += bsize;
  	}
  
@@ -1634,16 +1691,30 @@ index 491ccea..c2b4bf3 100644
  	rz_cons_canvas_free(c);
  	rz_cons_printf(core->cons, "\n");
  
-@@ -5172,7 +5268,7 @@ static ut8 *analysis_histogram_data(RzCore *core, CoreBlockRange *brange, CoreAn
+@@ -5172,12 +5273,9 @@ static ut8 *analysis_histogram_data(RzCore *core, CoreBlockRange *brange, CoreAn
  		RZ_LOG_ERROR("core: Failed to allocate memory\n");
  		return NULL;
  	}
 -	for (i = 0; i < brange->nblocks; i++) {
+-		if (rz_interrupt_is_breaked(core->intr)) {
+-			break;
+-		}
 +	for (i = 0; i < brange->nblocks && !rz_interrupt_is_breaked(core->intr); i++) {
- 		if (rz_interrupt_is_breaked(core->intr)) {
- 			break;
- 		}
-@@ -5499,7 +5595,7 @@ static RzCmdStatus print_histogram_bytes(RzCore *core, int argc, const char **ar
+ 		ut64 off = brange->from + (i + brange->skipblocks) * brange->blocksize;
+-		for (j = 0; j < brange->blocksize; j++) {
++		for (j = 0; j < brange->blocksize && !rz_interrupt_is_breaked(core->intr); j++) {
+ 			if (hist_type == HISTOGRAM_ANALYSIS_BASIC_BLOCKS) {
+ 				RzAnalysisFunction *fcn = rz_analysis_get_fcn_in(core->analysis, off + j, 0);
+ 				if (fcn) {
+@@ -5274,6 +5372,7 @@ static bool print_histogram(RzCore *core, RZ_NONNULL RzHistogramOptions *opts, c
+ 	if (opts->blocksize == 0 && step > 0) {
+ 		opts->blocksize = (ut64)step;
+ 	}
++	opts->intr = core->intr;
+ 	RzStrBuf *strbuf = vertical
+ 		? rz_histogram_vertical(opts, data, width, step)
+ 		: rz_histogram_horizontal(opts, data, width, hist_rows);
+@@ -5499,7 +5598,7 @@ static RzCmdStatus print_histogram_bytes(RzCore *core, int argc, const char **ar
  	// Sample one byte at the start of each block (not nblocks contiguous bytes
  	// from core->offset, which for blocksize > 1 rendered only the file's first
  	// bytes; #4431). Byte-by-byte keeps huge/sparse files cheap.
@@ -1652,7 +1723,7 @@ index 491ccea..c2b4bf3 100644
  		ut64 off = brange->from + (ut64)i * brange->blocksize;
  		if (!rz_io_read_at_mapped(core->io, off, &data[i], 1)) {
  			// Render an unreadable block as a zero sample.
-@@ -5583,7 +5679,7 @@ static RzCmdStatus print_histogram_metric(RzCore *core, int argc, const char **a
+@@ -5583,7 +5682,7 @@ static RzCmdStatus print_histogram_metric(RzCore *core, int argc, const char **a
  		free(brange);
  		return RZ_CMD_STATUS_ERROR;
  	}
@@ -1661,7 +1732,7 @@ index 491ccea..c2b4bf3 100644
  		ut64 off = brange->from + (brange->blocksize * (i + brange->skipblocks));
  		rz_io_read_at_mapped(core->io, off, tmp, brange->blocksize);
  		fdata[i] = spec->fn(tmp, brange->blocksize);
-@@ -5594,7 +5690,7 @@ static RzCmdStatus print_histogram_metric(RzCore *core, int argc, const char **a
+@@ -5594,7 +5693,7 @@ static RzCmdStatus print_histogram_metric(RzCore *core, int argc, const char **a
  	if (spec->autoscale) {
  		vmin = 0.0;
  		vmax = 0.0;
@@ -1670,7 +1741,7 @@ index 491ccea..c2b4bf3 100644
  			if (fdata[i] > vmax) {
  				vmax = fdata[i];
  			}
-@@ -5607,7 +5703,7 @@ static RzCmdStatus print_histogram_metric(RzCore *core, int argc, const char **a
+@@ -5607,7 +5706,7 @@ static RzCmdStatus print_histogram_metric(RzCore *core, int argc, const char **a
  	if (span <= 0.0) {
  		span = 1.0;
  	}
@@ -1679,7 +1750,7 @@ index 491ccea..c2b4bf3 100644
  		double q = (fdata[i] - vmin) / span;
  		if (q < 0.0) {
  			q = 0.0;
-@@ -5676,7 +5772,7 @@ static bool print_rising_and_falling_entropy_table(RzCore *core, RzCmdStateOutpu
+@@ -5676,7 +5775,7 @@ static bool print_rising_and_falling_entropy_table(RzCore *core, RzCmdStateOutpu
  	rz_table_add_column(t, RZ_TABLE_COLUMN_TYPE_NUMBER, "index");
  	rz_table_add_column(t, RZ_TABLE_COLUMN_TYPE_STRING, "edge_type");
  	rz_table_add_column(t, RZ_TABLE_COLUMN_TYPE_NUMBER, "entropy_value");
@@ -1688,7 +1759,7 @@ index 491ccea..c2b4bf3 100644
  		ut64 off = brange->from + (brange->blocksize * (i));
  		if (!rz_io_read_at_mapped(core->io, off, tmp, brange->blocksize))
  			return false;
-@@ -5710,7 +5806,7 @@ static bool print_rising_and_falling_entropy_JSON(RzCore *core, RzCmdStateOutput
+@@ -5710,7 +5809,7 @@ static bool print_rising_and_falling_entropy_JSON(RzCore *core, RzCmdStateOutput
  	st8 lastEdge = 0;
  	PJ *pj = state->d.pj;
  	pj_a(pj);
@@ -1697,7 +1768,7 @@ index 491ccea..c2b4bf3 100644
  		ut64 off = brange->from + (brange->blocksize * (i));
  		if (!rz_io_read_at_mapped(core->io, off, tmp, brange->blocksize))
  			return false;
-@@ -5758,7 +5854,7 @@ static bool print_rising_and_falling_entropy_quiet(RzCore *core, CoreBlockRange
+@@ -5758,7 +5857,7 @@ static bool print_rising_and_falling_entropy_quiet(RzCore *core, CoreBlockRange
  	}
  	bool resetFlag = 1;
  	st8 lastEdge = 0;
@@ -1706,7 +1777,7 @@ index 491ccea..c2b4bf3 100644
  		ut64 off = brange->from + (brange->blocksize * (i));
  		if (!rz_io_read_at_mapped(core->io, off, tmp, brange->blocksize)) {
  			rz_strbuf_free(buf);
-@@ -5800,7 +5896,7 @@ static bool print_rising_and_falling_entropy_standard(RzCore *core, CoreBlockRan
+@@ -5800,7 +5899,7 @@ static bool print_rising_and_falling_entropy_standard(RzCore *core, CoreBlockRan
  	}
  	bool resetFlag = 1;
  	st8 lastEdge = 0;
@@ -1715,7 +1786,7 @@ index 491ccea..c2b4bf3 100644
  		ut64 off = brange->from + (brange->blocksize * (i));
  		if (!rz_io_read_at_mapped(core->io, off, tmp, brange->blocksize)) {
  			rz_strbuf_free(buf);
-@@ -5842,7 +5938,7 @@ static bool print_rising_and_falling_entropy_long(RzCore *core, CoreBlockRange *
+@@ -5842,7 +5941,7 @@ static bool print_rising_and_falling_entropy_long(RzCore *core, CoreBlockRange *
  	}
  	bool resetFlag = 1;
  	st8 lastEdge = 0;
@@ -1724,7 +1795,7 @@ index 491ccea..c2b4bf3 100644
  		ut64 off = brange->from + (brange->blocksize * (i));
  		if (!rz_io_read_at_mapped(core->io, off, tmp, brange->blocksize)) {
  			rz_strbuf_free(buf);
-@@ -6039,7 +6135,7 @@ static RzCmdStatus print_histogram_marks(RzCore *core, int argc, const char **ar
+@@ -6039,7 +6138,7 @@ static RzCmdStatus print_histogram_marks(RzCore *core, int argc, const char **ar
  		RZ_LOG_ERROR("core: failed to malloc memory\n");
  		return RZ_CMD_STATUS_ERROR;
  	}
@@ -1733,7 +1804,7 @@ index 491ccea..c2b4bf3 100644
  		ut64 off = brange->from + (brange->blocksize * (i + brange->skipblocks));
  		for (size_t j = 0; j < brange->blocksize; j++) {
  			if (rz_flag_get_at(core->flags, off + j, false)) {
-@@ -6101,7 +6197,7 @@ static RzCmdStatus print_histogram_0x00(RzCore *core, int argc, const char **arg
+@@ -6101,7 +6200,7 @@ static RzCmdStatus print_histogram_0x00(RzCore *core, int argc, const char **arg
  		RZ_LOG_ERROR("core: failed to malloc memory\n");
  		return RZ_CMD_STATUS_ERROR;
  	}
@@ -1742,7 +1813,7 @@ index 491ccea..c2b4bf3 100644
  		int k = 0;
  		ut64 off = brange->from + (brange->blocksize * (i + brange->skipblocks));
  		rz_io_read_at_mapped(core->io, off, tmp, brange->blocksize);
-@@ -6167,7 +6263,7 @@ static RzCmdStatus print_histogram_0xff(RzCore *core, int argc, const char **arg
+@@ -6167,7 +6266,7 @@ static RzCmdStatus print_histogram_0xff(RzCore *core, int argc, const char **arg
  		RZ_LOG_ERROR("core: failed to malloc memory\n");
  		return RZ_CMD_STATUS_ERROR;
  	}
@@ -1751,7 +1822,7 @@ index 491ccea..c2b4bf3 100644
  		int k = 0;
  		ut64 off = brange->from + (brange->blocksize * (i + brange->skipblocks));
  		rz_io_read_at_mapped(core->io, off, tmp, brange->blocksize);
-@@ -6233,7 +6329,7 @@ static RzCmdStatus print_histogram_printable(RzCore *core, int argc, const char
+@@ -6233,7 +6332,7 @@ static RzCmdStatus print_histogram_printable(RzCore *core, int argc, const char
  		RZ_LOG_ERROR("core: failed to malloc memory\n");
  		return RZ_CMD_STATUS_ERROR;
  	}
@@ -1760,7 +1831,7 @@ index 491ccea..c2b4bf3 100644
  		int k = 0;
  		ut64 off = brange->from + (brange->blocksize * (i + brange->skipblocks));
  		rz_io_read_at_mapped(core->io, off, tmp, brange->blocksize);
-@@ -6300,7 +6396,7 @@ static RzCmdStatus print_histogram_z(RzCore *core, int argc, const char **argv,
+@@ -6300,7 +6399,7 @@ static RzCmdStatus print_histogram_z(RzCore *core, int argc, const char **argv,
  		return RZ_CMD_STATUS_ERROR;
  	}
  	size_t len = 0;
@@ -1769,7 +1840,7 @@ index 491ccea..c2b4bf3 100644
  		int k = 0;
  		ut64 off = brange->from + (brange->blocksize * (i + brange->skipblocks));
  		rz_io_read_at_mapped(core->io, off, tmp, brange->blocksize);
-@@ -6574,7 +6670,12 @@ RZ_IPI RzCmdStatus rz_cmd_print_raw_colors_handler(RzCore *core, int argc, const
+@@ -6574,7 +6673,12 @@ RZ_IPI RzCmdStatus rz_cmd_print_raw_colors_handler(RzCore *core, int argc, const
  	if (len < 0) {
  		return RZ_CMD_STATUS_ERROR;
  	}
@@ -1783,7 +1854,7 @@ index 491ccea..c2b4bf3 100644
  	return RZ_CMD_STATUS_OK;
  }
  
-@@ -6901,7 +7002,12 @@ RZ_IPI RzCmdStatus rz_cmd_print_2bpp_tiles_handler(RzCore *core, int argc, const
+@@ -6901,7 +7005,12 @@ RZ_IPI RzCmdStatus rz_cmd_print_2bpp_tiles_handler(RzCore *core, int argc, const
  	if (len == 0) {
  		return RZ_CMD_STATUS_OK;
  	}
@@ -1797,7 +1868,7 @@ index 491ccea..c2b4bf3 100644
  	return RZ_CMD_STATUS_OK;
  }
  
-@@ -6925,7 +7031,12 @@ RZ_IPI RzCmdStatus rz_cmd_print_8bit_hexpair_handler(RzCore *core, int argc, con
+@@ -6925,7 +7034,12 @@ RZ_IPI RzCmdStatus rz_cmd_print_8bit_hexpair_handler(RzCore *core, int argc, con
  	if (state->mode == RZ_OUTPUT_MODE_STANDARD) {
  		return print_8bit_hexpair(core, core->offset, len);
  	}
@@ -1812,7 +1883,7 @@ index 491ccea..c2b4bf3 100644
  		free(code);
  		return RZ_CMD_STATUS_ERROR;
 diff --git a/librz/core/cmd/cmd_search.c b/librz/core/cmd/cmd_search.c
-index 82dc4f8..b3f5315 100644
+index 82dc4f8..7d6717d 100644
 --- a/librz/core/cmd/cmd_search.c
 +++ b/librz/core/cmd/cmd_search.c
 @@ -32,9 +32,9 @@
@@ -1924,7 +1995,18 @@ index 82dc4f8..b3f5315 100644
  	search_prefix = rz_config_get(core->config, "search.prefix");
  	if (RZ_STR_ISEMPTY(search_prefix)) {
  		search_prefix = "hit";
-@@ -1655,6 +1668,7 @@ static RzCmdStatus cmd_core_handle_search_hits(RzCore *core, RzCmdStateOutput *s
+@@ -1637,6 +1650,10 @@ static RzCmdStatus cmd_core_handle_search_hits(RzCore *core, RzCmdStateOutput *s
+ 			cmd_search_call_command(core, hit, cmd_hit);
+ 			continue;
+ 		}
++		if ((i & 0xffff) == 0xffff && rz_interrupt_is_breaked(core->intr)) {
++			RZ_LOG_WARN("Stopped: %" PFMTSZu " of %" PFMT32u " hits are shown.\n", i, rz_list_length(hits));
++			break;
++		}
+ 
+ 		// Only output & add flag when cmd.hit is not set.
+ 		char *flag = rz_search_hit_flag_name(hit, i, search_prefix);
+@@ -1655,6 +1672,7 @@ static RzCmdStatus cmd_core_handle_search_hits(RzCore *core, RzCmdStateOutput *s
  		rz_flag_space_pop(core->flags);
  		rz_cmd_state_output_array_end(state);
  	}
@@ -1932,7 +2014,7 @@ index 82dc4f8..b3f5315 100644
  
  	// set return value to the number of hits before returning
  	core->num->value = rz_list_length(hits);
-@@ -2091,13 +2105,8 @@ RZ_IPI RzCmdStatus rz_cmd_search_deltified_handler(RzCore *core, int argc, const
+@@ -2091,13 +2109,8 @@ RZ_IPI RzCmdStatus rz_cmd_search_deltified_handler(RzCore *core, int argc, const
  }
  
  static void legacy_param_setup(RzCore *core, struct search_parameters *param, size_t mode) {
@@ -1947,7 +2029,7 @@ index 82dc4f8..b3f5315 100644
  	param->outmode = mode;
  	param->searchshow = rz_config_get_i(core->config, "search.show");
  	param->searchflags = rz_config_get_i(core->config, "search.flags");
-@@ -2275,7 +2284,7 @@ RZ_IPI RzCmdStatus rz_cmd_search_pattern_handler(RzCore *core, int argc, const c
+@@ -2275,7 +2288,7 @@ RZ_IPI RzCmdStatus rz_cmd_search_pattern_handler(RzCore *core, int argc, const c
  		done = rz_search_pattern(core->search, core->intr, map->itv.addr, rz_itv_end(map->itv), pattern_found, &output) && done;
  	}
  	rz_cmd_state_output_array_end(state);
@@ -1956,7 +2038,7 @@ index 82dc4f8..b3f5315 100644
  	CMD_SEARCH_END();
  	return done ? RZ_CMD_STATUS_OK : RZ_CMD_STATUS_ERROR;
  }
-@@ -2286,6 +2295,7 @@ RZ_IPI RzCmdStatus rz_cmd_search_blocks_handler(RzCore *core, int argc, const ch
+@@ -2286,6 +2299,7 @@ RZ_IPI RzCmdStatus rz_cmd_search_blocks_handler(RzCore *core, int argc, const ch
  	struct search_parameters param = { 0 };
  	legacy_param_setup(core, &param, RZ_OUTPUT_MODE_STANDARD);
  	search_similar_pattern(core, rz_num_get(NULL, argv[1]), &param);
@@ -1964,7 +2046,7 @@ index 82dc4f8..b3f5315 100644
  	CMD_SEARCH_END();
  	return RZ_CMD_STATUS_OK;
  }
-@@ -2344,7 +2354,7 @@ static RzCmdStatus search_references(RzCore *core, int argc, const char **argv,
+@@ -2344,7 +2358,7 @@ static RzCmdStatus search_references(RzCore *core, int argc, const char **argv,
  	rz_list_sort(hits, reference_cmp_from, NULL);
  	rz_list_sorted_uniq(hits, reference_cmp_from, NULL);
  	RzAnalysisXRef *xref;
@@ -1973,7 +2055,7 @@ index 82dc4f8..b3f5315 100644
  	rz_cmd_state_output_array_start(state);
  	rz_list_foreach (hits, it, xref) {
  		reference_print(core, xref, state->mode == RZ_OUTPUT_MODE_JSON ? state->d.pj : NULL);
-@@ -2353,6 +2363,7 @@ static RzCmdStatus search_references(RzCore *core, int argc, const char **argv,
+@@ -2353,6 +2367,7 @@ static RzCmdStatus search_references(RzCore *core, int argc, const char **argv,
  		}
  	}
  	rz_cmd_state_output_array_end(state);
@@ -2071,6 +2153,59 @@ index 29a7c99..be958ab 100644
  	size_t n = 0;
  	bool result = false;
  	if (encoding == RZ_STRING_ENC_8BIT || encoding == RZ_STRING_ENC_UTF8) {
+diff --git a/librz/core/cmp.c b/librz/core/cmp.c
+index d6aaa24..9584c09 100644
+--- a/librz/core/cmp.c
++++ b/librz/core/cmp.c
+@@ -175,10 +175,10 @@ RZ_API RZ_OWN RzList /*<RzCompareData *>*/ *rz_core_cmp_disasm(RzCore *core, ut6
+ 	rz_io_nread_at(core->io, addr2, buf, len + 32);
+ 	RzCompareData *comp;
+ 
+-	for (i = j = 0; i < len && j < len;) {
++	for (i = j = 0; i < len && j < len && !rz_interrupt_is_breaked(core->intr);) {
+ 		comp = RZ_NEW0(RzCompareData);
+ 		if (!comp) {
+-			continue;
++			break;
+ 		}
+ 
+ 		// dis A
+@@ -187,7 +187,7 @@ RZ_API RZ_OWN RzList /*<RzCompareData *>*/ *rz_core_cmp_disasm(RzCore *core, ut6
+ 			core->block + i, len - i);
+ 
+ 		// dis B
+-		rz_asm_set_pc(core->rasm, addr2 + i);
++		rz_asm_set_pc(core->rasm, addr2 + j);
+ 		(void)rz_asm_disassemble(core->rasm, &op2,
+ 			buf + j, len - j);
+ 
+@@ -244,7 +244,6 @@ RZ_API void rz_core_cmp_free(RzCompareData *cmp) {
+  */
+ RZ_API bool rz_core_cmp_disasm_print(RzCore *core, const RzList /*<RzCompareData *>*/ *compare, bool unified) {
+ 	rz_return_val_if_fail(core && compare, false);
+-	char colpad[80];
+ 	int hascolor = rz_config_get_i(core->config, "scr.color");
+ 	int cols = rz_config_get_i(core->config, "hex.cols") * 2;
+ 	RzConsPrintablePalette *pal = &core->cons->context->pal;
+@@ -274,15 +273,12 @@ RZ_API bool rz_core_cmp_disasm_print(RzCore *core, const RzList /*<RzCompareData
+ 		}
+ 	} else {
+ 		rz_list_foreach (compare, it, cmp) {
+-			memset(colpad, ' ', sizeof(colpad));
+-			int pos = strlen((char *)cmp->data1);
+-			pos = (pos > cols) ? 0 : cols - pos;
+-			colpad[pos] = 0;
++			const int pad = RZ_MAX(cols - (int)strlen((char *)cmp->data1), 0);
+ 			if (hascolor) {
+ 				rz_cons_print(core->cons, cmp->same ? pal->graph_true : pal->graph_false);
+ 			}
+-			rz_cons_printf(core->cons, " 0x%08" PFMT64x "  %s %s",
+-				cmp->addr1, cmp->data1, colpad);
++			rz_cons_printf(core->cons, " 0x%08" PFMT64x "  %s %*s",
++				cmp->addr1, cmp->data1, pad, "");
+ 			rz_cons_printf(core->cons, "%c 0x%08" PFMT64x "  %s\n",
+ 				cmp->same ? '=' : '!', cmp->addr2, cmp->data2);
+ 			if (hascolor) {
 diff --git a/librz/core/core.c b/librz/core/core.c
 index 26de034..5a8853e 100644
 --- a/librz/core/core.c
@@ -2244,10 +2379,18 @@ index 7bc438b..73a3bfb 100644
  RZ_API void rz_config_hold_restore_and_free(RZ_NULLABLE RzConfigHold *hold);
  
 diff --git a/librz/include/rz_cons.h b/librz/include/rz_cons.h
-index 13f3083..785fa9d 100644
+index 13f3083..29b9053 100644
 --- a/librz/include/rz_cons.h
 +++ b/librz/include/rz_cons.h
-@@ -963,6 +963,7 @@ RZ_API int rz_cons_win_vhprintf(RZ_NONNULL RZ_BORROW RzCons *cons, unsigned long
+@@ -880,6 +880,7 @@ typedef struct rz_histogram_options_t {
+ 	const char *value_unit; ///< Optional unit suffix after ruler values (NULL = none)
+ 	RZ_NULLABLE const double *data_f; ///< Optional fp data buffer; overrides ut8 data when set
+ 	RzConsPrintablePalette *pal; ///< Colors palette if color is enabled
++	RZ_BORROW RZ_NULLABLE RzInterrupt *intr; ///< Asked while many rows are made
+ } RzHistogramOptions;
+ 
+ typedef struct rz_bar_options_t {
+@@ -963,6 +964,7 @@ RZ_API int rz_cons_win_vhprintf(RZ_NONNULL RZ_BORROW RzCons *cons, unsigned long
  RZ_API RzConsContext *rz_cons_context_new(RZ_NULLABLE RzConsContext *parent);
  RZ_API void rz_cons_context_free(RzConsContext *context);
  RZ_API void rz_cons_context_load(RZ_NONNULL RZ_BORROW RzCons *cons, RzConsContext *context);
@@ -2267,6 +2410,20 @@ index 6970210..5cf9287 100644
  } RzPfCtx;
  
  /* Context */
+diff --git a/librz/include/rz_util/rz_regex.h b/librz/include/rz_util/rz_regex.h
+index cd30bb5..3f6a767 100644
+--- a/librz/include/rz_util/rz_regex.h
++++ b/librz/include/rz_util/rz_regex.h
+@@ -204,6 +204,9 @@ RZ_API RzRegexSize rz_regex_find(RZ_NONNULL const char *pattern, RZ_NONNULL RZ_B
+ RZ_API RZ_OWN RzStrBuf *rz_regex_full_match_str(RZ_NONNULL const char *pattern, RZ_NONNULL const char *text,
+ 	RzRegexSize text_size,
+ 	RzRegexFlags cflags, RzRegexFlags mflags, RZ_NONNULL const char *separator);
++typedef bool (*RzRegexStop)(void *user); ///< True when a match is not wanted any more.
++RZ_API void rz_regex_set_stop(RZ_NULLABLE RzRegexStop stop, RZ_NULLABLE void *user);
++
+ RZ_API RZ_OWN RzRegexCompContext *rz_regex_compile_context_new();
+ RZ_API void rz_regex_compile_context_free(RzRegexCompContext *ccontext);
+ RZ_API void rz_regex_set_nul_as_newline(RZ_NONNULL RzRegexCompContext *ccontext);
 diff --git a/librz/main/rz-find.c b/librz/main/rz-find.c
 index b35568c..2eb5c5e 100644
 --- a/librz/main/rz-find.c
@@ -2315,6 +2472,81 @@ index b35568c..2eb5c5e 100644
  					rz_list_append(ranges, itv);
  				}
  			}
+diff --git a/librz/search/bytepat.c b/librz/search/bytepat.c
+index 5638e65..70fa4d2 100644
+--- a/librz/search/bytepat.c
++++ b/librz/search/bytepat.c
+@@ -26,15 +26,11 @@ static fnditem *init_fi(void) {
+ }
+ 
+ static void fini_fi(fnditem *fi) {
+-	fnditem *fu;
+-	fu = fi;
+-	while (fi->next) {
+-		fu = fi;
+-		fi = fi->next;
+-		free(fu);
+-		fu = NULL;
++	while (fi) {
++		fnditem *next = fi->next;
++		free(fi);
++		fi = next;
+ 	}
+-	free(fu);
+ }
+ 
+ static void add_fi(fnditem *n, unsigned char *blk, int patlen) {
+@@ -95,7 +91,9 @@ RZ_API bool rz_search_pattern(RzSearch *s, RZ_NULLABLE RzInterrupt *intr, ut64 f
+ 		intaddr = bact;
+ 		cnt = 0;
+ 		while (bproc < bytes) {
+-			// TODO: handle ^C here
++			if (rz_interrupt_is_breaked(intr)) {
++				break;
++			}
+ 			nr = ((bytes - bproc) < BSIZE) ? (bytes - bproc) : BSIZE;
+ 			nr += (patlen - (nr % patlen)); // tamany de bloc llegit multiple superior de tamany busqueda
+ 			rb = s->iob.read_at(s->iob.io, bproc, block, nr);
+diff --git a/librz/search/search.c b/librz/search/search.c
+index a4a0963..58ffc96 100644
+--- a/librz/search/search.c
++++ b/librz/search/search.c
+@@ -569,10 +569,10 @@ static void *search_cancel_th(void *user) {
+ 	return NULL;
+ }
+ 
+-#if __EMSCRIPTEN__
+-// without threads the cancel thread only starts after the search
+ static bool is_stopped(void *user) {
+ 	search_ctx_t *ctx = user;
++#if __EMSCRIPTEN__
++	// without threads the cancel thread only starts after the search
+ 	const ut64 now = rz_time_now_mono();
+ 	if (!ctx->asked) {
+ 		ctx->asked = now;
+@@ -583,9 +583,9 @@ static bool is_stopped(void *user) {
+ 			rz_atomic_bool_set(ctx->loop, false);
+ 		}
+ 	}
++#endif
+ 	return !rz_atomic_bool_get(ctx->loop);
+ }
+-#endif
+ 
+ static bool search_iterator_io_map_cb(void *element, void *user) {
+ 	search_ctx_t *ctx = (search_ctx_t *)user;
+@@ -635,7 +635,10 @@ static bool search_iterator_io_map_cb(void *element, void *user) {
+ 
+ 	size_t n_hits = 0;
+ 	RzSearchFindBytesCallback find = col->find;
+-	if (!find(ctx->opt->find_opts, col->user, at, buffer, ctx->hits, &n_hits)) {
++	rz_regex_set_stop(is_stopped, ctx);
++	const bool found = find(ctx->opt->find_opts, col->user, at, buffer, ctx->hits, &n_hits);
++	rz_regex_set_stop(NULL, NULL);
++	if (!found) {
+ 		RZ_LOG_ERROR("search: failed search at 0x%08" PFMT64x "\n", at);
+ 		goto failure;
+ 	} else if (ctx->opt->show_progress == RZ_SEARCH_PROGRESS_INTERVALS) {
 diff --git a/librz/type/pf/pf_parser.c b/librz/type/pf/pf_parser.c
 index 12bd87b..cfe7099 100644
 --- a/librz/type/pf/pf_parser.c
@@ -2408,6 +2640,212 @@ index 8136c38..3a40ba7 100644
  		char buffer[2 * RZ_BIG_WORD_SIZE];
  		memset(buffer, 0, sizeof(buffer));
  		i += 2 * RZ_BIG_WORD_SIZE - 1;
+diff --git a/librz/util/buf_mmap.c b/librz/util/buf_mmap.c
+index dbc850b..48b609f 100644
+--- a/librz/util/buf_mmap.c
++++ b/librz/util/buf_mmap.c
+@@ -55,13 +55,11 @@ static bool buf_mmap_fini(RzBuffer *b) {
+ 
+ static bool buf_mmap_resize(RzBuffer *b, ut64 newsize) {
+ 	struct buf_mmap_priv *priv = get_priv_mmap(b);
+-	ut8 *t = rz_file_mmap_resize(priv->mmap, newsize);
+-	if (!t) {
+-		return false;
+-	}
+-	priv->bytes_priv.buf = t;
+-	priv->bytes_priv.length = newsize;
+-	return true;
++	const bool resized = rz_file_mmap_resize(priv->mmap, newsize) || (!newsize && !priv->mmap->len);
++	priv->bytes_priv.buf = priv->mmap->buf;
++	priv->bytes_priv.length = priv->mmap->len;
++	b->fd = priv->mmap->fd;
++	return resized;
+ }
+ 
+ static ut8 *buf_mmap_get_whole_buf(RzBuffer *b, ut64 *size) {
+diff --git a/librz/util/file.c b/librz/util/file.c
+index 3cb3f45..100477e 100644
+--- a/librz/util/file.c
++++ b/librz/util/file.c
+@@ -944,13 +944,14 @@ repeat:
+ }
+ 
+ #if __WINDOWS__
+-static RzMmap *file_mmap(RzMmap *m) {
++static bool file_mmap(RzMmap *m) {
+ 	bool is_write = (m->perm & O_WRONLY) || (m->perm & O_RDWR);
+ 	HANDLE fh = (HANDLE)_get_osfhandle(m->fd);
+ 	m->len = (DWORD)GetFileSize(fh, (LPDWORD)((char *)&m->len + sizeof(DWORD)));
+ 	if (m->len == INVALID_FILE_SIZE) {
+ 		rz_sys_perror("GetFileSize");
+-		goto err;
++		m->len = 0;
++		return false;
+ 	}
+ 	if (m->len != 0) {
+ 		m->fm = CreateFileMappingW(fh,
+@@ -959,23 +960,20 @@ static RzMmap *file_mmap(RzMmap *m) {
+ 			0, 0, NULL);
+ 		if (!m->fm) {
+ 			rz_sys_perror("CreateFileMapping mmap");
+-			goto err;
++			return false;
+ 		}
+ 		m->buf = MapViewOfFileEx(m->fm,
+ 			is_write ? (FILE_MAP_READ | FILE_MAP_WRITE) : FILE_MAP_READ,
+ 			0, 0, 0, (void *)m->base);
+ 		if (!m->buf) {
+ 			rz_sys_perror("MapViewOfFileEx");
+-			goto err;
++			return false;
+ 		}
+ 	}
+-	return m;
+-err:
+-	rz_file_mmap_free(m);
+-	return NULL;
++	return true;
+ }
+ #elif __UNIX__
+-static RzMmap *file_mmap(RzMmap *m) {
++static bool file_mmap(RzMmap *m) {
+ 	m->len = lseek(m->fd, (off_t)0, SEEK_END);
+ 	if (m->len > 0) {
+ 		bool is_write = (m->perm & O_WRONLY) || (m->perm & O_RDWR);
+@@ -985,23 +983,24 @@ static RzMmap *file_mmap(RzMmap *m) {
+ 			MAP_SHARED, m->fd, 0);
+ 		if (m->buf == MAP_FAILED) {
+ 			rz_sys_perror("mmap");
+-			rz_file_mmap_free(m);
+-			return NULL;
++			m->buf = NULL;
++			m->len = 0;
++			return false;
+ 		}
+ 	}
+-	return m;
++	return true;
+ }
+ #else
+-static RzMmap *file_mmap(RzMmap *m) {
++static bool file_mmap(RzMmap *m) {
+ 	m->len = lseek(m->fd, (off_t)0, SEEK_END);
+ 	m->buf = malloc(m->len);
+ 	if (!m->buf) {
+-		rz_file_mmap_free(m);
+-		return NULL;
++		m->len = 0;
++		return false;
+ 	}
+ 	lseek(m->fd, (off_t)0, SEEK_SET);
+ 	rz_xread(m->fd, m->buf, m->len);
+-	return m;
++	return true;
+ }
+ #endif
+ 
+@@ -1021,66 +1020,70 @@ RZ_API RzMmap *rz_file_mmap(const char *file, int perm, int mode, ut64 base) {
+ 		return NULL;
+ 	}
+ 	m->fd = rz_sys_open(m->filename, m->perm, m->mode);
+-	if (m->fd == -1) {
++	if (m->fd == -1 || !file_mmap(m)) {
+ 		rz_file_mmap_free(m);
+ 		return NULL;
+ 	}
+-	return file_mmap(m);
++	return m;
+ }
+ 
+-RZ_API void rz_file_mmap_free(RzMmap *m) {
+-	if (!m) {
+-		return;
+-	}
++static void file_unmap(RzMmap *m) {
+ #if __WINDOWS__
+ 	if (m->buf) {
+ 		UnmapViewOfFile(m->buf);
+ 	}
+ 	if (m->fm) {
+ 		CloseHandle(m->fm);
++		m->fm = NULL;
+ 	}
+ 	if (m->fd != -1) {
+ 		_close(m->fd);
+ 	}
+-#elif __UNIX__
+-	munmap(m->buf, m->len);
++#else
++#if __UNIX__
++	if (m->buf) {
++		munmap(m->buf, m->len);
++	}
++#else
++	free(m->buf);
++#endif
+ 	if (m->fd != -1) {
+ 		close(m->fd);
+ 	}
+ #endif
++	m->buf = NULL;
++	m->len = 0;
++	m->fd = -1;
++}
++
++RZ_API void rz_file_mmap_free(RzMmap *m) {
++	if (!m) {
++		return;
++	}
++	file_unmap(m);
+ 	free(m->filename);
+ 	free(m);
+ }
+ 
++/**
++ * \brief Gives the file of \p m another size and maps it again
++ *
++ * \return The new map, or NULL. After a failure and for an empty file \p m tells what is mapped.
++ */
+ RZ_API void *rz_file_mmap_resize(RzMmap *m, ut64 newsize) {
+ #if __WINDOWS__
+-	if (m->buf) {
+-		UnmapViewOfFile(m->buf);
+-	}
+-	if (m->fm) {
+-		CloseHandle(m->fm);
+-	}
+-	if (m->fd != -1) {
+-		_close(m->fd);
+-	}
+-#elif __UNIX__
+-	if (m->buf && m->len != 0 && munmap(m->buf, m->len) != 0) {
+-		return NULL;
+-	}
+-#endif
++	// a mapped file keeps its size there
++	file_unmap(m);
++	const bool resized = rz_sys_truncate(m->filename, newsize);
++#else
+ 	if (!rz_sys_truncate(m->filename, newsize)) {
+ 		return NULL;
+ 	}
++	file_unmap(m);
++	const bool resized = true;
++#endif
+ 	m->fd = rz_sys_open(m->filename, m->perm, m->mode);
+-	if (m->fd == -1) {
+-		rz_file_mmap_free(m);
+-		return NULL;
+-	}
+-	// In case of mmap failure it frees the RzMmap and return NULL
+-	if (!file_mmap(m)) {
+-		return NULL;
+-	}
+-	return m->buf;
++	return m->fd != -1 && file_mmap(m) && resized ? m->buf : NULL;
+ }
+ 
+ RZ_API char *rz_file_temp(const char *prefix) {
 diff --git a/librz/util/graph_drawable.c b/librz/util/graph_drawable.c
 index c03bc8a..a6df298 100644
 --- a/librz/util/graph_drawable.c
@@ -2480,11 +2918,38 @@ index 77b5eeb..0904ab7 100644
  	if (!base64) {
  		return;
  	}
+diff --git a/librz/util/print.c b/librz/util/print.c
+index dd42b03..23deb00 100644
+--- a/librz/util/print.c
++++ b/librz/util/print.c
+@@ -1419,7 +1419,7 @@ RZ_API RZ_OWN char *rz_print_jsondump_str(RZ_NONNULL RzPrint *p, RZ_NONNULL cons
+ 		return NULL;
+ 	}
+ 	pj_a(j);
+-	for (int i = 0; i + bytesize <= len; i += bytesize) {
++	for (int i = 0; i + bytesize <= len && !(p->cons && rz_interrupt_is_breaked(p->cons->intr)); i += bytesize) {
+ 		ut64 word = rz_read_ble(buf + i, p->big_endian, wordsize);
+ 		pj_n(j, word);
+ 	}
 diff --git a/librz/util/regex.c b/librz/util/regex.c
-index 2a68ec6..ef13bc9 100644
+index 2a68ec6..9970850 100644
 --- a/librz/util/regex.c
 +++ b/librz/util/regex.c
-@@ -43,6 +43,13 @@ static void print_pcre2_err(RZ_NULLABLE const char *utf8_pattern, RzRegexStatus
+@@ -23,6 +23,13 @@ typedef pcre2_general_context_8 RzRegexGeneralContext8; ///< General context.
+ // typedef pcre2_compile_context RzRegexCompContext; ///< The context for compiling.
+ typedef pcre2_match_context_8 RzRegexMatchContext8; ///< The context for matching.
+ 
++static __thread struct {
++	RzRegexStop stop;
++	void *user;
++	ut32 asked;
++	bool stopped; ///< The matches that follow end too.
++} regex_stop; ///< Ends the matches of this thread.
++
+ typedef struct {
+ 	RzRegexGeneralContext8 *general;
+ 	RzRegexCompContext *compile;
+@@ -43,6 +50,13 @@ static void print_pcre2_err(RZ_NULLABLE const char *utf8_pattern, RzRegexStatus
  		buffer);
  }
  
@@ -2498,7 +2963,7 @@ index 2a68ec6..ef13bc9 100644
  static RZ_OWN void *regex_new(RZ_NONNULL const char *pattern, RzRegexFlags cflags, RzRegexFlags jflags,
  	RzRegexCompContext *ccontext, size_t pcre2_word_width) {
  	rz_return_val_if_fail(pattern, NULL);
-@@ -351,13 +358,13 @@ RZ_API RZ_OWN RzRegex *rz_regex_new_bytes(RZ_NONNULL const ut8 *pattern, size_t
+@@ -351,13 +365,13 @@ RZ_API RZ_OWN RzRegex *rz_regex_new_bytes(RZ_NONNULL const ut8 *pattern, size_t
  		&err_off,
  		ccontext);
  	if (!regex) {
@@ -2514,6 +2979,119 @@ index 2a68ec6..ef13bc9 100644
  	}
  #endif
  	return regex;
+@@ -678,6 +692,34 @@ RZ_API RzRegexStatus rz_regex_get_group_idx_by_name(RZ_NONNULL const RzRegex *re
+ 	return RZ_REGEX_ERROR_NOMATCH;
+ }
+ 
++/**
++ * \brief Asks \p stop during every following match of this thread. When it says true the match ends as if there was none.
++ *
++ * \param stop The question, or NULL to match without one again.
++ * \param user Handed to \p stop.
++ */
++RZ_API void rz_regex_set_stop(RZ_NULLABLE RzRegexStop stop, RZ_NULLABLE void *user) {
++	regex_stop.stop = stop;
++	regex_stop.user = user;
++	regex_stop.stopped = false;
++}
++
++static int is_stopped(void) {
++	if (!regex_stop.stopped && regex_stop.stop && !(++regex_stop.asked % 16)) {
++		regex_stop.stopped = regex_stop.stop(regex_stop.user);
++	}
++	return regex_stop.stopped ? 1 : 0;
++}
++
++// pcre2 asks without a block, (?C) in a pattern hands one over and changes nothing.
++#define DEFINE_IS_STOPPED(width) \
++	static int is_stopped_##width(pcre2_callout_block_##width *block, void *user) { \
++		return block ? 0 : is_stopped(); \
++	}
++DEFINE_IS_STOPPED(8)
++DEFINE_IS_STOPPED(16)
++DEFINE_IS_STOPPED(32)
++
+ static RZ_OWN RzPVector /*<RzRegexMatch *>*/ *match_first_8(
+ 	RZ_NONNULL const void *regex,
+ 	RZ_NONNULL const ut8 *text,
+@@ -690,19 +732,22 @@ static RZ_OWN RzPVector /*<RzRegexMatch *>*/ *match_first_8(
+ 
+ 	RzPVector *matches = NULL;
+ 	pcre2_match_context_8 *mcontext = NULL;
+-#ifdef SUPPORTS_PCRE2_JIT
+-	if (jit_stack) {
++	if (jit_stack || regex_stop.stop) {
+ 		mcontext = pcre2_match_context_create_8(NULL);
+ 		if (!mcontext) {
+ 			goto fini;
+ 		}
++		pcre2_set_callout_8(mcontext, is_stopped_8, NULL);
++	}
++#ifdef SUPPORTS_PCRE2_JIT
++	if (jit_stack) {
+ 		pcre2_jit_stack_assign_8(mcontext, NULL, jit_stack);
+ 	}
+ #endif
+ 	RzRegexStatus rc = 0;
+ 	rc = pcre2_match_8(regex, (PCRE2_SPTR8)text, text_size, text_offset, mflags | PCRE2_NO_UTF_CHECK, mdata, mcontext);
+ 
+-	if (rc == PCRE2_ERROR_NOMATCH || rc == PCRE2_ERROR_BADOFFSET) {
++	if (rc == PCRE2_ERROR_NOMATCH || rc == PCRE2_ERROR_BADOFFSET || rc == PCRE2_ERROR_CALLOUT) {
+ 		// Nothing matched return empty vector.
+ 		goto fini;
+ 	}
+@@ -767,19 +812,22 @@ static RZ_OWN RzPVector /*<RzRegexMatch *>*/ *match_first_16(
+ 
+ 	RzPVector *matches = NULL;
+ 	pcre2_match_context_16 *mcontext = NULL;
+-#ifdef SUPPORTS_PCRE2_JIT
+-	if (jit_stack) {
++	if (jit_stack || regex_stop.stop) {
+ 		mcontext = pcre2_match_context_create_16(NULL);
+ 		if (!mcontext) {
+ 			goto fini;
+ 		}
++		pcre2_set_callout_16(mcontext, is_stopped_16, NULL);
++	}
++#ifdef SUPPORTS_PCRE2_JIT
++	if (jit_stack) {
+ 		pcre2_jit_stack_assign_16(mcontext, NULL, jit_stack);
+ 	}
+ #endif
+ 	RzRegexStatus rc = 0;
+ 	rc = pcre2_match_16(regex, (PCRE2_SPTR16)text, text_size_code_units, text_offset_code_units, mflags | PCRE2_NO_UTF_CHECK, mdata, mcontext);
+ 
+-	if (rc == PCRE2_ERROR_NOMATCH || rc == PCRE2_ERROR_BADOFFSET) {
++	if (rc == PCRE2_ERROR_NOMATCH || rc == PCRE2_ERROR_BADOFFSET || rc == PCRE2_ERROR_CALLOUT) {
+ 		// Nothing matched, return an empty vector
+ 		goto fini;
+ 	}
+@@ -844,19 +892,22 @@ static RZ_OWN RzPVector /*<RzRegexMatch *>*/ *match_first_32(
+ 
+ 	RzPVector *matches = NULL;
+ 	pcre2_match_context_32 *mcontext = NULL;
+-#ifdef SUPPORTS_PCRE2_JIT
+-	if (jit_stack) {
++	if (jit_stack || regex_stop.stop) {
+ 		mcontext = pcre2_match_context_create_32(NULL);
+ 		if (!mcontext) {
+ 			goto fini;
+ 		}
++		pcre2_set_callout_32(mcontext, is_stopped_32, NULL);
++	}
++#ifdef SUPPORTS_PCRE2_JIT
++	if (jit_stack) {
+ 		pcre2_jit_stack_assign_32(mcontext, NULL, jit_stack);
+ 	}
+ #endif
+ 	RzRegexStatus rc = 0;
+ 	rc = pcre2_match_32(regex, (PCRE2_SPTR32)text, text_size_code_units, text_offset_code_units, mflags | PCRE2_NO_UTF_CHECK, mdata, mcontext);
+ 
+-	if (rc == PCRE2_ERROR_NOMATCH || rc == PCRE2_ERROR_BADOFFSET) {
++	if (rc == PCRE2_ERROR_NOMATCH || rc == PCRE2_ERROR_BADOFFSET || rc == PCRE2_ERROR_CALLOUT) {
+ 		// Nothing matched return empty vector.
+ 		goto fini;
+ 	}
 diff --git a/librz/util/strbuf.c b/librz/util/strbuf.c
 index 82b3e43..4fdf6c7 100644
 --- a/librz/util/strbuf.c
@@ -2526,3 +3104,33 @@ index 82b3e43..4fdf6c7 100644
  	s[len] = 0;
  	return true;
  }
+diff --git a/subprojects/pcre2-10.49/src/pcre2_match.c b/subprojects/pcre2-10.49/src/pcre2_match.c
+index 0e4c708..1405054 100644
+--- a/subprojects/pcre2-10.49/src/pcre2_match.c
++++ b/subprojects/pcre2-10.49/src/pcre2_match.c
+@@ -871,6 +871,12 @@ recursive depth limit (used too many backtracking frames). If not, process the
+ opcodes. */
+ 
+ if (mb->match_call_count++ >= mb->match_limit) return PCRE2_ERROR_MATCHLIMIT;
++
++/* A callout without a block asks if the match is still wanted. */
++
++if ((mb->match_call_count & 0xffff) == 0 && mb->callout != NULL &&
++    mb->callout(NULL, mb->callout_data) != 0)
++  return PCRE2_ERROR_CALLOUT;
+ if (Frdepth >= mb->match_limit_depth) return PCRE2_ERROR_DEPTHLIMIT;
+ 
+ #ifdef DEBUG_SHOW_OPS
+@@ -7977,6 +7983,12 @@ for(;;)
+   cb.start_match = (PCRE2_SIZE)(start_match - subject);
+   cb.callout_flags |= PCRE2_CALLOUT_STARTMATCH;
+ 
++  if (mb->callout != NULL && mb->callout(NULL, mb->callout_data) != 0)
++    {
++    rc = PCRE2_ERROR_CALLOUT;
++    break;
++    }
++
+   mb->start_used_ptr = start_match;
+   mb->last_used_ptr = start_match;
+ #ifdef SUPPORT_UNICODE

@@ -1584,5 +1584,18 @@
     }
    }
   }
+ },
+ "A complete crash dump of Windows shows the memory it holds": {
+  "owner": "damaged-input",
+  "review": "0.11.0",
+  "answers": {
+   "kinds": {
+    "memory.dmp": {
+     "open": {
+      "ihj": "0098bafb17b01cae461fb1bb0cf1a7fa08fd45a11532c4add0b32f4aa470c4a2"
+     }
+    }
+   }
+  }
  }
 }
