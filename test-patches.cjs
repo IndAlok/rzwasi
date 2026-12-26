@@ -621,6 +621,40 @@ const checks = {
       assert.equal(rz.text(command).trim().replace(/\n/g, ' '), counts, command);
     }
   },
+  'analysis-commands'(rz) {
+    rz.open('/functions.elf', readFileSync(join(dirname(sample), 'functions.elf')));
+    rz.text('aa');
+    assert.match(rz.log('aesb'), /cannot step back/);
+    rz.text('aei; aeim; aeip @ main');
+    rz.text('aessu 0x40020b @ main');
+    assert.equal(Number(rz.text('ar rip').trim().split(/\s+/).pop()), 0x40020b);
+    rz.text('aessue rip,0x400212,= @ main');
+    assert.equal(Number(rz.text('ar rip').trim().split(/\s+/).pop()), 0x400212);
+    rz.text('ar rdi=8; aef sym.half');
+    const half = rz.text('ar rax');
+    assert.match(half, /0x0*4$/m);
+    // the emulator is still there.
+    rz.text('ar rdi=6; aef sym.half');
+    assert.match(rz.text('ar rax'), /0x0*3$/m);
+    rz.text('afbe 0x40022a 0x400232 @ main; afbc 0x40022a 0xff @ main');
+    const block = JSON.parse(rz.text('afbj @ main')).find((one) => one.addr === 0x40022a);
+    assert.deepEqual([block.switch_op.cases[0].jump, block.colorize], [0x400232, 255]);
+    assert.match(rz.log('afbe 1 2'), /No basic block/);
+    assert.ok(rz.text('arF st0').trim());
+    const functions = () => JSON.parse(rz.text('aflj')).map((one) => [one.offset, one.size].join());
+    const whole = functions();
+    rz.text('af- @ sym.half; axd 0x4002a0 @ 0x400232; aad');
+    assert.deepEqual(functions().sort(), whole.sort());
+    // a table of addresses, without the analysis that finds it.
+    rz = rz.next();
+    rz.open('/functions.elf', readFileSync(join(dirname(sample), 'functions.elf')));
+    const blocks = () => rz.text('afbq @ sym.choose').trim().split(/\s+/).length;
+    rz.text('e analysis.jmp.tbl=false; af @ sym.choose');
+    assert.equal(blocks(), 3);
+    assert.equal(rz.log('afj 0x400300 4 @ 0x400257').trim(), '');
+    assert.equal(blocks(), 7);
+    assert.match(rz.text('fl~case.0x400257.3'), /0x00400272/);
+  },
   'command-crashes'(rz) {
     // a function with more variables than a table starts with, when its project was opened again.
     rz.open('/templates', readFileSync(join(dirname(sample), 'templates')));
@@ -1473,6 +1507,49 @@ const checks = {
       rz.text('af @ 0x1000');
       assert.deepEqual(look(), whole, 'a chain of calls stopped at ' + count);
     }
+  },
+  'search-answers'(rz) {
+    const json = (command) => JSON.parse(rz.text(command));
+    rz.raw('/twice', Buffer.from('0102030405060708'.repeat(4) + '90'.repeat(8), 'hex'), 'x86', 64, '0');
+    assert.deepEqual(json('/pj 8')[0], { bytes: '0102030405060708', addresses: [0, 8, 16, 24] });
+    assert.match(rz.text('/p 8'), /^0102030405060708 4\n  0x00000000\n  0x00000008\n/);
+    assert.equal(rz.text('/pq 8').split('\n')[1], '0x00000008');
+    assert.match(rz.text('/pt 8'), /0x0*8 +0102030405060708 +4/);
+    assert.equal(rz.text('/mb'), '');
+    assert.equal(json('/+j \\x01\\x02').length, 4);
+    for (const [listed, plain] of [['/amj nop', '/am nop'], ['/atj nop', '/at nop'], ['/afj cpu', '/af cpu']]) {
+      const lines = rz.text(plain).trim().split('\n');
+      assert.ok(lines.length > 2, plain);
+      assert.deepEqual(json(listed).map((hit) => hit.addr), lines.map((line) => Number(line.split(' ')[0])), listed);
+    }
+    assert.ok(json('/alj').includes('mov'));
+    assert.match(rz.text('/al'), /^mov\b/m);
+    rz.text('fs one; fss+ two');
+    assert.deepEqual(json('fsslj').map((row) => row.name), ['one', 'two']);
+    rz.text('fs *');
+    assert.equal(rz.text('fsl~?*'), rz.text('fsl~?'));
+    rz.text('fs- one');
+    // the hits of the searches have a space of their own.
+    assert.deepEqual(json('fslj').map((row) => row.name), ['search', 'two']);
+    assert.match(rz.run('fs- one').error, /Cannot find flag space 'one'/);
+    rz.text('fz zone @ 0x10');
+    assert.match(rz.text('fzl'), /^0x00000010 /);
+    rz.open('/tiny', readFileSync(sample));
+    rz.text('aa; f. here @ main');
+    assert.deepEqual(json('f.l*j').map((row) => Object.keys(row)), [['main']]);
+    assert.notEqual(rz.text('/g main main+1').length, 0);
+    const files = rz.text('oblj');
+    assert.match(rz.text('/mb'), /^0x00000000  elf64\n/);
+    assert.equal(rz.text('oblj'), files);
+    rz.raw('/module', Buffer.from('ffffffffffffffff0061736d01000000', 'hex'), 'x86', 64, '0');
+    assert.equal(rz.text('/mb'), '0x00000008  wasm\nsize 8\n');
+  },
+  'pdb-load-status'(rz) {
+    rz.open('/tiny', readFileSync(sample));
+    rz.fs.writeFile('/small.pdb', database(4));
+    assert.doesNotMatch(rz.text('ts'), /^Point$/m);
+    rz.text('idp /small.pdb');
+    assert.match(rz.text('ts'), /^Point$/m);
   },
   'search-windows'(rz) {
     // a header can claim a terabyte that is not there.
