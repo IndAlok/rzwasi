@@ -29,6 +29,7 @@ typedef struct rzweb_session_t {
 	char *logged_error;
 	char *last_completion;
 	char *last_command_catalog;
+	char *program; ///< path of the open program
 	int handle;
 	int command_status;
 	int output_size;
@@ -168,10 +169,25 @@ static void rzweb_apply_defaults(RzCore *core) {
 	rz_config_set_readonly(core->config, "scr.interactive", true);
 }
 
+// `o` and `op` make another file the current one, the program stays the one that the session opened.
+static RzCoreFile *program_file(const RzwebSession *session) {
+	RzCore *core = session->core;
+	RzListIter *it;
+	RzCoreFile *file;
+	rz_list_foreach (core->files, it, file) {
+		const RzIODesc *desc = rz_io_desc_get(core->io, file->fd);
+		if (desc && session->program && !strcmp(desc->uri, session->program)) {
+			return file;
+		}
+	}
+	return NULL;
+}
+
 // a project stores the i/o settings of the session that saved it. they would let a read-only session keep writes.
 static void keep_io_settings(RzwebSession *session) {
 	RzCore *core = session->core;
-	const RzIODesc *desc = core->file ? rz_io_desc_get(core->io, core->file->fd) : NULL;
+	const RzCoreFile *program = program_file(session);
+	const RzIODesc *desc = program ? rz_io_desc_get(core->io, program->fd) : NULL;
 	rz_config_set_b(core->config, "io.cache", session->io_cache && desc && (desc->perm & RZ_PERM_W));
 	// this also turns io.va on.
 	rz_config_set_b(core->config, "cfg.debug", false);
@@ -280,6 +296,7 @@ EMSCRIPTEN_KEEPALIVE int rzweb_close_session(int session_id) {
 	free(session->logged_error);
 	free(session->last_completion);
 	free(session->last_command_catalog);
+	free(session->program);
 	memset(session, 0, sizeof(*session));
 	return 1;
 }
@@ -300,6 +317,7 @@ static int open_file(RzwebSession *session, const char *file_path, int write_mod
 	if (!rzweb_reset_core(session)) {
 		return 0;
 	}
+	rzweb_set_string(&session->program, file_path);
 
 	session->io_cache = io_cache != 0;
 	char *io_cache_result = rz_core_cmd_str(session->core, write_mode && io_cache ? "e io.cache=true" : "e io.cache=false");
@@ -376,6 +394,7 @@ static int open_raw(RzwebSession *session, const char *file_path, const char *ar
 	if (!rzweb_reset_core(session)) {
 		return 0;
 	}
+	rzweb_set_string(&session->program, file_path);
 	RzCore *core = session->core;
 	session->io_cache = io_cache != 0;
 	rz_config_set_b(core->config, "io.cache", false);
@@ -489,10 +508,12 @@ EMSCRIPTEN_KEEPALIVE int rzweb_set_write_mode(int session_id, int enable) {
 		return 0;
 	}
 	RzCore *core = session->core;
-	if (!core->file || !rz_io_reopen(core->io, core->file->fd, enable ? RZ_PERM_RWX : RZ_PERM_RX, 0)) {
+	RzCoreFile *program = program_file(session);
+	const int current = rz_io_fd_get_current(core->io);
+	if (!program || !rz_io_reopen(core->io, program->fd, enable ? RZ_PERM_RWX : RZ_PERM_RX, 0)) {
 		return rzweb_fail(session, "Cannot reopen file with requested permissions");
 	}
-	RzIODesc *desc = rz_io_desc_get(core->io, core->file->fd);
+	RzIODesc *desc = rz_io_desc_get(core->io, program->fd);
 	if (!desc || !!(desc->perm & RZ_PERM_W) != !!enable) {
 		return rzweb_fail(session, "File permissions did not change");
 	}
@@ -501,7 +522,7 @@ EMSCRIPTEN_KEEPALIVE int rzweb_set_write_mode(int session_id, int enable) {
 	rz_pvector_foreach (rz_io_maps(core->io), it) {
 		RzIOMap *map = *it;
 		RzIODesc *target = rz_io_desc_get(core->io, map->fd);
-		if (!target || (target != desc && !(relocated_view(target) && rz_pvector_contains(&core->file->maps, map)))) {
+		if (!target || (target != desc && !(relocated_view(target) && rz_pvector_contains(&program->maps, map)))) {
 			continue;
 		}
 		if (enable) {
@@ -512,7 +533,7 @@ EMSCRIPTEN_KEEPALIVE int rzweb_set_write_mode(int session_id, int enable) {
 			target->perm &= ~RZ_PERM_W;
 		}
 	}
-	rz_io_use_fd(core->io, desc->fd);
+	rz_io_use_fd(core->io, current);
 	rz_config_set_b(core->config, "io.cache", enable && session->io_cache);
 	rz_core_block_read(core);
 	rzweb_clear_error(session);
@@ -520,7 +541,8 @@ EMSCRIPTEN_KEEPALIVE int rzweb_set_write_mode(int session_id, int enable) {
 }
 
 // read file bytes up to the end of one map. a relocated view would show other bytes.
-static int read_saved(RzCore *core, ut64 at, ut8 *bytes, ut64 size) {
+static int read_saved(const RzwebSession *session, ut64 at, ut8 *bytes, ut64 size) {
+	const RzCore *core = session->core;
 	RzIO *io = core->io;
 	if (!io->va) {
 		return rz_io_fd_read_at(io, core->file->fd, at, bytes, size);
@@ -532,11 +554,13 @@ static int read_saved(RzCore *core, ut64 at, ut8 *bytes, ut64 size) {
 		return 0;
 	}
 	size = RZ_MIN(size, part->itv.size - (at - part->itv.addr));
-	return rz_io_fd_read_at(io, relocated_view(desc) ? core->file->fd : map->fd, at - map->itv.addr + map->delta, bytes, size);
+	const RzCoreFile *program = relocated_view(desc) ? program_file(session) : NULL;
+	return rz_io_fd_read_at(io, program ? program->fd : map->fd, at - map->itv.addr + map->delta, bytes, size);
 }
 
 // compare the visible part of each cached write with what the file kept.
-static bool changes_saved(RzCore *core, ut64 *lost) {
+static bool changes_saved(const RzwebSession *session, ut64 *lost) {
+	RzCore *core = session->core;
 	const int va = core->io->va;
 	bool saved = true;
 	const RzSkylineItem *part;
@@ -548,7 +572,7 @@ static bool changes_saved(RzCore *core, ut64 *lost) {
 #endif
 		for (ut64 done = 0; saved && done < part->itv.size;) {
 			const ut64 at = part->itv.addr + done;
-			const int count = read_saved(core, at, kept, RZ_MIN(part->itv.size - done, sizeof(kept)));
+			const int count = read_saved(session, at, kept, RZ_MIN(part->itv.size - done, sizeof(kept)));
 			saved = count > 0;
 			*lost = at;
 			for (int i = 0; saved && i < count; i++) {
@@ -575,7 +599,7 @@ EMSCRIPTEN_KEEPALIVE int rzweb_commit_changes(int session_id) {
 	RzIO *io = session->core->io;
 	ut64 lost = 0;
 	rz_io_cache_commit(io, 0, UT64_MAX);
-	const bool complete = changes_saved(session->core, &lost);
+	const bool complete = changes_saved(session, &lost);
 	// a later physical edit must not be shadowed or replayed by an old entry.
 	rz_io_cache_reset(io, io->cached);
 	rz_core_block_read(session->core);
@@ -606,11 +630,11 @@ EMSCRIPTEN_KEEPALIVE int rzweb_file_changed(int session_id, double offset, doubl
 }
 
 static ut64 descriptor_size(RzwebSession *session) {
-	if (!session || !session->core || !session->core->file) {
+	const RzCoreFile *program = session && session->core ? program_file(session) : NULL;
+	if (!program) {
 		return UT64_MAX;
 	}
-	RzCore *core = session->core;
-	RzIODesc *desc = rz_io_desc_get(core->io, core->file->fd);
+	RzIODesc *desc = rz_io_desc_get(session->core->io, program->fd);
 	return desc ? rz_io_desc_size(desc) : UT64_MAX;
 }
 
@@ -855,7 +879,12 @@ static int rzweb_read_project(RzwebSession *session, const char *path, bool load
 	if (!info) {
 		return rzweb_fail(session, "Failed to allocate project diagnostics");
 	}
-	RzProjectErr err = rz_project_load_file(session->core, path, load_bin_io, info);
+	RzCore *core = session->core;
+	RzProjectErr err = rz_project_load_file(core, path, load_bin_io, info);
+	if (load_bin_io) {
+		const RzIODesc *desc = core->file ? rz_io_desc_get(core->io, core->file->fd) : NULL;
+		rzweb_set_string(&session->program, desc ? desc->uri : "");
+	}
 	keep_io_settings(session);
 	if (err != RZ_PROJECT_ERR_SUCCESS) {
 		const char *detail = rz_list_first_val(info);

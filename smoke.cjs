@@ -219,6 +219,17 @@ async function smoke(directory, sample, nativeData, driver) {
       assert.equal(mod._rzweb_commit_changes(session), 1);
       assert.equal(mod.FS.readFile('/raw')[4], 0x62);
     }
+    // another file beside it is the current one now, and stays that. the lock belongs to the program.
+    mod.FS.writeFile('/beside', new Uint8Array(64));
+    command(session, 'o /beside 0x5000');
+    for (const writable of [1, 0]) {
+      assert.equal(mod._rzweb_set_write_mode(session, writable), 1);
+      assert.match(command(session, 'ol.'), /\/beside/);
+      command(session, writable ? 'wx 64 @ 5' : 'wx 65 @ 5');
+      assert.equal(mod._rzweb_commit_changes(session), 1);
+      assert.equal(mod.FS.readFile('/raw')[5], 0x64);
+    }
+    assert.equal(fileSize(session), 128);
     assert.equal(raw(session, '/raw', 'arm', 32, 0, 16384, 1), 1);
     // decoding at a thumb hint switches the session to it. a query switches back.
     const query = mod.cwrap('rzweb_query', 'number', ['number', 'string', 'number']);
