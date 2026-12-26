@@ -13,7 +13,7 @@
 - [ ] Build script / patch fix
 - [ ] New exported `rzweb_*` session function
 - [ ] Rizin version bump
-- [ ] jsdec / optional component
+- [ ] a plugin
 - [ ] CI / tooling
 - [ ] Documentation
 
