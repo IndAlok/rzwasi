@@ -1,5 +1,6 @@
 .wasi-sdk/
 .rizin-src/
+.plugins-src/
 .rizin-nightly/
 .rizin-build-*/
 .rizin-native/

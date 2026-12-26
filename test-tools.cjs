@@ -111,6 +111,7 @@ async function main() {
   reject([dist, 'unknown', '--'], /Usage/);
   reject([dist, 'rz-ax'], /Usage/);
   reject([dist, 'rz-ax', join(scratch, 'missing'), '--'], /ENOENT/);
+  reject([dist, 'rz-diff', sample, sample, '--', '-H', '/input/0', '/input/1'], /needs a terminal/);
   const manifest = JSON.parse(readFileSync(join(dist, 'manifest.json')));
   for (const command of [[process.execPath, runner, dist, 'rizin', '--', '-v'], ...(reference ? [[resolve(reference, 'rizin'), '-v']] : [])]) {
     const version = spawnSync(command[0], command.slice(1), { encoding: 'utf8', timeout: 60000 }).stdout;
