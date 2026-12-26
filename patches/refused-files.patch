@@ -1,0 +1,71 @@
+diff --git a/librz/bin/bfile.c b/librz/bin/bfile.c
+index f669961..fdfea86 100644
+--- a/librz/bin/bfile.c
++++ b/librz/bin/bfile.c
+@@ -80,6 +80,42 @@ static RzBinPlugin *get_plugin_from_buffer(RzBin *bin, const char *pluginname, R
+ 	return rz_bin_get_binplugin_by_name(bin, "any");
+ }
+ 
++// several plugins can claim a file, and the first may refuse it when it reads more than the magic:
++// then the others get their turn. a forced plugin and one that claims alone have no substitute.
++static RzBinObject *new_object(RzBin *bin, RzBinFile *bf, const char *pluginname, RzBinObjectLoadOptions *opts, ut64 offset, ut64 sz) {
++	RzBinPlugin *first = get_plugin_from_buffer(bin, pluginname, bf->buf);
++	RzBinObject *o = rz_bin_object_new(bf, first, opts, offset, sz);
++	if (o || (bin->force && rz_bin_get_binplugin_by_name(bin, bin->force)) || (pluginname && rz_bin_get_binplugin_by_name(bin, pluginname))) {
++		return o;
++	}
++	RzBinPlugin *taken = NULL;
++	RzIterator it = { 0 };
++	if (!ht_sp_as_iter(bin->plugins, &it)) {
++		return NULL;
++	}
++	RzBinPlugin **val;
++	rz_iterator_foreach(&it, val) {
++		if (*val == first || !(*val)->check_buffer || !(*val)->check_buffer(bf->buf)) {
++			continue;
++		}
++		o = rz_bin_object_new(bf, *val, opts, offset, sz);
++		if (o) {
++			taken = *val;
++			break;
++		}
++	}
++	rz_iterator_fini(&it);
++	if (!o && first->check_filename && !(first->check_buffer && first->check_buffer(bf->buf))) {
++		// only the name spoke for the first one
++		taken = rz_bin_get_binplugin_by_name(bin, "any");
++		o = rz_bin_object_new(bf, taken, opts, offset, sz);
++	}
++	if (o) {
++		RZ_LOG_WARN("The '%s' plugin cannot load this file, it was opened with the '%s' plugin.\n", first->name, taken->name);
++	}
++	return o;
++}
++
+ static inline void mark_all_xtr_as_unloaded(RzBin *bin) {
+ 	RzListIter *iter;
+ 	RzBinFile *binfile = NULL;
+@@ -126,12 +162,11 @@ RZ_API bool rz_bin_file_set_xtr_data_as_current_obj(
+ 	ut64 offset = data->offset;
+ 	ut64 sz = data->size;
+ 
+-	RzBinPlugin *plugin = get_plugin_from_buffer(bin, NULL, data->buf);
+ 	RzBinObject *old_o = bf->o;
+ 	RzBuffer *old_buf = bf->buf;
+ 	bf->buf = rz_buf_ref(data->buf);
+ 
+-	RzBinObject *o = rz_bin_object_new(bf, plugin, opts, offset, sz);
++	RzBinObject *o = new_object(bin, bf, NULL, opts, offset, sz);
+ 	if (!o) {
+ 		rz_buf_free(bf->buf);
+ 		bf->buf = old_buf;
+@@ -201,8 +236,7 @@ RZ_IPI RzBinFile *rz_bin_file_new_from_buffer(RzBin *bin, const char *file, RzBu
+ 
+ 	RzListIter *item = rz_list_append(bin->binfiles, bf);
+ 	bf->buf = rz_buf_ref(buf);
+-	RzBinPlugin *plugin = get_plugin_from_buffer(bin, pluginname, bf->buf);
+-	RzBinObject *o = rz_bin_object_new(bf, plugin, opts, 0, rz_buf_size(bf->buf));
++	RzBinObject *o = new_object(bin, bf, pluginname, opts, 0, rz_buf_size(bf->buf));
+ 	if (!o) {
+ 		rz_list_delete(bin->binfiles, item);
+ 		return NULL;
