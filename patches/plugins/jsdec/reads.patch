@@ -1,0 +1,27 @@
+diff --git a/c/jsdec-rizin.c b/c/jsdec-rizin.c
+--- a/c/jsdec-rizin.c
++++ b/c/jsdec-rizin.c
+@@ -511,21 +511,14 @@
+ /* afs @@ii: signatures of the imported functions                             */
+ /* ------------------------------------------------------------------------- */
+ 
+-/**
+- * Same as rz_analysis_function_get_arg_count() in librz/arch/fcn.c,
+- * which is not declared in the public headers.
+- */
++// rz_analysis_function_get_arg_count() without its write to the types of the project.
+ static int analysis_function_get_arg_count(RzAnalysis *analysis, RzAnalysisFunction *fcn) {
+ 	RzCallable *callable = rz_analysis_function_derive_type(analysis, fcn);
+ 	if (!callable) {
+ 		return -1;
+ 	}
+ 	int argc = rz_pvector_len(callable->args);
+-	// rz_type_func_save() does not take ownership when a callable with the
+-	// same name is already registered, so free the derived one in that case.
+-	if (!rz_type_func_save(rz_analysis_get_type_db(analysis), callable)) {
+-		rz_type_callable_free(callable);
+-	}
++	rz_type_callable_free(callable);
+ 	return argc;
+ }
+ 

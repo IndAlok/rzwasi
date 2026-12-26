@@ -1,0 +1,33 @@
+diff --git a/descriptions.mk b/descriptions.mk
+new file mode 100644
+index 0000000..d657a7d
+--- /dev/null
++++ b/descriptions.mk
+@@ -0,0 +1,27 @@
++# compiles every processor description of ghidra, each to the name that its .ldefs file has.
++cpp := ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp
++units := $(addprefix $(cpp)/,xml marshal space float address pcoderaw translate opcodes globalcontext sleigh pcodeparse \
++	pcodecompile sleighbase slghsymbol slghpatexpress slghpattern semantics context slaformat compression filemanage \
++	slgh_compile slghparse slghscan)
++unzip := $(addprefix zlib/,adler32 crc32 deflate inffast inflate inftrees trees zutil)
++sources := $(wildcard ghidra/ghidra/Ghidra/Processors/*/data/languages/*.slaspec)
++
++all: $(patsubst %.slaspec,descriptions/%.sla,$(notdir $(sources)))
++
++define description
++descriptions/$(notdir $(1:.slaspec=.sla)): .tools/sleighc
++	@mkdir -p descriptions
++	cd $(dir $1) && $(CURDIR)/.tools/sleighc $(notdir $1) $(CURDIR)/$$@
++endef
++$(foreach source,$(sources),$(eval $(call description,$(source))))
++
++.tools/sleighc: $(units:%=.tools/%.o) $(unzip:%=.tools/%.o)
++	$(CXX) -o $@ $^
++
++.tools/%.o: %.cc
++	@mkdir -p $(@D)
++	$(CXX) -std=c++20 -O2 -Izlib -c $< -o $@
++
++.tools/%.o: %.c
++	@mkdir -p $(@D)
++	$(CC) -O2 -w -c $< -o $@

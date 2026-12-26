@@ -176,8 +176,8 @@ def stale(rows, register, version):
     for reason, entry in register.items():
         if number(entry['review']) <= number(version):
             yield f"due for review since {entry['review']}, {entry['owner']}: {reason}"
-        # saved projects are compared without these settings, inventory.py looks after the items, and the answers of the decompiler belong to another package.
-        elif reason not in used and not entry.keys() & {'settings', 'items'} and not all('jsdec' in suite for suite in entry['answers'] or ['none']):
+        # saved projects are compared without these settings, inventory.py looks after the items, the answers with plugins belong to the full package, and the rows of kinds.py stay in their own file.
+        elif reason not in used and not entry.keys() & {'settings', 'items'} and not all('plugins' in suite or suite == 'kinds' for suite in entry['answers'] or ['none']):
             yield f"no report differs any more, {entry['owner']}: {reason}"
 
 
