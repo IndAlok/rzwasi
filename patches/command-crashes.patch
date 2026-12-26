@@ -792,6 +792,26 @@ index da7fa49..700e747 100644
  	const char *h_line = opts->unicode ? RUNE_LONG_LINE_HORIZ : "-";
  	const char *block = opts->unicode ? UTF_BLOCK : "#";
  	int mul = (max - min) / cols;
+diff --git a/librz/cons/cons.c b/librz/cons/cons.c
+index f64d657d..39ab184b 100644
+--- a/librz/cons/cons.c
++++ b/librz/cons/cons.c
+@@ -95,6 +95,7 @@ static void cons_stack_free(void *ptr) {
+ static RzConsStack *cons_stack_dump(RzCons *cons, bool recreate) {
+ 	RzConsStack *data = RZ_NEW0(RzConsStack);
+ 	if (data) {
++		data->cons = cons;
+ 		if (cons->context->buffer) {
+ 			data->buf = cons->context->buffer;
+ 			data->buf_len = cons->context->buffer_len;
+@@ -851,7 +852,6 @@ RZ_API void rz_cons_pop(RZ_NONNULL RZ_BORROW RzCons *cons) {
+ 		return;
+ 	}
+ 	RzConsStack *data = (RzConsStack *)rz_stack_pop(cons->context->cons_stack);
+-	data->cons = cons;
+ 	if (!data) {
+ 		return;
+ 	}
 diff --git a/librz/core/agraph.c b/librz/core/agraph.c
 index e6f819b..4fd2314 100644
 --- a/librz/core/agraph.c
@@ -1923,6 +1943,30 @@ index 5c032e6..2ddb722 100644
  		}
  	}
  
+diff --git a/librz/debug/dsession.c b/librz/debug/dsession.c
+index 836d7c7..bf74889 100644
+--- a/librz/debug/dsession.c
++++ b/librz/debug/dsession.c
+@@ -176,6 +176,10 @@ static RzDebugCheckpoint *_get_checkpoint_before(RzDebugSession *session, ut32 c
+ RZ_API void rz_debug_session_restore_reg_mem(RzDebug *dbg, ut32 cnum) {
+ 	// Set checkpoint for initial registers and memory
+ 	dbg->session->cur_chkpt = _get_checkpoint_before(dbg->session, cnum);
++	if (!dbg->session->cur_chkpt) {
++		RZ_LOG_ERROR("debug: The trace session has no checkpoint to go back to.\n");
++		return;
++	}
+ 
+ 	// Restore registers
+ 	_restore_registers(dbg, cnum);
+@@ -329,7 +333,7 @@ static void serialize_checkpoints(Sdb *db, RzVector /*<RzDebugCheckpoint>*/ *che
+ 		pj_ka(j, "registers");
+ 		for (i = 0; i < RZ_REG_TYPE_LAST; i++) {
+ 			RzRegArena *arena = chkpt->arena[i];
+-			if (arena->bytes) {
++			if (arena && arena->bytes) {
+ 				pj_o(j);
+ 				pj_kn(j, "arena", i);
+ 				char *ebytes = sdb_encode((const void *)arena->bytes, arena->size);
 diff --git a/librz/debug/p/native/bt/windows-all.c b/librz/debug/p/native/bt/windows-all.c
 index 2294af6..ba82a1b 100644
 --- a/librz/debug/p/native/bt/windows-all.c
