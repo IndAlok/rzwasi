@@ -25,6 +25,7 @@ jobs:
           - texts demangle esil type
           - decode assemble format line regex sdb
           - sleigh decompile
+          - modules rules svd
     env:
       READERS: ${{ matrix.readers }}
       FUZZ_SECONDS: ${{ inputs.seconds || '3600' }}
@@ -62,6 +63,8 @@ jobs:
           name: fuzz-${{ strategy.job-index }}
           path: |
             out
-            !out/bin
+            !out/bin/fuzz
+            !out/bin/covered
+            !out/bin/*.so*
             !out/*/corpus
           retention-days: 30
