@@ -415,6 +415,7 @@ def reports(engines, sample, recorded):
     if sample.name in ('zero.elf', 'stopped.core'):
         recorded = recorded | accepted(engines, in_place(engines, sample))
     official = engines.official(sample, commands)
+    recorded = whole_texts(engines, sample, steps, official) | recorded
     adapter = engines.adapter(sample, commands)
     listed = named(engines, steps, official, adapter)
     recorded = recorded | listed
@@ -445,6 +446,38 @@ def in_place(engines, sample):
     copy.write_bytes(data)
     commands = [cmd for cmd in OPENING if cmd.startswith('izz')]
     return {('open', cmd): (written([answer.text]), IN_PLACE) for cmd, answer in zip(commands, engines.official(copy, commands), strict=True)}
+
+
+WHOLE_TEXT = 'A text with signs of several scripts is found whole'
+# how native rizin gets to such a text in the programs of a compiler: a setting, and what it is asked instead. its analysis finds the
+# text a second time and cuts the note, in one program also the name.
+WHOLE_TEXTS = {
+    'libexample.so': ('search.str.check_ascii_freq', {stage: f'{stage}; Cs8 14 @ str.caf' for stage in STAGES[1:]}),
+    'templates': (None, {stage: f'{stage}; fr str.gr____e text; f- str.gr; fr text str.gr____e; Cs8 8 @ str.gr____e' for stage in STAGES[1:]}),
+    **dict.fromkeys(('m68k.o', 'ppc.o', 'ppc64.o'), (None, {'ps': 'ps @e:str.encoding=ascii'})),
+}
+
+
+def otherwise(steps, answers, others):
+    """the commands whose answers are not the same, with the second ones."""
+    known = {}
+    for key, group in groupby(zip(steps, answers, others, strict=True), key=lambda item: item[0][:2]):
+        _, theirs, found = zip(*group)
+        if [answer.text for answer in theirs] != [answer.text for answer in found]:
+            known[key] = written(answer.text for answer in found), WHOLE_TEXT
+    return known
+
+
+def whole_texts(engines, sample, steps, official, project=None):
+    """the answers of the native program that are others when it is asked this way, after it opened a project or without one."""
+    if engines.patched or sample.name not in WHOLE_TEXTS:
+        return {}
+    setting, instead = WHOLE_TEXTS[sample.name]
+    # a project brings its own settings.
+    prepared = [f'Poo {project}', *[f'e {setting}=false'] * bool(setting)] if project else []
+    commands = [*prepared, *(instead.get(step.command, step.command) for step in steps)]
+    answers = engines.official(sample, commands, ['-e', f'{setting}=false'] if setting else [])[len(prepared):]
+    return otherwise(steps, official, answers)
 
 
 def described(sample, functions, listing):
@@ -648,10 +681,22 @@ def through_project(engines, suite, sample, before, after, recorded, marks=[], d
             return settle(row, *recorded.get((stage, 'Ps'), (None, None)))
 
         shown = official = engines.official(sample, [*first, f'Ps {path}', 'tfj', *second])
-        native = whole(engines, path.read_text(errors='replace'), official.pop(len(first) + 1).text)
+        types = official.pop(len(first) + 1).text
         cplusplus, lost = sample.name in CPLUSPLUS, []
-        if cplusplus and not engines.patched:
-            native = with_members(native)
+        saved_by = lambda path: (with_members if cplusplus and not engines.patched else str)(whole(engines, path.read_text(errors='replace'), types))
+        native = saved_by(path)
+        texts = Path(folder, 'texts.rzdb')
+        known = whole_texts(engines, sample, [*before, Step('texts', 'Ps', f'Ps {texts}')], official[:len(first) + 1])
+        if texts.exists():
+            found = saved_by(texts)
+            # the name of the user has the number of the process.
+            for name in ('cfg.user', *filter(None, WHOLE_TEXTS[sample.name][:1])):
+                line = re.compile(rf'(?m)^{re.escape(name)}=.*$')
+                found = line.sub(line.search(native)[0], found)
+            if found != native:
+                difference = written(['\n'.join(unlike(native, found)).encode()]), WHOLE_TEXT
+                known |= {(stage, 'Ps'): difference for stage in [before[-1].stage, *['restored'] * cplusplus]}
+            recorded = known | recorded
         if debugged:
             shown, known = renamed(*debugged, before, official, native)
             recorded = {**accepted(engines, known), **recorded}
@@ -675,6 +720,7 @@ def through_project(engines, suite, sample, before, after, recorded, marks=[], d
                 lost = engines.fatal(sample, prepared, second, '--resume', path)
             asked = [cmd for cmd in second if cmd not in lost]
             _, _, types, *official = engines.official(sample, [*prepared, *asked])
+            recorded = whole_texts(engines, sample, [step for step in after if step.command in asked], official, path) | recorded
             theirs = engines.with_status(official, sample, asked, '--resume', path)
             if lost:
                 row = dict(suite=suite, stage='restored', cmd='Poo', status='different', first=['engine', 'stopped at ' + ', '.join(lost)], answer=written([b'']))
@@ -995,6 +1041,7 @@ def targets(engines, sample, recorded):
 def extensions(engines, sample, recorded):
     """the plug-ins that no other report asks: each hash, cipher and demangler once, and each parser on random bytes and on programs."""
     lists = lambda commands: [answer.text.decode() for answer in engines.official(sample, commands)]
+    yield from decompiled(engines, sample, recorded)
     if sample.name != 'random.bin':
         parser, info = lists(['e asm.parser', 'iIj'])
         if (json.loads(info or '{}').get('arch') or '-') != parser.strip().split('.')[0]:
@@ -1019,7 +1066,9 @@ def extensions(engines, sample, recorded):
         # both engines print one byte of this checksum and three that nobody wrote.
         cut = lambda answers: [answer._replace(text=answer.text[:2]) if ' mod255 ' in step.command else answer
                                for step, answer in zip(steps, answers)]
-        reference = engines.with_status(engines.official(sample, commands), sample, commands)
+        official = engines.official(sample, commands)
+        recorded = whole_texts(engines, sample, steps, official) | recorded
+        reference = engines.with_status(official, sample, commands)
         answers = cut(engines.browser(sample, commands))
         answers += [None] * (len(steps) - len(answers))
         yield from rows('plugins', steps, *zip(*map(ended, cut(reference), answers)), recorded)
@@ -1060,16 +1109,38 @@ def linked(engines, sample, recorded):
     own = {name: about for name, about in architecture_records(catalog) if name not in official}
     block = Path(engines.folder.name, 'step7.mc7')
     block.write_bytes(plugins.BLOCK)
-    files = {name: Path(engines.folder.name, name) for name in plugins.devices()}
-    for name, data in plugins.devices().items():
+    read = {**plugins.devices(), **plugins.rules()}
+    files = {name: Path(engines.folder.name, name) for name in read}
+    for name, data in read.items():
         files[name].write_bytes(data)
     given = {name: str(path) for name, path in files.items()}
     groups = [(sample, cases) for cases in plugins.linked(own)]
-    groups += [(block, [plugins.Case('bin', 'mc7', 'an organization block', command) for command in plugins.OPENED])]
+    groups += [(block, [plugins.Case('binary', 'mc7', 'an organization block', command) for command in plugins.OPENED])]
+    groups += [(sample.parent / name, cases) for name, cases in plugins.searches() if (sample.parent / name).is_file()]
     for program, cases in groups:
         steps = [Step('open', f'{case.family} {case.name} {case.about}', case.command) for case in cases]
         commands = [step.command for step in steps]
         yield from rows('plugins', steps, engines.adapter(program, commands), engines.browser(program, commands, files=given), recorded)
+
+
+def decompiled(engines, sample, recorded):
+    """every function through the decompiler, against the same plug-in in the native reference."""
+    if 'jsdec' not in [plugin['name'] for plugin in engines.plugins] or sample.name == 'random.bin':
+        return
+    cases = [plugins.Case('core', 'jsdec', 'pdd', 'aa'), plugins.Case('core', 'jsdec', 'pdd', 'pdd @@F')]
+    cases += plugins.DECOMPILER if sample.name == 'functions.elf' else []
+    steps = [Step('changed' if case.about.startswith('jsdec.') else 'open', f'{case.family} {case.name} {case.about}', case.command) for case in cases]
+    commands = [step.command for step in steps]
+    # a listing names the file with its folder, the data for a report is named after the time.
+    plain = lambda text: re.sub(rb'"issue_\d+"', b'"issue"', text.replace(bytes(sample), sample.name.encode()))
+    shown = lambda answers: [answer._replace(text=plain(answer.text)) for answer in answers]
+    answers = [shown(ask(sample, commands)) for ask in (engines.adapter, engines.browser)]
+    setting = WHOLE_TEXTS.get(sample.name, [None])[0]
+    if setting and not engines.patched:
+        # the setting counts when the program is read again.
+        found = shown(engines.adapter(sample, [f'e {setting}=false', 'oob', *commands])[2:])
+        recorded = otherwise(steps, answers[0], found) | recorded
+    yield from rows('plugins', steps, *answers, recorded)
 
 
 def standards(engines, sample, recorded):

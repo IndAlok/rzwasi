@@ -1,0 +1,66 @@
+{
+  "name": "yara",
+  "url": "https://github.com/rizinorg/rz-libyara.git",
+  "commit": "a4c4eada32626f072bf5dae6bebbc43a99de11b0",
+  "license": "LGPL-3.0-only",
+  "needs": [
+    {
+      "name": "libyara",
+      "url": "https://github.com/VirusTotal/yara.git",
+      "commit": "a7f351aab0fbad6713e9091b8e012cc7e870ec76",
+      "license": "BSD-3-Clause",
+      "folder": "subprojects/yara"
+    },
+    {
+      "name": "openssl",
+      "url": "https://github.com/openssl/openssl.git",
+      "commit": "938b2b47eb2a7c2d12fd0f23aa14b560249883ca",
+      "license": "Apache-2.0",
+      "folder": "subprojects/openssl"
+    }
+  ],
+  "patches": ["search.patch", "rules.patch", "later.patch"],
+  "libraries": [
+    {
+      "folder": "subprojects/openssl",
+      "build": [
+        "./Configure linux-generic32 no-asm no-shared no-threads no-tests no-apps no-docs no-engine no-dso no-sock no-ui-console no-secure-memory no-afalgeng no-module no-legacy no-autoload-config -DNO_SYSLOG -DSHA256_Init=openssl_SHA256_Init -DSHA256_Update=openssl_SHA256_Update -DSHA256_Final=openssl_SHA256_Final -DSHA256_Transform=openssl_SHA256_Transform -DSHA384_Init=openssl_SHA384_Init -DSHA384_Update=openssl_SHA384_Update -DSHA384_Final=openssl_SHA384_Final -DSHA512_Init=openssl_SHA512_Init -DSHA512_Update=openssl_SHA512_Update -DSHA512_Final=openssl_SHA512_Final -DSHA512_Transform=openssl_SHA512_Transform",
+        "make build_generated libcrypto.a"
+      ],
+      "file": "libcrypto.a",
+      "later": true
+    }
+  ],
+  "sources": [
+    {
+      "library": "yara",
+      "kind": "core",
+      "files": ["yara_generator.c", "yara_parser.c", "yara_plugin.c"],
+      "folder": "src",
+      "flags": ["-Iinclude", "-Isrc", "-Isubprojects/yara/libyara/include"]
+    },
+    {
+      "later": true,
+      "files": [
+        "ahocorasick.c", "arena.c", "atoms.c", "base64.c", "bitmask.c", "compiler.c", "endian.c", "exec.c", "exefiles.c", "filemap.c", "grammar.c", "hash.c",
+        "hex_grammar.c", "hex_lexer.c", "lexer.c", "libyara.c", "mem.c", "modules.c", "modules/console/console.c", "modules/dex/dex.c", "modules/dotnet/dotnet.c",
+        "modules/elf/elf.c", "modules/hash/hash.c", "modules/macho/macho.c", "modules/math/math.c", "modules/pe/authenticode-parser/authenticode.c",
+        "modules/pe/authenticode-parser/certificate.c", "modules/pe/authenticode-parser/countersignature.c", "modules/pe/authenticode-parser/helper.c",
+        "modules/pe/authenticode-parser/structs.c", "modules/pe/pe.c", "modules/pe/pe_utils.c", "modules/string/string.c", "modules/tests/tests.c",
+        "modules/time/time.c", "notebook.c", "object.c", "parser.c", "proc.c", "proc/none.c", "re.c", "re_grammar.c", "re_lexer.c", "rules.c", "scan.c", "scanner.c",
+        "simple_str.c", "sizedstr.c", "stack.c", "stopwatch.c", "stream.c", "strutils.c", "threading.c", "tlshc/tlsh.c", "tlshc/tlsh_impl.c", "tlshc/tlsh_util.c"
+      ],
+      "folder": "subprojects/yara/libyara",
+      "flags": [
+        "-Isubprojects/yara/libyara", "-Isubprojects/yara/libyara/include", "-Isubprojects/openssl/include", "-DBUCKETS_128=1", "-DCHECKSUM_1B=1", "-DMACHO_MODULE=1",
+        "-DDEX_MODULE=1", "-DDOTNET_MODULE=1", "-DUSE_NO_PROC", "-DHASH_MODULE=1", "-DAUTHENTICODE_MODULE=1", "-DHAVE_LIBCRYPTO=1", "-DHAVE_OPENSSL_ASN1_H=1",
+        "-DHAVE_OPENSSL_BIO_H=1", "-DHAVE_OPENSSL_CRYPTO_H=1", "-DHAVE_OPENSSL_MD5_H=1", "-DHAVE_OPENSSL_PKCS7_H=1", "-DHAVE_OPENSSL_SHA_H=1", "-DHAVE_OPENSSL_X509_H=1",
+        "-DSHA256_Init=openssl_SHA256_Init", "-DSHA256_Update=openssl_SHA256_Update", "-DSHA256_Final=openssl_SHA256_Final", "-DSHA256_Transform=openssl_SHA256_Transform",
+        "-DSHA384_Init=openssl_SHA384_Init", "-DSHA384_Update=openssl_SHA384_Update", "-DSHA384_Final=openssl_SHA384_Final", "-DSHA512_Init=openssl_SHA512_Init",
+        "-DSHA512_Update=openssl_SHA512_Update", "-DSHA512_Final=openssl_SHA512_Final", "-DSHA512_Transform=openssl_SHA512_Transform"
+      ]
+    }
+  ],
+  "commands": ["yarac", "yarad", "yaral", "yaraM", "yaram", "yarama", "yaramr", "yaras", "yarasa", "yarasab", "yarasam", "yarasas", "yarasau", "yarasc", "yarasr"],
+  "settings": {"yara.date.format": "%Y-%m-%d", "yara.extensions": ".yar,.yara", "yara.fastmode": "false", "yara.tags": "", "yara.timeout": "300"}
+}
