@@ -194,6 +194,41 @@ static void keep_commands(RzCore *core) {
 	context->cmd_depth = RZ_MAX(context->cmd_depth, 1);
 }
 
+// only an engine with plugins has it.
+extern void rzweb_plugin_note(const char *file, const char *reason) __attribute__((weak));
+
+// the plugins that a person put where rizin looks for them. one can bring a file format, so they come before every file.
+static void open_own_plugins(RzCore *core) {
+	char *folder = &rzweb_plugin_note ? rz_path_home_prefix(RZ_PLUGINS) : NULL;
+	RzList *files = folder && rz_file_is_directory(folder) ? rz_sys_dir(folder) : NULL;
+	if (!files) {
+		free(folder);
+		return;
+	}
+	rz_list_sort(files, (RzListComparator)strcmp, NULL);
+	// `oc` comes here too, and what it logged is for the one who typed it.
+	char *logged = active_session.logged_error;
+	active_session.logged_error = NULL;
+	RzListIter *it;
+	const char *name;
+	rz_list_foreach (files, it, name) {
+		if (!rz_str_endswith(name, "." RZ_LIB_EXT)) {
+			continue;
+		}
+		char *path = rz_file_path_join(folder, name);
+		RZ_FREE(active_session.logged_error);
+		// what stays when it ends the engine.
+		rzweb_plugin_note(name, "It stopped the engine while it was loaded.");
+		const bool loaded = rz_lib_open(core->lib, path);
+		rzweb_plugin_note(name, loaded ? "" : active_session.logged_error ? active_session.logged_error : "Rizin has no use for a plugin of this kind.");
+		free(path);
+	}
+	free(active_session.logged_error);
+	active_session.logged_error = logged;
+	rz_list_free(files);
+	free(folder);
+}
+
 // a bit rizin does not use. a new configuration comes without it.
 #define SETTINGS_DONE 0x10000
 
@@ -204,6 +239,7 @@ static void prepare_core(RzwebSession *session) {
 	if (core->intr->cb_break != poll_break) {
 		core->intr->cb_break = poll_break;
 		rz_lib_open_linked(core->lib);
+		open_own_plugins(core);
 	}
 	RzConfigNode *mark = rz_config_node_get(core->config, "scr.interactive");
 	if (mark && !(mark->flags & SETTINGS_DONE)) {
@@ -905,6 +941,9 @@ EMSCRIPTEN_KEEPALIVE const char *rzweb_get_file_size64(int session_id) {
 	return session->file_size;
 }
 
+// only an engine with plugins has it.
+extern bool rzweb_plugin_failed __attribute__((weak));
+
 static const char *status_message(RzCmdStatus status) {
 	switch (status) {
 	case RZ_CMD_STATUS_OK: return "";
@@ -935,8 +974,14 @@ static const unsigned char *run_command(int session_id, const char *command, int
 	RZ_FREE(session->logged_error);
 	rz_interrupt_set_breaked(core->intr, false);
 	rz_cons_push(core->cons);
+	if (&rzweb_plugin_failed) {
+		rzweb_plugin_failed = false;
+	}
 	RzCmdStatus last_status = core->last_cmd_status;
 	RzCmdStatus status = rz_core_cmd_rzshell(core, command, typed);
+	if (status == RZ_CMD_STATUS_OK && &rzweb_plugin_failed && rzweb_plugin_failed) {
+		status = RZ_CMD_STATUS_ERROR;
+	}
 	if (!typed) {
 		// `_s` tells of the last command that was asked for
 		core->last_cmd_status = last_status;

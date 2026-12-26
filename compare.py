@@ -248,10 +248,10 @@ class Engines:
         return answers[:len(commands)]
 
     def project(self, answer):
-        """a saved project as text, without the settings of the plugins, which the official program does not have."""
+        """a saved project as text, without the settings of the plugins, which the official program does not have. empty ones are not saved."""
         text = answer.text.decode(errors='replace')
         for plugin in self.plugins:
-            text = text.replace(''.join(f'{name}={value}\n' for name, value in plugin['settings'].items()), '')
+            text = text.replace(''.join(f'{name}={value}\n' for name, value in plugin['settings'].items() if value), '')
         return text
 
     def close(self):

@@ -48,9 +48,10 @@ done
 | `string-scan.patch` | listing the strings of a 100 mib file takes about a minute, because every blank byte allocates memory | open |
 | `inflate-limit.patch` | a compressed debug section is unpacked as a whole even if nobody asks for it, and memory that grew once is never given back. a lua file of 80 bytes can promise two billion line numbers or instructions, a table larger than its file is refused | open |
 | `manual-names.patch` | another `aaa` replaces names, signatures, parameters and variables that were set by hand, or adds a variable under its old name or at the place debug information gives it, and `afn` drops the signature of a function with debug information. each further analysis also lists variables whose place is worked out by the running program once more. such edits are now marked and stored in the project as `manual_name` and `manual_type`, which 0.9.1 ignores | open |
-| `unavailable.patch` | `VV`, the other full-screen views, `rz-diff -H` and `R=` wait forever for a keyboard, `B` for a terminal that tells its cursor line. `q!!` ends the sessions of all files. commands that start a debugger or choose, attach to or signal a process, `cfg.debug`, `#!` interpreters and the pagers `~..` and `~...` report success and do nothing. `Rg` closes the open file before it fails, and after `R!=` every command goes to a host that can't be reached | open |
+| `unavailable.patch` | `VV`, the other full-screen views, `rz-diff -H` and `R=` wait forever for a keyboard, `B` for a terminal that tells its cursor line. `q!!` ends the sessions of all files. commands that start a debugger or choose, attach to or signal a process, `cfg.debug`, `#!` interpreters and the pagers `~..` and `~...` report success and do nothing. `Rg` closes the open file before it fails, and after `R!=` every command goes to a host that can't be reached. the commands of rz-frida and rz-silhouette, which need a running program and a server, do not say so | open |
 | `signatures.patch` | `afs char *f(int a)` names the function `*f`, `(void)` becomes a parameter, dotted names lose theirs, and a signature with a typo renames the function and drops the old one | open |
 | `signature-memory.patch` | every name in a signature file takes 1 kb, so the largest one for x86-64 needs 165 mb instead of 95 | open |
+| `plugin-file.patch` | `L` with a file that cannot be opened reports success, because -1 is returned as a bool. a file without a plugin, or for another version, fails without a reason | open |
 | `source-paths.patch` | `ixj` looks for a setting that does not exist, so it never prints full source paths | open |
 | `debug-base.patch` | debug information keeps its old addresses when a file is opened at another base. source lines, function names, argument names and the places of variables are lost | open |
 | `project-types.patch` | opening a project again changes types and signatures with callbacks, nameless structs, `...` or a `const` struct. names like `pair<int, char>` from c++ and rust debug information become `unknown_t`, struct members whose names differ only in letters like `ö` get each other's type, and a variable that a later one covers in part is dropped. a pointer to an array is written `int *[3]` and comes back as an array of pointers, and a function that returns a callback is written as text that is no c. `int a, b[4], *c` in a struct gives all three the same type, a member cannot have the name of a library function, and `typedef struct foo { int a; } foo` is refused. a project of a compiled lua file or of a dos object with debug information is refused, because the functions of the file itself are in the way. a c166 module with a pointer to a struct ends the session when it is closed or its project is opened, every member of a struct is a field of 8 bits, and the types behind a function without parameters are missing | open |
@@ -116,11 +117,32 @@ done
 | `jsdec/ppc.patch` | conditional branches written `bt eq` or `bf 4*cr7+lt` stay assembly and their conditions are lost | open |
 | `jsdec/reads.patch` | decompiling writes a guessed type for each imported function into the project | open |
 | `jsdec/names.patch` | the decompiler goes on calling a renamed function by the name out of the file | open |
+| `jsdec/stop.patch` | a decompilation cannot be stopped: the script never asks, so a large function runs to its end and everything else waits | open |
+| `kvx/bundles.patch` | the instructions of the last bundle stay after its bytes change or another file is opened, damaged code prints a warning about the program for each bundle and is analyzed as code, a bundle at the end of the block that `pd` reads is cut | open |
+| `kvx/names.patch` | the source of `copyo` is a system register, `alignv`, `aligno`, `copyv` and `movefo` name the neighbour of their register, `sbf` is a store, `lor` a load, and loads and stores with a condition have no type | open |
 | `mc7/header.patch` | the time of a block is made from its days, so it is wrong. the sections start with the interface and local data, but the code comes first and local data is not in the file | open |
 | `mc7/jumps.patch` | jumps count bytes and not words, so they lead into the middle of instructions. `JU` goes on behind itself, `BLD` ends a function, `BE`, `BEU` and `BEC` are no returns | open |
 | `svd/reader.patch` | registers without `displayName` or a size of their own are left out, which are most, registers of one name replace each other, addresses from 0x80000000 on are wrong, copies, clusters and derived peripherals are not read, a missing or damaged file is a success | open |
 | `zpu/names.patch` | instructions with a number lose their name, `DUP`, `DUPSTACKB` and `LOADSP` are shown as `IM` | open |
 | `jaguar-gpu/words.patch` | `movei` shows its low half twice and is 2 bytes long instead of 6, a negative number of `cmpq` is shown as a positive one, words behind the end are read | open |
+| `ghidra/descriptions.patch` | the build makes one `riscv.sla` out of the 32 and the 64-bit description of risc-v, and neither has the name that `riscv.ldefs` asks for. `ghidra.lang=RISCV:…` finds no file | open |
+| `ghidra/share-folder.patch` | the descriptions are looked for in the folder of the package manager, not in `share/rizin/ghidra` | open |
+| `ghidra/stop.patch` | ctrl-c does not stop a decompilation | open |
+| `ghidra/errors.patch` | `pdga` and `pdgsd` for a processor that ghidra does not have end the program, and so do a damaged description and missing memory. a failed `pdg` reports success | open |
+| `ghidra/raw-pcode.patch` | `pdgsd` prints a large constant as the name of an address space | open |
+| `ghidra/float-registers.patch` | emulated numbers have the precision of a `long double`, which is another one on each processor. writes to registers of 32 and 64 bits store the bytes of the next size too | open |
+| `ghidra/parts.patch` | records, commands and settings are c++ like the decompiler, so nothing of it can wait for its first use | open |
+| `ghidra/switch.patch` | `asm.cpu` with another processor of ghidra keeps the instructions of the first one and ends the program, and a value of an instruction comes from a pointer | open |
+| `ghidra/pointer-size.patch` | `pdgx` gives the size of a pointer of the computer, so its answer differs between 32 and 64 bits | open |
+| `ghidra/processors.patch` | `pdg` does not find the descriptions of risc-v, xtensa, loongarch, bpf, z80, 8080, mcs-96, cr16 and the motorola 6805 to 6809 and hc12 families without `ghidra.lang` | open |
+| `ghidra/vectors.patch` | a function at an address that the description names, as the reset vector, cannot be decompiled: `No function in Scope` | open |
+| `ghidra/stable-order.patch` | what compares as equal is sorted as the c++ library likes it, so names of variables differ between two builds of the same source | open |
+| `ghidra/largest-number.patch` | the largest double is printed as `1.79769313486232e+308`, which is infinity for a compiler | open |
+| `ghidra/temporaries.patch` | `aoj`, `pd` and `aa` with `asm.arch=ghidra` end the program at instructions that use a part of a temporary or one that nothing wrote: `xch` of 8051 and 8048, `elpm` of avr, `sxtah` of arm. where they do not end it, the instruction is invalid | open |
+| `ghidra/indirect-target.patch` | the target of an indirect jump is read with the operands of the outermost part of the instruction. on 80251 that ends the program | open |
+| `ghidra/conditional.patch` | `aes` runs an instruction although its condition is false: `addne` of arm adds in both cases | open |
+| `ghidra/long-operands.patch` | an instruction with more than 75 parts or 32 nested ones ends the program, as `vldmia` of arm with more registers than there are, and `lookupswitch` of the java machine | open |
+| `ghidra/flow-targets.patch` | `aoj` of an instruction that skips the next one ends the program (`sk` of toy). a jump whose target is not known and an instruction without a next one, as `int3`, get a random address, and hexagon answers with another target the second time | open |
 
 ## other inputs
 
@@ -129,6 +151,8 @@ done
 | `rzweb_session_api.c` | the exported session functions declared in `session-abi.json`. a failed allocation below 1 GiB ends the call with "out of memory", checked by `out-of-memory` in `test-patches.cjs` |
 | `rzweb_emscripten_stubs.c` | host calls that emscripten lacks |
 | `rzweb_mmap.js` | file mappings that do not leak memory |
+| `rzweb_plugins.js` | links files of plugins into the running program: those of `L`, and the large ones of the package at their first use |
+| `rzweb_plugins.c` | `dlopen` and its family for them, and the reason when one cannot be used |
 | `edit_sources.py` | the edits below |
 | `rz_emscripten_thread_stubs.h`, `patch_threads.py` | single-threaded replacements for threads, locks and queues |
 
