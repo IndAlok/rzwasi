@@ -67,6 +67,12 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(classify('setting/asm.arch', {}, {}, [check('equal'), check('equal', stage='changed')])[1],
                          'The first value and a changed one match native')
         self.assertEqual(classify('setting/asm.arch', {}, {}, [check('equal')])[1], 'The first value matches native')
+        nz = [check('equal', command='assembler x86.nz 16 little'), check('equal', command='assembler x86.nz 16 big')]
+        self.assertEqual(classify('architecture/x86.nz', {}, {}, nz)[1], 'Its instructions are assembled as in native with bits and byte order 16 little, 16 big')
+        self.assertEqual(classify('architecture/avr', {}, {}, [check('equal', command='avr 8 little'), check('equal', command='assembler avr 8 little')])[1],
+                         'Random bytes are decoded as in native in 1 combinations of bits, byte order and processor: 8 little. '
+                         'Its instructions are assembled as in native with bits and byte order 8 little')
+        self.assertEqual(classify('architecture/x86.as', {}, {}, [])[0], 'unsupported')
         self.assertEqual(classify('command/R!', {}, {}, []), ('unverified', 'Not compared: host files, environment, shell or network'))
         self.assertEqual(classify('command/dc', {}, {}, [check('unavailable', reason='No process.')]), ('unsupported', 'No process.'))
         for key in ('command/!', 'command/L', 'plugin.debugger/native'):
