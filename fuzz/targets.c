@@ -112,14 +112,32 @@ static void bin(const uint8_t *data, size_t size, char *text) {
 	rz_buf_free(buf);
 }
 
+// firmware of qualcomm is a list of parts, each one is a file beside it: input.b00 and so on.
+static bool split(const uint8_t *data, size_t size) {
+	if (size < 0x74 || memcmp(data, "\x7f" "ELF\1\1", 6) || rz_read_le32(data + 28) != 52 || (rz_read_le32(data + 76) >> 24 & 7) != 7) {
+		return false;
+	}
+	for (int i = 0; i < RZ_MIN(rz_read_le16(data + 44), 16) && 84 + i * 32 <= size; i++) {
+		ut32 at = rz_read_le32(data + 56 + i * 32), length = rz_read_le32(data + 68 + i * 32);
+		char name[32];
+		snprintf(name, sizeof(name), "input.b%02d", i);
+		unlink(name);
+		if (length && at < size && !write_input(name, data + at, RZ_MIN(length, size - at))) {
+			return false;
+		}
+	}
+	return write_input("input.mdt", data, size);
+}
+
 static void file(const uint8_t *data, size_t size, char *text) {
 	static const char *commands[] = { "iaj", "iSj", "iSSj", "isj", "iij", "iEj", "irj", "izzj", "icj", "iMj", "iVj", "iRj", "iTj",
 		"iCj", "iH", "iDj", "ilj", "iwj", "idj", "ixj", "id", "iJ", "avglj", "tl", "aa", "aflj", "pdfj @@F", "pdj 32", "pd 32", "px 256" };
-	if (!write_input("input", data, size)) {
+	const char *name = split(data, size) ? "input.mdt" : "input";
+	if (!write_input(name, data, size)) {
 		return;
 	}
 	deadline = time(NULL) + 8;
-	if (!rzweb_open_file(session, "input", 0, 1)) {
+	if (!rzweb_open_file(session, name, 0, 1)) {
 		return;
 	}
 	for (int i = 0; i < RZ_ARRAY_SIZE(commands); i++) {
@@ -127,7 +145,28 @@ static void file(const uint8_t *data, size_t size, char *text) {
 	}
 }
 
+// a cabinet writes files with names of its own.
+static void cabinet(const uint8_t *data, size_t size) {
+	if (!write_input("input.cab", data, size) || !rz_sys_mkdirp("unpacked")) {
+		return;
+	}
+	rz_bin_pdb_extract_in_folder("input.cab", "unpacked");
+	RzList *names = rz_sys_dir("unpacked");
+	RzListIter *it;
+	const char *name;
+	rz_list_foreach (names, it, name) {
+		char *path = rz_str_newf("unpacked/%s", name);
+		unlink(path);
+		free(path);
+	}
+	rz_list_free(names);
+}
+
 static void pdb(const uint8_t *data, size_t size, char *text) {
+	if (size > 4 && !memcmp(data, "MSCF", 4)) {
+		cabinet(data, size);
+		return;
+	}
 	RzBuffer *buf = rz_buf_new_with_bytes(data, size);
 	RzPdb *parsed = rz_bin_pdb_parse_from_buf(buf);
 	if (!parsed) {
@@ -254,12 +293,20 @@ static void demangle(const uint8_t *data, size_t size, char *text) {
 	free(rz_demangler_swift(text, RZ_DEMANGLER_FLAG_BASE));
 }
 
+static bool is_late(void *end) {
+	return rz_time_now_mono() > *(ut64 *)end;
+}
+
 static void regex(const uint8_t *data, size_t size, char *text) {
 	const char *subject = strchr(text, '\n') ? strchr(text, '\n') + 1 : "int main(void) { return 0; } aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 	char *pattern = rz_str_ndup(text, (int)strcspn(text, "\n"));
 	RzRegex *compiled = rz_regex_new(pattern, RZ_REGEX_EXTENDED, 0, NULL);
 	if (compiled) {
+		// a pattern may need hours, a search that is stopped must end all the same
+		ut64 end = rz_time_now_mono() + 2 * RZ_USEC_PER_SEC;
+		rz_regex_set_stop(is_late, &end);
 		rz_pvector_free(rz_regex_match_all(compiled, subject, strlen(subject), 0, 0));
+		rz_regex_set_stop(NULL, NULL);
 		rz_regex_free(compiled);
 	}
 	free(pattern);

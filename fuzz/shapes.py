@@ -55,7 +55,20 @@ def object_file(machine):
     relocations = b''.join(pack('<IIH', kind * 4, 0, kind) for kind in range(33))
     head = pack('<HHIIIHH', machine, 1, 0, 60 + len(code) + len(relocations), 2, 0, 0)
     section = pack('<8sIIIIIIHHI', b'.text', 0, 0, len(code), 60, 60 + len(code), 0, 33, 0, 0x60500020)
-    return head + section + code + relocations + pack('<8sIhHBB', b'answer', 0, 1, 0x20, 2, 0) + pack('<8sIhHBB', b'outside', 0, 0, 0x20, 2, 0) + words(4)
+    return head + section + code + relocations + pack('<8sIhHBB', b'answer', 0x10, 1, 0x20, 2, 0) + pack('<8sIhHBB', b'outside', 0, 0, 0x20, 2, 0) + words(4) + bytes(200)
+
+
+def digital():
+    """an object for a c6000 of texas instruments, whose relocations calculate on a stack."""
+    code = bytes(range(256))
+    # two values, an operation and where the result goes: start, size and room of the field.
+    steps = [step for index, operation in enumerate((*range(0x4000, 0x400d), 0x4000)) for step in (
+        (0, index % 2, 0, 0x4011), (0, 5, 0, 0x4012), (0, 3, 0, 0x4013), (0, 0, 0, operation), (index * 4, (32 if index % 3 else 16 if index % 2 else 8) << 16 | 5 << 8 | 2, 0, (0x400f, 0x4010, 0x4016)[index % 3]))]
+    steps += [(0xc0 + index * 4, 0, 0, kind) for index, kind in enumerate((0xf, 0x10, 0x11, 0x4100))]
+    relocations = b''.join(pack('<IIHH', *step) for step in steps)
+    head = pack('<HHIIIHHH', 0xc2, 1, 0, 70 + len(code) + len(relocations), 2, 0, 0, 0x99)
+    section = pack('<8s10IHH', b'.text', 0, 0, len(code), 70, 70 + len(code), 0, len(steps), 0, 0x20, 0, 0, 0)
+    return head + section + code + relocations + pack('<8sIhHBB', b'answer', 0x10, 1, 0x20, 2, 0) + pack('<8sIhHBB', b'outside', 0, 0, 0x20, 2, 0) + words(4) + bytes(200)
 
 
 def leb(value):
@@ -299,6 +312,153 @@ def mach0(machine, chain=None):
     return (pack('<8I', 0xfeedfacf, machine, 0, 2, len(commands), len(load), 0x200085, 0) + load).ljust(0x800, b'\0') + b'\xc0\x03\x5f\xd6' * 0x200 + bytes(page - 0x1000) + data + tail
 
 
+def ecoff(magic, order, marked):
+    """a program of the mips or alpha compilers with a symbol of each kind in each class, files and procedures in the old and the newer order of fields."""
+    wide = magic in (0x183, 0x185)
+    word, wordsize = ('Q', 8) if wide else ('I', 4)
+    put = lambda layout, *values: pack(order + layout.replace('P', word), *values)
+    base = 0x120000000 if wide else 0x400000
+    texts, text = b'\0', {}
+    for name in (b'main', b'answer', b'value', b'answer.c', b'odd'):
+        text[name] = len(texts)
+        texts += name + b'\0'
+    kinds = [(6, 1), (14, 1), (14, 22), (14, 26), (1, 13), (1, 17), (7, 11), (8, 1), (11, 1), (2, 2), (3, 15), (4, 3), (5, 24), (15, 27), (1, 6), (2, 20), *((kind, 1) for kind in range(64)), *((1, place) for place in range(33))]
+    names = list(text.values())
+    symbols = b''.join(put('PII', base + 4 * (index % 8) if index % 5 else 0, names[index % len(names)] if index % 7 else 0xffffffff, kind | place << 6 | index << 12)
+                       for index, (kind, place) in enumerate(kinds))
+    outer = b''.join(put('PIIIi', base + index, names[index], 6 | (1 if index else 6) << 6, 0x1ff >> index, index - 1) for index in range(4))
+    files = procedures = b''
+    for index in range(32):
+        bits = index | 5 << 5 | index % 4 << 8
+        count = len(kinds) if index < 2 else 0
+        if marked == 0x1992:
+            files += put('4P14iHHI', base, 0, 4, len(texts), 1, 0, 0, count, 0, 2, 0, 0, 0, 2, 0, 0, 0, 0, bits, 0x30b, 0)
+        else:
+            files += put('PiiP10iIPi', base, 1, 0, len(texts), 0, count, 0, 0, 0, 2, 0, 0, 0, 0, bits, 0, 2)
+    for address, first in ((base, 0), (base + 8, 1), (base + 16, 0xffffff)):
+        if marked == 0x1992:
+            procedures += put('PPiiIiiIiiiiIhh', address, 0, first, 0, 0x4000000, -8, 0, 0, 0, 16, 1, 9, 0x1000f08, 30, 26)
+        else:
+            procedures += put('PiPIiiIiihhiii', address, first, 0, 0x80000000, -4, 0, 0, 0, 24, 29, 31, 1, 9, 0)
+    parts = {'symbols': symbols, 'outer': outer, 'files': files, 'procedures': procedures, 'texts': texts, 'lines': b'\x01\x12\x80\0\1\0\0\0'}
+    optional = put('4H7QIIQ', 0x10b, 0x30b, 0, 0, 0x40, 0x40, 0x20, base, base, base + 0x1000, base + 0x2000, 1, 2, base + 0x1800) if wide else \
+        put('HH13I', 0x10b, 0x30b, 0x40, 0x40, 0x20, base, base, base + 0x1000, base + 0x2000, *range(1, 6), base + 0x1800)
+    head, section, sections = 16 + wordsize, 28 + 6 * wordsize - 12, [(b'.text', 0x20), (b'.rdata', 0x100), (b'.data', 0x40), (b'.sdata', 0x200), (b'.bss', 0x80), (b'.comment', 0x2100000), (b'.dynamic', 0xffffffff)]
+    code = head + len(optional) + 8 + (8 + 6 * wordsize + 8) * len(sections)
+    header, places = code + 0x100, {}
+    at = header + 4 + 44 + 12 * wordsize
+    for name, content in parts.items():
+        at = -(-at // 8) * 8
+        places[name] = at
+        at += len(content)
+    count = {'line': 2, 'dn': 0, 'pd': 3, 'sym': len(kinds), 'opt': 0, 'aux': 0, 'ss': len(texts), 'ss_ext': len(texts), 'fd': 32, 'rfd': 0, 'ext': 4}
+    where = {'line': 'lines', 'dn': None, 'pd': 'procedures', 'sym': 'symbols', 'opt': None, 'aux': None, 'ss': 'texts', 'ss_ext': 'texts', 'fd': 'files', 'rfd': None, 'ext': 'outer'}
+    offset = {name: places.get(part, 0) for name, part in where.items()}
+    if marked == 0x1992:
+        known = put('11iP11P', *count.values(), 8, *offset.values())
+    else:
+        known = put('iPP', 2, 8, offset['line']) + b''.join(put('iP', count[name], offset[name]) for name in list(count)[1:])
+    data = put('HHIPIHH', magic, len(sections), 0x5f000000, header, len(known) + 4, len(optional), 0x1007) + optional
+    for index, (name, flags) in enumerate(sections):
+        data += name.ljust(8, b'\0')[:8] + put('6PHHI', base + 0x1000 * index, base + 0x1000 * index, 0x20, code + 0x20 * index, 0, 0, 0, 0, flags)
+    data = data.ljust(header, b'\0') + put('HH', marked, 0x30b) + known
+    for name, content in parts.items():
+        data = data.ljust(places[name], b'\0') + content
+    return data
+
+
+# jumps to other files, (number, 64 bits, big endian, kinds of the list for the jumps, table of a linker).
+IMPORTED = {
+    'x86': (3, False, False, [7, 6, 1], 3), 'x64': (62, True, False, [7, 6, 37], 3), 'arm': (40, False, False, [22, 21, 2, 3, 20, 160], 3), 'arm64': (183, True, False, [1026, 1032, 1025, 22], 3),
+    'mips': (8, False, True, [127, 126], 0x70000032), 'hppa': (15, False, True, [129, 128], 3), 'hppa64': (15, True, True, [129, 64], 3), 'riscv': (243, True, False, [5, 2], 3),
+    'sparc': (2, False, True, [21, 20], 3), 'sparcv9': (43, True, True, [21, 20], 3), 'ppc': (20, False, True, [21, 20], 3), 'ppc64le': (21, True, False, [21, 20], 3),
+    'alpha': (0x9026, True, False, [26, 25], 3), 'hexagon': (164, False, False, [148, 147], 3), 'loongarch': (258, True, False, [5, 2], 3), 's390': (22, True, True, [11], 3),
+}
+
+
+def imported(machine, wide, big, kinds, table, known=''):
+    """a program that calls functions of a library, with a jump for each and a table of their addresses. known names the section for the jumps that is told apart."""
+    order, word, size = '>' if big else '<', 'Q' if wide else 'I', 8 if wide else 4
+    put = lambda layout, *values: pack(order + layout.replace('P', word), *values)
+    base, names = 0x10000, b'\0libanswer.so\0'
+    symbols, slots, jumps = bytes(24 if wide else 16), b'', b''
+    entries = [kind for kind in kinds for _ in range(2)]
+    for index, kind in enumerate(entries):
+        where = len(names)
+        names += b'call_%d\0' % index
+        symbols += put('IBBHQQ', where, 0x12, 0, 0, 0, 0) if wide else put('IIIBBH', where, 0, 0, 0x12, 0, 0)
+        jumps += put('PPP', base + 0x800 + (index + 3) * size, index + 1 << (32 if wide else 8) | kind, 0x2000 * (index % 2))
+    # with a known section the table is empty, the jumps themselves say where they lead.
+    slots = put('P', base + 0x600) * 3 + b''.join(put('P', 0 if known == '.plt.got' else base + 0x606 + 16 * index) for index in range(len(entries)))
+    code = b''.join((b'\xff\x25' + put('i', (index + 3) * size + 0x800 - 0x606 - 16 * index)).ljust(16, b'\x90') for index in range(len(entries)))
+    if machine == 15:
+        code = bytes.fromhex('2b7e0000 0ec01095 34360010 48350010 eaa0c000 48330018' if not wide else '53610020 e820d000 537b0030 08000240') * 8
+    if machine == 8:
+        code = bytes.fromhex('3c0f0001 8df90800 25f80800 03200008') * 8
+    count = len(entries) + 1
+    parts = {0x200: symbols, 0x400: names, 0x500: jumps, 0x600: code, 0x800: slots, 0x880: put('III', 1, count, 1) + b''.join(put('I', (index + 1) % count) for index in range(count))}
+    dynamic = b''.join(put('PP', *entry) for entry in ((1, 1), (5, base + 0x400), (6, base + 0x200), (10, len(names)), (11, 24 if wide else 16), (table, base + 0x800), (4, base + 0x880),
+                                                      (20, 7), (2, len(jumps)), (23, base + 0x500), (7, base + 0x500), (8, len(jumps)), (9, 24 if wide else 12), (24, 0), (30, 8), (0, 0)))
+    parts[0x900] = dynamic
+    names_of = [b'', (known or '.plt').encode(), b'.got.plt', b'.dynamic', b'.dynsym', b'.dynstr', b'.shstrtab']
+    listed = b'\0' + b''.join(name + b'\0' for name in names_of[1:])
+    described = [(0, 0, 0, 0, 0, 0), (1, 6, 0x600, len(code), 0, 16), (1, 3, 0x800, len(slots), 0, size), (6, 3, 0x900, len(dynamic), 5, 2 * size), (11, 2, 0x200, len(symbols), 5, 24 if wide else 16),
+                 (3, 2, 0x400, len(names), 0, 0), (3, 0, 0xa80, len(listed), 0, 0)]
+    parts[0xa80] = listed
+    parts[0xb00] = b''.join(put('IIPPPPIIPP', listed.index(b'\0' + name + b'\0') + 1 if name else 0, kind, flags, base + at if at else 0, at, length, link, 0, 8, entry)
+                            for name, (kind, flags, at, length, link, entry) in zip(names_of, described))
+    program = lambda kind, flags, at, length: put('IIPPPPPP', kind, flags, at, base + at, base + at, length, length, 8) if wide else put('8I', kind, at, base + at, base + at, length, length, flags, 8)
+    parts[0x40] = program(1, 7, 0, 0xe00) + program(2, 6, 0x900, len(dynamic)) + program(0x6474e552, 4, 0x800, 0x100)
+    head = b'\x7fELF' + bytes([2 if wide else 1, 2 if big else 1, 1]).ljust(12, b'\0')
+    data = bytearray(0xe00)
+    data[:64] = (head + put('HHIPPPI6H', 3, machine, 1, base + 0x600, 0x40, 0xb00, 0, 64 if wide else 52, 56 if wide else 32, 3, 64 if wide else 40, len(described), len(described) - 1)).ljust(64, b'\0')
+    for at, content in parts.items():
+        data[at:at + len(content)] = content
+    return bytes(data)
+
+
+def webassembly():
+    """a module with every section, every kind of import and names for the module, its functions and their variables."""
+    text = lambda name: leb(len(name)) + name
+    many = lambda *entries: leb(len(entries)) + b''.join(entries)
+    section = lambda number, content: bytes([number]) + leb(len(content)) + content
+    limits, end = b'\1\1\x10', b'\x0b'
+    called = [text(b'env') + text(name) + rest for name, rest in ((b'print', b'\0\1'), (b'table', b'\1\x70' + limits), (b'memory', b'\2' + limits), (b'base', b'\3\x7f\0'))]
+    code = lambda variables, body: (lambda whole: leb(len(whole)) + whole)(many(*variables) + body + end)
+    names = b''.join(bytes([kind]) + leb(len(content)) + content for kind, content in (
+        (0, text(b'answer')), (1, many(b'\0' + text(b'print'), b'\1' + text(b'main'), b'\2' + text(b'twice'))), (2, many(b'\1' + many(b'\0' + text(b'count'), b'\1' + text(b'sum'))))))
+    return b'\0asm\1\0\0\0' + b''.join((
+        section(1, many(b'\x60\2\x7f\x7e\1\x7f', b'\x60\0\0', b'\x60\1\x7d\1\x7c')), section(2, many(*called)), section(3, many(b'\0', b'\1')), section(4, many(b'\x70\0\4', b'\x6f\1\1\2')),
+        section(5, many(limits, b'\0\1')), section(13, many(b'\0\1')), section(6, many(b'\x7f\1\x41\x2a' + end, b'\x7e\0\x42\x7f' + end)),
+        section(7, many(*(text(name) + rest for name, rest in ((b'main', b'\0\1'), (b'table', b'\1\0'), (b'memory', b'\2\0'), (b'count', b'\3\0'))))), section(8, b'\1'),
+        section(9, many(b'\0\x41\0' + end + many(b'\1', b'\2'))), section(12, b'\1'),
+        section(10, many(code([b'\2\x7f', b'\1\x7e'], b'\x20\0\x41\1\x6a\x10\0\x02\x40\x0c\0' + end), code([], b'\x03\x40\x0d\0' + end + b'\xfd\x0c' + bytes(16) + b'\xfc\x0a\0\0\xfe\x03\0'))),
+        section(11, many(b'\0\x41\x10' + end + text(b'hello world'))), section(0, text(b'name') + names), section(0, text(b'producers') + b'\1\2\3')))
+
+
+def phone(version):
+    """a start image of android in the five forms of its head."""
+    line = b'console=ttyS0 quiet\0'
+    if version < 3:
+        head = pack('<10I', 0x1000, 0x10008000, 0x800, 0x11000000, 0x400, 0x10f00000, 0x10000100, 2048, version, 0x12345678) + b'answer'.ljust(16, b'\0') + line.ljust(512, b'\0') + bytes(range(32)) + line.ljust(1024, b'\0')
+        head += pack('<IQI', 0x200, 0x3000, 1648) * (version > 0) + pack('<IQ', 0x100, 0x11f00000) * (version > 1)
+    else:
+        head = pack('<9I', 0x1000, 0x800, 0x12345678, 1580, 0, 0, 0, 0, version) + line.ljust(1536, b'\0') + pack('<I', 0x100) * (version > 3)
+    return (b'ANDROID!' + head).ljust(0x1000, b'\0') + bytes(range(256)) * 0x28
+
+
+def modem():
+    """firmware for a qualcomm processor: a list of parts whose files lie beside it, see split() in targets.c. an elf file, a signature, a part without content and plain data."""
+    inside, signature = relocated(164, False, False, [0]), pack('<10I', 3, 3, 0, 0x4000, 0x80, 0x20, 0x4020, 0x30, 0x4050, 0x30) + bytes(range(0x80))
+    parts, at, listed = [(0, 7 << 24, b'\x7fELF' * 0x20, 0), (0, 2 << 24, signature, 0x1000), (1, 5 | 1 << 27, inside, len(inside)), (1, 6, b'', 0x2000), (1, 4 | 1 << 27, bytes(range(256)), 0x100)], 0x200, b''
+    body = b''
+    for index, (kind, flags, content, memory) in enumerate(parts):
+        listed += pack('<8I', kind, at + len(body) if index else 0, 0xc0000000 + index * 0x100000, 0x80000000 + index * 0x100000, len(content), memory, flags, 0x1000)
+        body += content
+    head = b'\x7fELF\1\1\1'.ljust(16, b'\0') + pack('<HHIIIIIHHHHHH', 2, 164, 1, 0xc0200000, 52, 0, 5, 52, 32, len(parts), 40, 0, 0)
+    return (head + listed).ljust(0x200, b'\0') + body
+
+
 def generate():
     files = {f'relocated-{name}.o': relocated(*rest) for name, rest in RELOCATED.items()}
     for machine in (0x14c, 0x8664, 0x1c0, 0x1c4, 0xaa64, 0x1f0, 0x166, 0x1a2, 0x200, 0x9041):
@@ -307,6 +467,15 @@ def generate():
         files[f'debugged-{version}-{machine}.o'] = debugged(version, machine)
     for name, machine in (('x64', 0x1000007), ('arm64', 0x100000c)):
         files[f'loaded-{name}.macho'] = mach0(machine)
+    for magic, order in ((0x162, '<'), (0x160, '>'), (0x142, '<'), (0x140, '>'), (0x180, '<'), (0x163, '>'), (0x183, '<'), (0x185, '<')):
+        for marked in (0x7009, 0x1992):
+            files[f'described-{magic:x}-{marked:x}.ecoff'] = ecoff(magic, order, marked)
+    for name, rest in IMPORTED.items():
+        files[f'imported-{name}.so'] = imported(*rest)
+    for known in ('.plt.sec', '.plt.got'):
+        files[f'imported-{known[5:]}-x64.so'] = imported(*IMPORTED['x64'], known)
+    for version in range(5):
+        files[f'phone-{version}.img'] = phone(version)
     for chain in CHAINS:
         files[f'chained-{chain}.macho'] = mach0(0x100000c, chain)
-    return {**files, 'whole.luajit': luajit(False), 'stripped.luajit': luajit(True), 'keil51.obj': omf51(), 'recorded.o': recorded()}
+    return {**files, 'whole.luajit': luajit(False), 'stripped.luajit': luajit(True), 'keil51.obj': omf51(), 'recorded.o': recorded(), 'digital.obj': digital(), 'whole.wasm': webassembly(), 'modem.mdt': modem()}

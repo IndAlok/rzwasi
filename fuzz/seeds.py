@@ -9,10 +9,13 @@ from zlib import compress
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent.parent)]
 import caches
 import documents
+import dumps
 import formats
+import kernels
 import kinds
 import records
 import shapes
+import symbols
 import windows
 from sessions import ask
 
@@ -76,7 +79,7 @@ def generate(fixtures, companions, output, rizin):
     with TemporaryDirectory() as made:
         made = Path(made)
         kinds.generate(made)
-        files = {**small(made, fixtures, companions), **shapes.generate(), **records.generate(), **windows.generate(), **caches.generate()}
+        files = {**small(made, fixtures, companions), **shapes.generate(), **records.generate(), **windows.generate(), **caches.generate(), **dumps.generate(), **kernels.generate(), **symbols.generate()}
     write(output / 'bin', files)
     write(output / 'file', files)
     write(output / 'pdb', {name: data for name, data in files.items() if name.endswith('.pdb')})
