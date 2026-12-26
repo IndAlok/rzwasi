@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 from shutil import copyfile
+from struct import pack
 import subprocess
 import sys
 from tempfile import TemporaryDirectory, TemporaryFile
@@ -22,7 +23,7 @@ from time import monotonic
 
 from fixtures import FACTS
 from formats import NEWER
-from kinds import ELSEWHERE, READERS, WRITTEN
+from kinds import ELSEWHERE, READERS, REFUSED, WRITTEN
 from package_runtime import data_section
 import plugins
 from verify_runtime import split_section
@@ -71,10 +72,6 @@ REGISTER = json.loads((HERE / 'expected.json').read_text())
 SETTINGS = {name: (value, reason) for reason, entry in REGISTER.items() for name, value in entry.get('settings', {}).items()}
 # these are only read. a change would reach the host, run commands between the questions or keep the answers of the session.
 READ_ONLY = re.compile(r'(cmd|dir|http)[.]|(cfg[.](debug|editor|plugins|user)|dbg[.]backend|file[.](last)?path|log[.]file|prj[.]file)$')
-
-# the settings of the optional decompiler, which the official program does not have.
-JSDEC = ''.join(f'jsdec.{setting}\n' for setting in ('asm=false', 'blocks=false', 'casts=false', 'debug=false', 'highlight=false',
-                                                     'il=false', 'il.sh.fixed.bank=true', 'paddr=false', 'xrefs=false'))
 
 Answer = namedtuple('Answer', 'status text')
 # steps with one label answer one row together.
@@ -133,12 +130,12 @@ class Engines:
         self.rizin, self.dist, self.worker, self.log = Path(rizin).resolve(), Path(dist).resolve(), None, TemporaryFile()
         metadata = (self.dist / 'manifest.json').read_bytes()
         self.build, self.manifest = digest(metadata), json.loads(metadata)
-        self.jsdec = self.manifest['variant'] == 'jsdec'
+        self.plugins = self.manifest.get('plugins', [])
         # some commands leave files behind.
         self.folder = TemporaryDirectory()
         # with more than one core the native string scan cuts strings at multiples of 64 kib.
         self.native = ['taskset', '-c', str(next(CORES))]
-        self.driver = self.rizin.with_name('rzweb-native-' + ('jsdec' if self.jsdec else 'session'))
+        self.driver = self.rizin.parent.parent / ('full/bin' if self.plugins else 'bin') / 'rzweb-native-session'
         version = subprocess.check_output([self.rizin, '-v'], text=True)
         if f"rizin {self.manifest['version']} " not in version or 'commit: ' + self.manifest['source'] not in version:
             raise ValueError('The native release and the package have different sources')
@@ -177,23 +174,28 @@ class Engines:
             raise ValueError(f'The native release stopped at {commands[len(answers)]!r} on {sample}')
         return answers
 
-    def fatal(self, sample, prepared, commands):
-        """the commands that end the official program after the prepared ones."""
+    def fatal(self, sample, prepared, commands, *options):
+        """the commands that end the official program after the prepared ones, or the native adapter with its options. a use of
+        freed memory often ends only one of them."""
         lost = []
         while True:
             asked = [cmd for cmd in commands if cmd not in lost]
             answers = self.split([*self.native, self.rizin], sample, [*prepared, *asked])
-            if len(answers) == len(prepared) + len(asked):
-                return lost
             if len(answers) < len(prepared):
                 raise ValueError(f'The native release stopped at {prepared[len(answers)]!r} on {sample}')
-            lost.append(asked[len(answers) - len(prepared)])
+            reached = len(answers) - len(prepared)
+            if reached == len(asked):
+                reached = len(self.adapted(sample, asked, *options))
+            if reached == len(asked):
+                return lost
+            lost.append(asked[reached])
 
     def program(self, sample, commands, options=(), messages=False):
         """the packaged program, which sees the file as /input/0."""
         return self.split(['node', HERE / 'run-tool.cjs', self.dist, 'rizin', sample, '--'], '/input/0', commands, options, messages)
 
-    def adapter(self, sample, commands, *options):
+    def adapted(self, sample, commands, *options):
+        """answers of the native adapter with their status, fewer than commands when one of them ends it."""
         def run(commands, complete=False):
             argv = [*self.native, self.driver, self.manifest['version'], sample, '--status', *options,
                     'e flirt.sigdb.load.system=false', *commands]
@@ -205,7 +207,10 @@ class Engines:
             if process.returncode and not complete and len(answers) == len(commands):
                 raise ValueError(f'The native adapter did not close {sample}')
             return answers
-        answers = apart(commands, is_macho(sample), run)
+        return apart(commands, is_macho(sample), run)
+
+    def adapter(self, sample, commands, *options):
+        answers = self.adapted(sample, commands, *options)
         if len(answers) != len(commands):
             raise ValueError(f'The native adapter stopped at {commands[len(answers)]!r} on {sample}')
         return answers
@@ -244,9 +249,11 @@ class Engines:
         return answers[:len(commands)]
 
     def project(self, answer):
-        """a saved project as text, without the settings of the decompiler if the package has it."""
+        """a saved project as text, without the settings of the plugins, which the official program does not have."""
         text = answer.text.decode(errors='replace')
-        return text.replace(JSDEC, '') if self.jsdec else text
+        for plugin in self.plugins:
+            text = text.replace(''.join(f'{name}={value}\n' for name, value in plugin['settings'].items()), '')
+        return text
 
     def close(self):
         if self.worker:
@@ -298,6 +305,13 @@ def content(text):
 def same_status(reference, answer):
     """whether both commands ended alike, as far as both engines tell."""
     return None in (reference.status, answer.status) or reference.status == answer.status
+
+
+def ended(reference, answer):
+    """another status is part of the recorded answer, as in commands.py."""
+    if answer is None or same_status(reference, answer):
+        return reference, answer
+    return tuple(Answer(None, b'%d\n' % status + text) for status, text in (reference, answer))
 
 
 def fifteen_digits(text):
@@ -375,6 +389,16 @@ def schedule(name, functions):
     return steps + [Step('again', cmd, cmd) for cmd in ('aaa', 'aflj', 'ihj')]
 
 
+PLUGINS = 'The package has plugins that the official program does not have'
+
+
+def named(engines, steps, official, driver):
+    """recorded answers for the lists that name a linked plugin: they are those of the native reference with the same plugins."""
+    names = [plugin['name'].encode() for plugin in engines.plugins]
+    return {step[:2]: (written([mine.text]), PLUGINS) for step, theirs, mine in zip(steps, official, driver)
+            if theirs.text != mine.text and any(name in mine.text for name in names)}
+
+
 def reports(engines, sample, recorded):
     """the packaged program, a browser session and the native adapter, each against the official program."""
     listing = engines.official(sample, [cmd for stage in STAGES for cmd in (stage, 'aflj')])[1::2]
@@ -389,10 +413,14 @@ def reports(engines, sample, recorded):
                         moved(engines.official(sample, STAGES, **said)), engines.program(sample, STAGES, **said))
     steps = schedule(sample.name, functions)
     commands = [step.command for step in steps]
+    if sample.name in ('zero.elf', 'stopped.core'):
+        recorded = recorded | accepted(engines, in_place(engines, sample))
     official = engines.official(sample, commands)
-    yield from rows('matrix', steps, moved(official), engines.program(sample, commands), recorded)
     adapter = engines.adapter(sample, commands)
-    yield from rows('adapter', steps, official, adapter)
+    listed = named(engines, steps, official, adapter)
+    recorded = recorded | listed
+    yield from rows('matrix', steps, moved(official), engines.program(sample, commands), recorded)
+    yield from rows('adapter', steps, official, adapter, listed)
     browser = engines.browser(sample, commands)
     yield from rows('session', steps, [Answer(status, text) for (status, _), (_, text) in zip(adapter, official)], browser, recorded)
     yield from facts(engines, sample, recorded)
@@ -402,6 +430,22 @@ def reports(engines, sample, recorded):
     if sample.name == 'flow.wasm' and len(browser) == len(steps):
         yield from described(sample, json.loads(browser[commands.index('aflj', commands.index('aaa'))].text),
                              lambda at: json.loads(browser[steps.index(Step('aaa', 'pdfj @ functions', f'pdfj @ {at:#x}'))].text))
+
+
+IN_PLACE = 'Strings of an ELF file are where they are in the file'
+
+
+def in_place(engines, sample):
+    """the strings of a program or a memory dump whose first segment starts behind the beginning of the file. the release adds that start to their
+    offsets. it does not in a copy with an empty segment at the beginning."""
+    data = bytearray(sample.read_bytes())
+    # the header of the stack, or of the notes in a memory dump
+    spare, = (at for at in range(64, 64 + 56 * data[56], 56) if data[at:at + 4] in (b'\x51\xe5\x74\x64', b'\4\0\0\0'))
+    data[spare:spare + 56] = pack('<II6Q', 1, 0, 0, 0, 0, 0, 0, 1)
+    copy = Path(engines.folder.name, 'in-place.elf')
+    copy.write_bytes(data)
+    commands = [cmd for cmd in OPENING if cmd.startswith('izz')]
+    return {('open', cmd): (written([answer.text]), IN_PLACE) for cmd, answer in zip(commands, engines.official(copy, commands), strict=True)}
 
 
 def described(sample, functions, listing):
@@ -629,7 +673,7 @@ def through_project(engines, suite, sample, before, after, recorded, marks=[], d
             # the project brings the setting of the browser along.
             prepared = [f'Poo {path}', f'Ps {again}', 'tfj', 'e flirt.sigdb.load.system=false']
             if cplusplus and not engines.patched:
-                lost = engines.fatal(sample, prepared, second)
+                lost = engines.fatal(sample, prepared, second, '--resume', path)
             asked = [cmd for cmd in second if cmd not in lost]
             _, _, types, _, *official = engines.official(sample, [*prepared, *asked])
             theirs = engines.with_status(official, sample, asked, '--resume', path)
@@ -728,6 +772,8 @@ OWN = [
     ('ahb', ['aa', 'afs int puts(int number) @ sym.choose', 'tn- exit', 'ahb 32 @ sym.half', 'pd 1 @ sym.half', 'afs @ sym.choose', 'tn']),
     ('tn', ['tn- exit', 'e asm.arch=arm', 'tn']),
     ('afbet', ['aa', 'afbet main none', 'af-*', 'af @ main', 'afb @ main']),
+    ('aessu', ['aa', 'aei', 'aeim', 'aeip @ main', 'aessu 0x40020b', 'ar rip']),
+    ('aessue', ['aa', 'aei', 'aeim', 'aeip @ main', 'aessue rip,0x400212,-,!', 'ar rip']),
     ('f-', ['fa entry0 other', 'f- @ entry0', 'f new 1 @ 0x100', 'fl']),
     ('pdj', ['aa', 'pdj 40 @! 16']),
     ('pdj', ['om 3 0x9000 256 $s-16', 'pdj 1 @! 16 @ 0x9000']),
@@ -967,6 +1013,7 @@ def extensions(engines, sample, recorded):
         groups += filter(None, (plugins.assembled(*each, listing) for each, listing in zip(chosen, listings)))
         yield from standards(engines, sample, recorded)
         yield from sources(engines, sample, recorded)
+        yield from linked(engines, sample, recorded)
     for cases in map(list, groups):
         steps = [Step('open', f'{case.family} {case.name} {case.about}', case.command) for case in cases]
         commands = [step.command for step in steps]
@@ -974,7 +1021,9 @@ def extensions(engines, sample, recorded):
         cut = lambda answers: [answer._replace(text=answer.text[:2]) if ' mod255 ' in step.command else answer
                                for step, answer in zip(steps, answers)]
         reference = engines.with_status(engines.official(sample, commands), sample, commands)
-        yield from rows('plugins', steps, cut(reference), cut(engines.browser(sample, commands)), recorded)
+        answers = cut(engines.browser(sample, commands))
+        answers += [None] * (len(steps) - len(answers))
+        yield from rows('plugins', steps, *zip(*map(ended, cut(reference), answers)), recorded)
 
 
 def sources(engines, sample, recorded):
@@ -999,6 +1048,29 @@ def sources(engines, sample, recorded):
         if asked.status == 0 or not said.text or after != listed:
             row.update(status='different', first=[url, 'refused with a message', asked.status, said.text.decode(errors='replace')])
         yield row
+
+
+def linked(engines, sample, recorded):
+    """the plug-ins of the package that the official program does not have, against the same ones in the native reference."""
+    if not engines.plugins:
+        return
+    official = engines.official(sample, ['Laq'])[0].text.decode().split()
+    listed = [answer.text.decode() for answer in engines.adapter(sample, ['Laj', 'Laq'])]
+    catalog = dict(Laj=listed[0], Laq=listed[1])
+    catalog.update((f'Lacj {name}', '[]') for name in listed[1].split())
+    own = {name: about for name, about in architecture_records(catalog) if name not in official}
+    block = Path(engines.folder.name, 'step7.mc7')
+    block.write_bytes(plugins.BLOCK)
+    files = {name: Path(engines.folder.name, name) for name in plugins.devices()}
+    for name, data in plugins.devices().items():
+        files[name].write_bytes(data)
+    given = {name: str(path) for name, path in files.items()}
+    groups = [(sample, cases) for cases in plugins.linked(own)]
+    groups += [(block, [plugins.Case('bin', 'mc7', 'an organization block', command) for command in plugins.OPENED])]
+    for program, cases in groups:
+        steps = [Step('open', f'{case.family} {case.name} {case.about}', case.command) for case in cases]
+        commands = [step.command for step in steps]
+        yield from rows('plugins', steps, engines.adapter(program, commands), engines.browser(program, commands, files=given), recorded)
 
 
 def standards(engines, sample, recorded):
@@ -1029,16 +1101,20 @@ def kinds(engines, sample, recorded):
     kind = READERS.get(sample.name)
     if not kind:
         return
-    chosen = ['-F', kind] if kind in CHOSEN else []
+    chosen = ['-F', kind] if kind in CHOSEN or sample.name in REFUSED else []
     steps = [Step('open', cmd, cmd) for cmd in SAID]
     official = engines.official(sample, SAID, options=chosen)
     core = json.loads(official[0].text)['core']
     yield known_row('open', 'the reader', kind, core.get('packet') if kind.startswith('xtr.') else core['format'])
     inside = [Answer(None, answer.text.replace(str(sample).encode(), b'/input/0')) for answer in official]
     if kind not in NAMED:
-        yield from rows('program', steps, inside, engines.program(sample, SAID, options=chosen), recorded)
-    if not chosen:
+        yield from rows('program', steps, inside, engines.program(sample, SAID, options=chosen if kind in CHOSEN else []), recorded)
+    if kind not in CHOSEN:
         yield from rows('opened', steps, official, engines.browser(sample, SAID), recorded)
+    if sample.name in REFUSED:
+        commands = ['iej', 'iSSj']
+        yield from rows('opened', [Step('without -F', cmd, cmd) for cmd in commands], engines.official(sample, commands),
+                        engines.browser(sample, commands), recorded)
     if kind == 'any':
         listed = {reader['name'] for reader in json.loads(engines.official(sample, ['iLj'])[0].text)}
         yield known_row('open', 'readers without a sample', [], sorted(listed - WRITTEN.keys() - ELSEWHERE.keys()))
@@ -1056,10 +1132,12 @@ def tally(counts):
     return ', '.join(f'{count} {status}' for status, count in sorted(counts.items()))
 
 
-def expected(suite, sample, jsdec=False):
-    """the recorded answers for a sample, by stage and command. the package with the decompiler has some of its own."""
-    return {(stage, cmd): (answer, reason) for name in [suite, *[suite + ' with jsdec'] * jsdec] for reason, entry in REGISTER.items()
-            for stage, answers in entry['answers'].get(name, {}).get(sample.name, {}).items() for cmd, answer in answers.items()}
+def expected(suite, sample, plugins=()):
+    """the recorded answers for a sample, by stage and command. the ones under * hold for every sample without its own. a package
+    with plugins has some of its own."""
+    return {(stage, cmd): (answer, reason) for name in [suite, *[suite + ' with plugins'] * bool(plugins)] for owner in ('*', sample.name)
+            for reason, entry in REGISTER.items()
+            for stage, answers in entry['answers'].get(name, {}).get(owner, {}).items() for cmd, answer in answers.items()}
 
 
 def read_here(engines, sample):
@@ -1077,7 +1155,7 @@ def run(rizin, dist, jobs, patched=False, bare=False):
         if not hasattr(thread, 'engines'):
             thread.engines = Engines(rizin, dist, patched, bare)
             opened.append(thread.engines)
-        start, found, recorded = monotonic(), [], {} if patched else expected(name, sample, thread.engines.jsdec)
+        start, found, recorded = monotonic(), [], {} if patched else expected(name, sample, thread.engines.plugins)
         try:
             for row in suite(thread.engines, sample, recorded):
                 found.append(row)

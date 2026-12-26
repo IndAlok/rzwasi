@@ -11,7 +11,7 @@ one() {
     cd "$work"
     local length words
     # a project of a small program is longer than the program.
-    length=65536; if [ "$1" = project ]; then length=200000; fi
+    length=70000; if [ "$1" = project ]; then length=200000; fi
     words=(); if [ -f "$seeds/$1.dict" ]; then words=("-dict=$seeds/$1.dict"); fi
     # a fault does not end the run. what the readers never free is given back with each process.
     TARGET=$1 HISTORY=$out/faults ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1:max_allocation_size_mb=2048:handle_abort=1 \
