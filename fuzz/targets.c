@@ -286,6 +286,7 @@ static void type(const uint8_t *data, size_t size, char *text) {
 	char *error = NULL;
 	rz_type_parse_string(types, text, &error);
 	free(error);
+	error = NULL;
 	RzType *single = rz_type_parse_string_single(types->parser, text, &error);
 	if (single) {
 		free(rz_type_as_string(types, single));
