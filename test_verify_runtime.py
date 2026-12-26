@@ -3,7 +3,7 @@ import hashlib
 import base64
 import copy
 from package_runtime import (
-    DATA_SECTION, LICENSES, MOUNT, TOOL_DATA, abi_manifest, abi_table, between_releases, build_folder, build_inputs, data_section, digest, leb,
+    DATA_SECTION, LIBRARIES, LICENSES, MOUNT, TOOL_DATA, abi_manifest, abi_table, between_releases, build_folder, build_inputs, data_section, digest, leb,
     license_text, mounted)
 import json
 from pathlib import Path
@@ -16,6 +16,8 @@ from tempfile import TemporaryDirectory
 from unittest import mock
 from zipfile import ZipFile
 
+from build_plugins import pins, plugins
+from plugin_kit import KIT
 from verify_runtime import (
     ASSETS, FILES, INVENTORY, PACK_START, PINS, WASM_TYPES, add_inventory, archive, compare_builds, exported_functions, read_section, verify,
     verify_archive)
@@ -93,7 +95,7 @@ class LicenseTest(unittest.TestCase):
             path = self.source / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
-        for name in ('LICENSE', 'system/lib/libc/musl/COPYRIGHT', 'system/lib/compiler-rt/LICENSE.TXT'):
+        for name in ('LICENSE', 'system/lib/libc/musl/COPYRIGHT', *(f'system/lib/{part}/LICENSE.TXT' for part in LIBRARIES)):
             path = self.emscripten / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(f'emscripten {name}')
@@ -142,7 +144,13 @@ class RuntimePackageTest(unittest.TestCase):
         """Give the package everything a build of this checkout records."""
         source = next(iter(PINS.values()))['source']
         self.data = {'types/cc-x86-64.sdb': b'\1', 'types/types-atomic.sdb': b'\2', 'magic/magic.sdb': b'\3',
-                     'cons/theme': b'\4', 'gittip': source.encode()}
+                     'cons/theme': b'\4', 'gittip': source.encode(), 'sigdb/elf/x86/64/own.sig': b's' * 1000}
+        signature = self.data['sigdb/elf/x86/64/own.sig']
+        entry = {'sha256': hashlib.sha256(signature).hexdigest(), 'bytes': len(signature)}
+        self.files['data/' + entry['sha256']] = signature
+        self.manifest['later'] = {'sigdb/elf/x86/64/own.sig': entry}
+        self.files[KIT] = b'headers'
+        self.manifest['kit'] = {'sha256': hashlib.sha256(b'headers').hexdigest(), 'bytes': 7}
         for tool in TOOL_DATA:
             self.files[tool + '.js'] = MOUNT.encode() + b'var glue;'
             self.mount(tool)
@@ -184,7 +192,7 @@ class RuntimePackageTest(unittest.TestCase):
                 (('provenance', 'tree'), None, 'source identity'),
                 (('provenance', 'dependencies'), {'zlib': 'main'}, 'source identity'),
                 (('provenance', 'plugins'), {'jsdec': 'b' * 40}, 'plugin'),
-                (('variant',), 'jsdec', 'plugin'),
+                (('variant',), 'full', 'plugin'),
                 (('licenses',), None, 'licenses'),
                 (('toolData', 'rz-find'), [], 'tool data'),
                 (('dataSection',), None, 'data section'),
@@ -198,7 +206,7 @@ class RuntimePackageTest(unittest.TestCase):
                 target[path[-1]] = value
                 with self.assertRaisesRegex(ValueError, reason):
                     self.check(manifest)
-        self.manifest['variant'] = 'jsdec'
+        self.manifest['variant'] = 'full'
         self.manifest['provenance']['plugins'] = jsdec
         self.check()
         jsdec['jsdec'] = 'b' * 40
@@ -244,6 +252,35 @@ class RuntimePackageTest(unittest.TestCase):
         self.files['rz-find.js'] = b'var glue;'
         with self.assertRaisesRegex(ValueError, 'does not mount its data: rz-find'):
             self.check()
+
+    def test_files_for_later(self):
+        self.current()
+        [entry] = self.manifest['later'].values()
+        place = 'data/' + entry['sha256']
+        self.assertLess(len(self.files['rizin.wasm']) - len(wasm_module(ABI['functions'])), 1000)
+        for content in (b's' * 999, b't' * 1000):
+            self.files[place] = content
+            with self.assertRaisesRegex(ValueError, 'asset mismatch: sigdb/elf/x86/64/own.sig'):
+                self.check()
+        del self.files[place]
+        with self.assertRaises(KeyError):
+            self.check()
+        del self.manifest['later']
+        with self.assertRaisesRegex(ValueError, 'signatures missing'):
+            self.check()
+
+    def test_kit(self):
+        self.current()
+        self.check()
+        self.files[KIT] = b'header'
+        with self.assertRaisesRegex(ValueError, 'kit for plugins missing or changed'):
+            self.check()
+        del self.files[KIT]
+        with self.assertRaises(KeyError):
+            self.check()
+        # the package without plugins has none.
+        del self.manifest['kit']
+        self.check()
 
     def test_data_section(self):
         files = {'types/a.sdb': b'a' * 300, 'cons/empty': b'', 'magic/é': bytes(range(256)) * 80}
@@ -295,10 +332,10 @@ class RuntimePackageTest(unittest.TestCase):
         with TemporaryDirectory() as folder:
             root = Path(folder)
             for name in build_inputs():
-                (root / name).parent.mkdir(exist_ok=True)
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / name, root / name)
             with mock.patch('package_runtime.ROOT', root):
-                names = [build_folder('0.10.0', variant, tool) for variant in ('stock', 'jsdec') for tool in ('3.1.50', '4.0.0')]
+                names = [build_folder('0.10.0', variant, tool) for variant in ('stock', 'full') for tool in ('3.1.50', '4.0.0')]
                 self.assertEqual(names[0], build_folder('0.10.0', 'stock', '3.1.50'))
                 with (root / 'patches/wasm32.patch').open('a') as patch:
                     patch.write('\n')
@@ -323,7 +360,7 @@ class RuntimePackageTest(unittest.TestCase):
         sdk = re.search(r'EMSDK_VERSION:-([\d.]+)', build)[1]
         self.assertIn(f'Emscripten SDK {sdk}, exactly', readme)
         self.assertIn(f'Emscripten SDK **{sdk}**', guide)
-        self.assertIn('jsdec, commit ' + re.search(r'JSDEC_PIN=(\w{7})', build)[1], readme)
+        self.assertIn('jsdec, commit ' + pins()['jsdec'][:7], readme)
         for page, text in (('README.md', readme), ('CONTRIBUTING.md', guide), ('patches/README.md', (ROOT / 'patches/README.md').read_text())):
             for link in re.findall(r'\]\((?!https?:|#)([^)#\s]+)', text):
                 self.assertTrue((ROOT / page).parent.joinpath(link).exists(), f'{page}: {link}')
@@ -360,6 +397,10 @@ class RuntimePackageTest(unittest.TestCase):
                 if path.name.endswith('.patch'):
                     self.assertIn(path.name, listed)
                     self.assertRegex(notes, rf'\| `{re.escape(path.name)}` \|.*\| (open|fixed by [^|]+) \|')
+        for plugin in plugins():
+            for patch in plugin.get('patches', []):
+                self.assertTrue((ROOT / 'patches/plugins' / plugin['name'] / patch).is_file(), patch)
+                self.assertRegex(notes, rf"\| `{plugin['name']}/{re.escape(patch)}` \|.*\| (open|fixed by [^|]+) \|")
         edits = re.findall(r'^\| `([a-z0-9-]+)` \|', notes.split('## edits')[1], re.M)
         self.assertEqual(edits, [*edit_sources.EDITS, *edit_sources.GENERATED])
         self.assertNotIn("sed -i 's", (ROOT / 'build.sh').read_text())
@@ -437,7 +478,7 @@ class RuntimePackageTest(unittest.TestCase):
             report = dict(schema=1, version='1', source='a' * 40, variant='stock', build=digest(root / 'manifest.json'),
                           items={'command/ij': dict(status='verified')})
             path = Path(folder, 'inventory.json')
-            for change in (dict(build='b' * 64), dict(variant='jsdec'), dict(items={'command/ij': dict(status='regression')})):
+            for change in (dict(build='b' * 64), dict(variant='full'), dict(items={'command/ij': dict(status='regression')})):
                 path.write_text(json.dumps({**report, **change}))
                 with self.assertRaisesRegex(ValueError, 'native comparison'):
                     add_inventory(root, path)

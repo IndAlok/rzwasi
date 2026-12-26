@@ -1,0 +1,14 @@
+diff --git a/src/core_ghidra.cpp b/src/core_ghidra.cpp
+index 419ef29..7129581 100644
+--- a/src/core_ghidra.cpp
++++ b/src/core_ghidra.cpp
+@@ -543,8 +543,7 @@ class PcodeRawOut : public PcodeEmit
+ 			// Possibly check for a code reference or a space reference
+ 			ss << ' ';
+ 			// For indirect case in SleighBuilder::dump(OpTpl *op)'s "vn->isDynamic(*walker)" branch.
+-			if (isize > 1 && vars[0].size == sizeof(AddrSpace *) && vars[0].space->getName() == "const"
+-				&& (vars[0].offset >> 24) == ((uintb)vars[1].space >> 24) && trans == ((AddrSpace*)vars[0].offset)->getTrans())
++			if (isize > 1 && (opc == CPUI_LOAD || opc == CPUI_STORE))
+ 			{
+ 				ss << ((AddrSpace*)vars[0].offset)->getName();
+ 			    ss << '[';

@@ -9,6 +9,7 @@ from unittest import mock
 import pages
 from test_verify_runtime import FILES
 import test_verify_runtime
+import verify_runtime
 from verify_runtime import add_inventory
 
 
@@ -36,8 +37,15 @@ class PagesTest(unittest.TestCase):
         dist = self.root / source
         dist.mkdir()
         for name, data in case.files.items():
+            (dist / name).parent.mkdir(exist_ok=True)
             (dist / name).write_bytes(data)
         return dist
+
+    def later(self, dist):
+        return verify_runtime.later_files(json.loads((dist / 'manifest.json').read_bytes()))
+
+    def shared(self, *dists):
+        return {f'engine/{name}': (dist / name).read_bytes().strip() for dist in dists for name in self.later(dist)}
 
     def git(self, *args):
         return subprocess.check_output(['git', *args], cwd=self.remote).strip()
@@ -53,7 +61,7 @@ class PagesTest(unittest.TestCase):
         for dists in ([self.first], [self.first, self.second], [self.first, self.second]):
             latest = dists[-1]
             pages.publish(latest, self.remote)
-            expected = {name: (latest / name).read_bytes().strip() for name in FILES}
+            expected = {name: (latest / name).read_bytes().strip() for name in FILES + self.later(latest)} | self.shared(*dists)
             for dist in dists:
                 expected.update({f'{self.engine(dist)}/{name}': (dist / name).read_bytes().strip() for name in pages.ENGINE})
             self.assertEqual(self.published(), expected)
@@ -65,8 +73,29 @@ class PagesTest(unittest.TestCase):
         expected = {}
         for dist, folder in ((self.first, ''), (nightly, 'nightly/'), (self.second, '')):
             pages.publish(dist, self.remote)
-            expected |= contents(dist, folder, FILES) | contents(dist, f'{self.engine(dist)}/', pages.ENGINE)
+            expected |= contents(dist, folder, FILES + self.later(dist)) | self.shared(dist) | contents(dist, f'{self.engine(dist)}/', pages.ENGINE)
             self.assertEqual(self.published(), expected)
+
+    def test_more_files(self):
+        case = test_verify_runtime.RuntimePackageTest()
+        case.setUp()
+        case.current()
+        case.check()
+        dist = self.root / 'signatures'
+        for name, data in case.files.items():
+            (dist / name).parent.mkdir(parents=True, exist_ok=True)
+            (dist / name).write_bytes(data)
+        pages.publish(dist, self.remote)
+        pages.publish(self.first, self.remote)
+        published = self.published()
+        [name] = self.later(dist)
+        # an engine of another version is on the nightly channel, which has a package of its own.
+        for place in ('nightly/', 'engine/'):
+            self.assertEqual(published[place + name], (dist / name).read_bytes())
+        self.assertNotIn(name, published)
+        # a plugin has to be compiled for the very engine.
+        for place in ('nightly', self.engine(dist)):
+            self.assertEqual(published[f'{place}/plugin-kit.zip'], b'headers')
 
     def test_published_engine_never_changes(self):
         pages.publish(self.first, self.remote)

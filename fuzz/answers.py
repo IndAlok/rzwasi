@@ -163,7 +163,7 @@ def examine(session, options):
                     note('second answer differs', at, word(at), where)
             elif 'reference' in answers and at in answers['reference'] and not slow(answers['reference'][at]):
                 outcome, where = judge(answers['reference'][at][0], first[0])
-                if outcome == 'different':
+                if outcome == 'different' and not any(finding['kind'] == 'native answers differently' and finding['group'] == word(at) for finding in found):
                     note('native answers differently', at, word(at), where)
     return len(steps), found
 
