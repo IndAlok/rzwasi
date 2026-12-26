@@ -6,6 +6,7 @@ a line is a call that prints something, `call => question` one whose effect is t
 from pathlib import Path
 
 import documents
+import formats
 from compare import Step, rows
 
 SCENES = [
@@ -138,7 +139,6 @@ SCENES = [
         fz one @ main => fzl
         fz-* => fzl
         ft one main => ftl
-        ftlj
         ftn one
     '''),
     ('functions.elf', '''
@@ -554,6 +554,11 @@ Cv- arg1 => Cvr
 afj 0x400300 4 @ 0x400250 => fl~case.
     '''),
     ('functions.elf', '''
++ e analysis.jmp.tbl=false
++ af @ sym.choose
+afj 0x400300 4 @ 0x400257 => afbq @ sym.choose
+    '''),
+    ('functions.elf', '''
 + s 0x400300
 af+ made => afl
 afb+ 0x400300 0x400300 4 => afb
@@ -699,6 +704,55 @@ aezsue 0x400208
 + aeip @ 0x400278
 aec => ar rip
     '''),
+    ('functions.elf', '''
++ aa
++ aei
++ aeim
++ aeip @ main
+aessu 0x40020b => ar rip
+aessue rip,0x400212,= => ar rip
+afbe 0x40022a 0x400232 @ main => afbj @ main
+afbc 0x40022a 0xff @ main => afbj @ main
++ ar rdi=8
+aef sym.half => ar rax
+    '''),
+    ('functions.elf', '''
++ aa
++ wx cc5589e5c3 @ 0x400241
+aaT 64 @ 0x400240
++ af- @ sym.half
++ axd 0x4002a0 @ 0x400232
+aad => afl
++ td "struct pair { int first; int second; }"
++ avga both "struct pair" @ 0x401358
++ wx bf581340008b4704c3 @ sym.half
++ af- @ sym.half
++ af @ sym.half
+aat sym.half => pd 3 @ sym.half
+    '''),
+    ('functions.elf', '''
++ o virtual.elf
++ aa
++ afn sym.imp.operator_new @ 0x400200
++ ac Dog
++ acm Dog speak 0x400276 0
++ acm Dog Dog_int 0x400246
++ acv Dog 0x4002f0
+avD @ main => pd 1 @ 0x4002c6
+avx method.Dog.speak
+avxj method.Dog.speak
+avxt method.Dog.speak
+    '''),
+    ('functions.elf', '''
++ o go.elf
+aalg => fl~sym.go
+    '''),
+    ('functions.elf', '''
++ o selector.elf
++ aa
+aalos => fl~stub.
+aalor => axl
+    '''),
 ]
 
 # commands that no session can show, and why.
@@ -717,11 +771,7 @@ SILENT = {
     'Asks for statistics of the emulator, which rizin never keeps': 'aek aek-',
     'Only frees the emulator, and the next command that needs one makes it again': 'aei-',
     'Only a shared object adds interrupts, which a browser cannot load': 'aeli aelir',
-    'Rizin refuses it whenever the block exists': 'afbe',
     'Neither engine has signatures for the samples': 'Fa',
-    'No sample has stubs of objective-c selectors': 'aalos',
-    'No sample is a go program': 'aalg',
-    'Only d and rust programs with virtual calls have an answer, and no sample is one': 'avx avxj avxt',
 }
 
 
@@ -754,6 +804,7 @@ def files(samples):
         'calls.sdb': documents.sdb(**{'made': 'cc', 'cc.made.arg0': 'rdi', 'cc.made.ret': 'rax'}),
         'certificate.der': documents.certificate(),
         'code.asm': b'nop\nnop\n',
+        'go.elf': formats.go_elf(),
         'fat': documents.fat(*((samples / name).read_bytes() for name in ('machintel.o', 'mac.o'))),
         'key.der': documents.key(),
         'layout.xml': documents.layout(),
@@ -761,9 +812,11 @@ def files(samples):
         'message.der': documents.message(),
         'point.pdb': documents.symbols(),
         'regs.txt': b'# made here\n=PC\tpc\n=SP\tsp\ngpr\tpc\t.64\t0\t0\ngpr\tsp\t.64\t8\t0\n',
+        'selector.elf': formats.selector_elf(),
         'script.rz': b'f+ made_by_script 4 @ 0x400304\npi 1 @ entry0\n',
         'types.h': b'struct made { int first; };\n',
         'types.sdb': documents.sdb(**{'made_t': 'type', 'type.made_t': 'd', 'type.made_t.size': '32', 'type.made_t.typeclass': 'Integral'}),
+        'virtual.elf': formats.virtual_elf(),
         'words': b'one two three four',
     }
 
