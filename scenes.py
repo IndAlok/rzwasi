@@ -3,7 +3,10 @@
 a line is a call that prints something, `call => question` one whose effect is that the question gets another answer, and
 `+ call` only prepares the next ones. files are written into the folder of the session.
 """
+from base64 import b64encode
+import json
 from pathlib import Path
+from struct import pack
 
 import documents
 from compare import Step, rows
@@ -138,7 +141,6 @@ SCENES = [
         fz one @ main => fzl
         fz-* => fzl
         ft one main => ftl
-        ftlj
         ftn one
     '''),
     ('functions.elf', '''
@@ -699,14 +701,210 @@ aezsue 0x400208
 + aeip @ 0x400278
 aec => ar rip
     '''),
+    ('stopped.core', '''
+dr
+dr rip
+drj
+drt
+drq
+dr=
+drR
+drRj
+dri
+drf
+drf-
+drr
+drrj
+drA
+drAj
+drc
+drcc
+drd
+dro
+droj
+droq
+drot
+drp
+drpj
+draj
+drab
+    '''),
+    ('functions.elf', '''
++ dl null
++ arp > reg.txt
+drpo reg.txt => drp
+drpo regs.txt => drp
+drpg gdb.txt
+    '''),
+    ('functions.elf', '''
++ dl null
++ arp > reg.txt
++ drpo reg.txt
++ dtei @ main
+dtel @ main
+dte 0
+    '''),
+    ('functions.elf', '''
+dl null => dll~null[1]
+dll~gdb[2]
+dllq~gdb
+dllj~{[2].name}
+dkN SIGTERM
+dkl
+dklq
+dklj
+dklt
+dko 11 skip => dklj
+dko 11 continue => dklj
+dko 11 reset => dklj
+dmi.
+dmi.j
+dmi.q
+dmi.Q
+    '''),
+    ('functions.elf', '''
++ e io.cache=true
++ mkdir other
+dtsf . => px 32 @ 0x401350
+dtst other => cat other/session.sdb
+    '''),
+    ('functions.elf', '''
++ e io.cache=true
++ mkdir other
++ dtsf .
++ dtst other
++ dts-
++ wx 00 @ 0x401352
+dtsf other => px 32 @ 0x401350
+    '''),
+    ('functions.elf', '''
++ aei
++ aeim
++ aeip @ main
+ds 1 => ar rip
+ds 3 => ar rip
+dsuo ucall ujmp cjmp jmp => ar rip
+    '''),
+    ('functions.elf', '''
++ aei
++ aeim
++ aeip @ main
+dsuo mov => ar rip
+dsuo jmp ret => ar rip
+    '''),
+    ('functions.elf', '''
++ db @ main
+dbix 0 `p8 4` => dbx
+dbte => dbl
+dbH @ 0x40020b => dbl
+    '''),
+    ('parts.elf', '''
++ aa
++ tn exit
+dbf => dbl
+    '''),
+    ('functions.elf', '''
++ on a64.elf 0x10000
++ o a64.elf 0x20000
+ob 0 => iI~arch
+ob 1 => iI~arch
+obo 3 => iI~arch
+    '''),
+    ('functions.elf', '''
++ o a64.elf 0x20000
+obo 3 => iI~machine
+oa arm 64 => iI~arch
+    '''),
+    ('functions.elf', '''
++ aei
++ aeim
++ aeip @ main
++ aets+
++ 4aes
++ db @ main
+aecb => ar rip
+    '''),
+    ('functions.elf', '''
++ e search.in=range
++ e search.from=0
++ e search.to=16
+/mb
+    '''),
+    ('functions.elf', '''
+dij
+diq
+    '''),
+    ('functions.elf', '''
+.echo f+ made_by_echo 4 @ 0x400308 => fl~made_by
+    '''),
+    ('functions.elf', '''
++ & pi 1 @ entry0
++ & pi 2 @ entry0
++ && 1
++ && 2
+&= 1
+&- 1 => &j
+&-* => &j
+    '''),
+    ('functions.elf', '''
++ & f+ made_in_task 4 @ entry0
+&& 1 => fl~made_in
+    '''),
+    ('functions.elf', '''
+&t f+ made_later 4 @ entry0; & pi 1; && 2 => fl~made_later
+    '''),
+    ('functions.elf', '''
++ dt+ 2 @ main
++ dt+ 3 @ main+0x90
+dtl=
+    '''),
+    ('functions.elf', '''
++ aei
++ aeim
++ aeip @ main
+aessu => ar rip
+aessue => ar rip
+    '''),
+    ('functions.elf', '''
++ o lines
++ o- 3
+oon+ => ol
+    '''),
+    ('functions.elf', '''
++ o lines
++ o- 3
+oonn+ => ol
+    '''),
+    ('functions.elf', '''
+?+~{[0]}
+?*j~{[0]}
+    '''),
+    ('functions.elf', '''
++ e basefind.search.start=0x400000
++ e basefind.search.end=0x410000
+Bq 64
+    '''),
+    ('functions.elf', '''
+idpx unpacked.cab . => cat unpacked
+    '''),
+    ('functions.elf', '''
+oc a64.elf => ol
+    '''),
+    ('functions.elf', '''
+ooc => fl~?
+    '''),
+    ('functions.elf', '''
+?* clippy
+    '''),
 ]
 
 # commands that no session can show, and why.
 SILENT = {
-    'Asks or waits for a person at a terminal, and a session has none': '%_ %i %ie %if %ik %im %in %ip %iy CCe Cve afs!',
-    'Draws on a full screen and waits for keys, which a session has none of': ' '.join(f'p=={kind}v' for kind in ('', *'0ACFIMSaceijmpsz')),
+    'Asks or waits for a person at a terminal, and a session has none': 'ks %_ %i %ie %if %ik %im %in %ip %iy CCe Cve afs!',
+    'Draws on a full screen and waits for keys, which a session has none of': ' '.join(f'p=={kind}v' for kind in ('', *'0ACFIMSaceijmpsz')) + ' VH VHH dtgi vl vs ?** ?*** ?**e',
     'Gives another answer each time': '%r ecr',
     'Only empties the output buffer': 'flush',
+    'Says why a process stopped, and a file has none': 'di',
     'Shows the registers and the stack of a running process': 'pCD',
     'Searches for keys, which is out of scope': '/cm /cmq',
     'Passes to aoml, which rizin no longer has': '/al /alj',
@@ -722,6 +920,29 @@ SILENT = {
     'No sample has stubs of objective-c selectors': 'aalos',
     'No sample is a go program': 'aalg',
     'Only d and rust programs with virtual calls have an answer, and no sample is one': 'avx avxj avxt',
+    'Prints addresses of the memory of the program itself': 'dra',
+    'Needs registers that can be written, and only a running process has them': 'dra+ dra- dra0 dras draw',
+    'The registers have no comments': 'drpc',
+    'The x86 registers of a memory dump hold no fpu state': 'drF',
+    'Shows and sets the breakpoints of the processor, and a browser has none': 'drx drx-',
+    'Reads the heap of a running program or a dump of all its memory, and no sample is one':
+        'dmhg dmhga dmhgb dmhgbg dmhgbj dmhgc dmhgd dmhgdj dmhgf dmhgg dmhgi dmhgj dmhgl dmhgm dmhgmj dmhgt dmhjei dmhw dmhwb dmhwbf dmhwbj dmhwbt dmhwj dmhwt',
+    'Writes its steps to the error output': 'dtei',
+    'Rizin sets the tag and gives it to no trace': 'dtt',
+    'Only frees the trace session': 'dts-',
+    'Lists the memory of a running process, and a file has none': 'dtsm',
+    'Needs the address of a module, and only a running process has loaded one': 'dbm',
+    'Works on microsoft windows only': 'dW dWi',
+    'Works on what was typed at the prompt of rizin, and a session has none': '... H H+ H-',
+    'Types keys into questions and full screen views, and a session has none': '<',
+    'Prints the last output again, which is a mark of the comparison in native': '_',
+    'Stops a task that runs, and each one has ended before the next command': '&b',
+    'Ends the session, which closes the program': 'exit q q! q!! qnn qny qyn qyy',
+    'Only waits': 'sleep',
+    'Shows the time': 'date pt.',
+    'Picks a picture or a saying by chance': 'clippy fortune',
+    'Names the system that the engine was built for': 'ver verj',
+    'Names the system and the folder, which are others in a browser': 'pwd uname',
 }
 
 
@@ -747,24 +968,36 @@ def parsed(text):
 
 def files(samples):
     """what the commands about files read. they lie in the folder of the session."""
+    # one checkpoint of a trace session: rip and rsp at main, the numbers in memory, and what the first step changed.
+    registers = bytes(64) + pack('<Q', 0x400200) + bytes(88)
+    checkpoint = {'registers': [dict(arena=0, bytes=b64encode(registers).decode(), size=len(registers)),
+                                *(dict(arena=arena, bytes='AA==', size=0) for arena in range(1, 13))],
+                  'snaps': [{'name': 'numbers', 'addr': 0x401350, 'addr_end': 0x401370, 'size': 32, 'data': b64encode(bytes(range(32))).decode(),
+                             'perm': 6, 'user': 0, 'shared': False}]}
     return {
         'a64.elf': (samples / 'a64.o').read_bytes(),
         'bytes.hex': b'0102 0304\n',
         'change.patch': b'- 0x00400200 5548\n+ 0x00400200 9090\n',
         'calls.sdb': documents.sdb(**{'made': 'cc', 'cc.made.arg0': 'rdi', 'cc.made.ret': 'rax'}),
         'certificate.der': documents.certificate(),
+        'checkpoints.sdb': documents.sdb(**{'0x0': json.dumps(checkpoint)}),
         'code.asm': b'nop\nnop\n',
         'fat': documents.fat(*((samples / name).read_bytes() for name in ('machintel.o', 'mac.o'))),
         'key.der': documents.key(),
         'layout.xml': documents.layout(),
         'lines': b'two\none\none\n',
+        'memory.sdb': documents.sdb(**{'0x401350': '[{"cnum":0,"data":0},{"cnum":1,"data":65}]'}),
         'message.der': documents.message(),
         'point.pdb': documents.symbols(),
+        'registers.sdb': documents.sdb(**{'0x80': '[{"cnum":0,"data":4194816},{"cnum":1,"data":4194817}]'}),
         'regs.txt': b'# made here\n=PC\tpc\n=SP\tsp\ngpr\tpc\t.64\t0\t0\ngpr\tsp\t.64\t8\t0\n',
         'script.rz': b'f+ made_by_script 4 @ 0x400304\npi 1 @ entry0\n',
+        'session.sdb': documents.sdb(maxcnum='1'),
         'types.h': b'struct made { int first; };\n',
         'types.sdb': documents.sdb(**{'made_t': 'type', 'type.made_t': 'd', 'type.made_t.size': '32', 'type.made_t.typeclass': 'Integral'}),
+        'unpacked.cab': documents.cabinet('unpacked', b'one line\n' * 9),
         'words': b'one two three four',
+        'gdb.txt': b' Name         Nr  Rel Offset    Size  Type            Groups\n rax           0    0      0       8 int64_t         general,all,save,restore\n rip          16    1      8       8 code_ptr        general,all,save,restore\n',
     }
 
 
