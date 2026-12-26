@@ -1172,5 +1172,24 @@
     }
    }
   }
+ },
+ "Strings of an ELF file are where they are in the file": {
+  "owner": "string-offsets",
+  "review": "0.11.0",
+  "answers": {}
+ },
+ "A file that its first reader refuses goes to the next one": {
+  "owner": "refused-files",
+  "review": "0.11.0",
+  "answers": {
+   "kinds": {
+    "modem.bin": {
+     "without -F": {
+      "iej": "[{\"vaddr\":32768,\"paddr\":256,\"baddr\":32768,\"laddr\":0,\"hvaddr\":32792,\"haddr\":24,\"type\":\"program\"}]\n",
+      "iSSj": "[{\"name\":\"LOAD0\",\"size\":32,\"vsize\":32,\"perm\":\"-r--\",\"paddr\":256,\"vaddr\":32768,\"align\":4096},{\"name\":\"ehdr\",\"size\":52,\"vsize\":52,\"perm\":\"-rw-\",\"paddr\":0,\"vaddr\":32768}]\n"
+     }
+    }
+   }
+  }
  }
 }
