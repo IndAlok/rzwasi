@@ -1,0 +1,1 @@
+-O2 -Iinclude/librz -Iinclude/librz/sdb -sSIDE_MODULE=2 -sWASM_BIGINT=1 -sEMULATE_FUNCTION_POINTER_CASTS=1 -Wl,-Bsymbolic -sEXPORTED_FUNCTIONS=_rizin_plugin
