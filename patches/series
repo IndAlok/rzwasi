@@ -61,5 +61,9 @@ dos-last-page.patch
 temporary-target.patch
 analysis-stops.patch
 search-windows.patch
-absurd-arguments.patch
-damaged-input.patch
+signed-remainder.patch
+results-mips.patch
+results-ppc.patch
+results-msp430.patch
+stop-reasons.patch
+delay-slots.patch
