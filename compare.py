@@ -415,6 +415,7 @@ def reports(engines, sample, recorded):
     if sample.name in ('zero.elf', 'stopped.core'):
         recorded = recorded | accepted(engines, in_place(engines, sample))
     official = engines.official(sample, commands)
+    recorded = whole_texts(engines, sample, steps, official) | recorded
     adapter = engines.adapter(sample, commands)
     listed = named(engines, steps, official, adapter)
     recorded = recorded | listed
@@ -445,6 +446,33 @@ def in_place(engines, sample):
     copy.write_bytes(data)
     commands = [cmd for cmd in OPENING if cmd.startswith('izz')]
     return {('open', cmd): (written([answer.text]), IN_PLACE) for cmd, answer in zip(commands, engines.official(copy, commands), strict=True)}
+
+
+WHOLE_TEXT = 'A text with signs of several scripts is found whole'
+# how native rizin gets to such a text in the programs of a compiler: a setting, and what it is asked instead. its analysis finds the
+# text a second time and cuts the note, in one program also the name.
+WHOLE_TEXTS = {
+    'libexample.so': ('search.str.check_ascii_freq', {stage: f'{stage}; Cs8 14 @ str.caf' for stage in STAGES[1:]}),
+    'templates': (None, {stage: f'{stage}; fr str.gr____e text; f- str.gr; fr text str.gr____e; Cs8 8 @ str.gr____e' for stage in STAGES[1:]}),
+    **dict.fromkeys(('m68k.o', 'ppc.o', 'ppc64.o'), (None, {'ps': 'ps @e:str.encoding=ascii'})),
+}
+
+
+def whole_texts(engines, sample, steps, official, project=None):
+    """the answers of the native program that are others when it is asked this way, after it opened a project or without one."""
+    if engines.patched or sample.name not in WHOLE_TEXTS:
+        return {}
+    setting, instead = WHOLE_TEXTS[sample.name]
+    # a project brings its own settings.
+    prepared = [f'Poo {project}', *[f'e {setting}=false'] * bool(setting)] if project else []
+    commands = [*prepared, *(instead.get(step.command, step.command) for step in steps)]
+    answers = engines.official(sample, commands, ['-e', f'{setting}=false'] if setting else [])[len(prepared):]
+    known = {}
+    for key, group in groupby(zip(steps, official, answers, strict=True), key=lambda item: item[0][:2]):
+        _, theirs, found = zip(*group)
+        if [answer.text for answer in theirs] != [answer.text for answer in found]:
+            known[key] = written(answer.text for answer in found), WHOLE_TEXT
+    return known
 
 
 def described(sample, functions, listing):
@@ -648,10 +676,22 @@ def through_project(engines, suite, sample, before, after, recorded, marks=[], d
             return settle(row, *recorded.get((stage, 'Ps'), (None, None)))
 
         shown = official = engines.official(sample, [*first, f'Ps {path}', 'tfj', *second])
-        native = whole(engines, path.read_text(errors='replace'), official.pop(len(first) + 1).text)
+        types = official.pop(len(first) + 1).text
         cplusplus, lost = sample.name in CPLUSPLUS, []
-        if cplusplus and not engines.patched:
-            native = with_members(native)
+        saved_by = lambda path: (with_members if cplusplus and not engines.patched else str)(whole(engines, path.read_text(errors='replace'), types))
+        native = saved_by(path)
+        texts = Path(folder, 'texts.rzdb')
+        known = whole_texts(engines, sample, [*before, Step('texts', 'Ps', f'Ps {texts}')], official[:len(first) + 1])
+        if texts.exists():
+            found = saved_by(texts)
+            # the name of the user has the number of the process.
+            for name in ('cfg.user', *filter(None, WHOLE_TEXTS[sample.name][:1])):
+                line = re.compile(rf'(?m)^{re.escape(name)}=.*$')
+                found = line.sub(line.search(native)[0], found)
+            if found != native:
+                difference = written(['\n'.join(unlike(native, found)).encode()]), WHOLE_TEXT
+                known |= {(stage, 'Ps'): difference for stage in [before[-1].stage, *['restored'] * cplusplus]}
+            recorded = known | recorded
         if debugged:
             shown, known = renamed(*debugged, before, official, native)
             recorded = {**accepted(engines, known), **recorded}
@@ -675,6 +715,7 @@ def through_project(engines, suite, sample, before, after, recorded, marks=[], d
                 lost = engines.fatal(sample, prepared, second, '--resume', path)
             asked = [cmd for cmd in second if cmd not in lost]
             _, _, types, *official = engines.official(sample, [*prepared, *asked])
+            recorded = whole_texts(engines, sample, [step for step in after if step.command in asked], official, path) | recorded
             theirs = engines.with_status(official, sample, asked, '--resume', path)
             if lost:
                 row = dict(suite=suite, stage='restored', cmd='Poo', status='different', first=['engine', 'stopped at ' + ', '.join(lost)], answer=written([b'']))
@@ -1019,7 +1060,9 @@ def extensions(engines, sample, recorded):
         # both engines print one byte of this checksum and three that nobody wrote.
         cut = lambda answers: [answer._replace(text=answer.text[:2]) if ' mod255 ' in step.command else answer
                                for step, answer in zip(steps, answers)]
-        reference = engines.with_status(engines.official(sample, commands), sample, commands)
+        official = engines.official(sample, commands)
+        recorded = whole_texts(engines, sample, steps, official) | recorded
+        reference = engines.with_status(official, sample, commands)
         answers = cut(engines.browser(sample, commands))
         answers += [None] * (len(steps) - len(answers))
         yield from rows('plugins', steps, *zip(*map(ended, cut(reference), answers)), recorded)
