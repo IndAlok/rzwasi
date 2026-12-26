@@ -1460,6 +1460,11 @@ const checks = {
     }
     rz.text('wc-*; e io.cache=false; /Rg');
     assert.equal(rz.text('e io.cache').trim(), 'false');
+    // mov byte [rdi], 77; add byte [rdi], 1; ret. the second gadget begins behind the first write.
+    rz.raw('/kept', Uint8Array.from([0xc6, 7, 77, 0x80, 7, 1, 0xc3, ...Array(57).fill(0)]), 'x86', 64, '0x1000');
+    const written = address => rz.text(`/Rg ${address}`).match(/Initial Value: \w+ New Value: \w+/g);
+    assert.deepEqual(written('0x1000'), ['Initial Value: 0xff New Value: 0x4d', 'Initial Value: 0x4d New Value: 0x4e'], 'an instruction reads what the one before it wrote');
+    assert.deepEqual(written('0x1003'), ['Initial Value: 0xff New Value: 0x0'], 'a gadget reads nothing that another one wrote');
     // struct a { virtual int f(int) { return 1; } };
     // struct b : a { int f(int x) override { return x; } };
     // int g(int n) { b m; a *p = &m; return p->f(n); }
@@ -2918,6 +2923,20 @@ const checks = {
     assert.match(rz.text('pdd @ sym.go'), /eax = step \(/);
     rz.text('afn loc.imp.one @ 0x200');
     assert.match(rz.text('pdd @ sym.go'), /eax = one \(/);
+  },
+  // the script takes seconds for a large function.
+  'jsdec/stop'(rz) {
+    const block = [0x83, 0xf8, 0x05, 0x74, 0x02, 0x01, 0xd8];
+    rz.raw('/branches', [...Array(200).fill(block).flat(), 0xc3], 'x86', 64, '0');
+    rz.text('af');
+    const whole = rz.text('pdd');
+    assert.equal(whole.match(/if \(/g)?.length, 200);
+    let asked = 0;
+    rz.stop(() => ++asked > 2);
+    const stopped = rz.text('pdd');
+    rz.stop(undefined);
+    assert.ok(!stopped.includes('if ('), 'jsdec went on after the stop');
+    assert.equal(rz.text('pdd'), whole);
   },
 };
 

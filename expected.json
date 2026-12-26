@@ -688,6 +688,22 @@
    }
   }
  },
+ "A gadget reads nothing that an earlier one wrote while it was emulated": {
+  "owner": "emulated-writes",
+  "review": "0.11.0",
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "scene": {
+      "/Rg": "8aae2d20848ed3b913be44c68a78d2b6b8e6972b23bfcd4101c4ffc90608fd3d",
+      "/Rgj": "593b4496eb9668f436b14ff3b65693a8fa67fabdaf88c4dd5ba44eae5f108f22",
+      "/Rs 8": "90ed93b4fad1b67cd6ec72383f1344a747a5370f32b4c28e868518409f9a9715",
+      "/Rsj 8": "df5d481f01409c0e9700cbd8e68b782ada7b78aefd76177fa6f1fc79b0a83e01"
+     }
+    }
+   }
+  }
+ },
  "The analysis of WebAssembly leaves no hints of its own in the project": {
   "owner": "wasm-analysis-speedup",
   "review": "0.11.0",
