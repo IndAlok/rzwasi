@@ -1,0 +1,66 @@
+diff --git a/librz/include/rz_flirt.h b/librz/include/rz_flirt.h
+index 70fcce6a..44aa8d8e 100644
+--- a/librz/include/rz_flirt.h
++++ b/librz/include/rz_flirt.h
+@@ -156,11 +156,11 @@ typedef struct rz_flirt_tail_byte_t {
+ } RzFlirtTailByte;
+ 
+ typedef struct rz_flirt_function_t {
+-	char name[RZ_FLIRT_NAME_MAX];
+ 	ut32 offset; // function offset from the module start
+ 	bool negative_offset; // true if offset is negative, for referenced functions
+ 	bool is_local; // true if function is static
+ 	bool is_collision; // true if was an unresolved collision
++	char name[RZ_FLIRT_NAME_MAX]; // the readers only allocate what the name needs
+ } RzFlirtFunction;
+ 
+ typedef struct rz_flirt_module_t {
+diff --git a/librz/sign/flirt.c b/librz/sign/flirt.c
+index aaa59d3a..5b54a0c5 100644
+--- a/librz/sign/flirt.c
++++ b/librz/sign/flirt.c
+@@ -631,6 +631,12 @@ err_exit:
+ 	return false;
+ }
+ 
++/// Gives back the part of the name that is not used. A file can have 100,000 names.
++static RzFlirtFunction *function_shrink(RZ_OWN RzFlirtFunction *function) {
++	RzFlirtFunction *shrunk = realloc(function, offsetof(RzFlirtFunction, name) + strlen(function->name) + 1);
++	return shrunk ? shrunk : function;
++}
++
+ static ut8 read_module_referenced_functions(RzFlirtModule *module, ParseStatus *b) {
+ 	/* parses a module referenced functions */
+ 	/* returns false on parsing error */
+@@ -710,8 +716,8 @@ static ut8 read_module_referenced_functions(RzFlirtModule *module, ParseStatus *
+ 		} else {
+ 			ref_function->name[ref_function_name_length] = '\0';
+ 		}
+-		rz_list_append(module->referenced_functions, ref_function);
+ 		sig_dbg("dbg: (REF: %04X: %s)\n", ref_function->offset, ref_function->name);
++		rz_list_append(module->referenced_functions, function_shrink(ref_function));
+ 		ref_function = NULL;
+ 	}
+ 
+@@ -791,7 +797,7 @@ static ut8 read_module_public_functions(RzFlirtModule *module, ParseStatus *b, u
+ 
+ 		sig_dbg("dbg: %04X: %s \n", function->offset, function->name);
+ 		*flags = current_byte;
+-		rz_list_append(module->public_functions, function);
++		rz_list_append(module->public_functions, function_shrink(function));
+ 		function = NULL;
+ 	} while (*flags & IDASIG_PARSE_MORE_PUBLIC_NAMES);
+ 
+diff --git a/librz/sign/pat.c b/librz/sign/pat.c
+index acff5104..4a5e1aa8 100644
+--- a/librz/sign/pat.c
++++ b/librz/sign/pat.c
+@@ -289,7 +289,7 @@ static bool flirt_pat_parse_line(RzFlirtNode *root, RzStrBuf *sb, ut32 line_num,
+ 		}
+ 		len_tok = strlen(tmp_tok);
+ 
+-		RzFlirtFunction *function = RZ_NEW0(RzFlirtFunction);
++		RzFlirtFunction *function = calloc(1, offsetof(RzFlirtFunction, name) + RZ_MIN(len_tok, RZ_FLIRT_NAME_MAX - 1) + 1);
+ 		if (!function || !rz_list_append(to_append, function)) {
+ 			free(function);
+ 			RZ_LOG_ERROR("FLIRT: cannot allocate or append RzFlirtFunction\n");
