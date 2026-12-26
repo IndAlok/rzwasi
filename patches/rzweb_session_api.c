@@ -177,12 +177,19 @@ static void keep_io_settings(RzwebSession *session) {
 	rz_config_set_b(core->config, "cfg.debug", false);
 }
 
+// a `cmd.depth` below 1 refuses every later command, also the one that takes it back.
+static void keep_commands(RzCore *core) {
+	RzConsContext *context = core->cons->context;
+	context->cmd_depth = RZ_MAX(context->cmd_depth, 1);
+}
+
 // a bit rizin does not use. a new configuration comes without it.
 #define SETTINGS_DONE 0x10000
 
 // `oc` starts the core over and `e-` the settings, and then none of this is left.
 static void prepare_core(RzwebSession *session) {
 	RzCore *core = session->core;
+	keep_commands(core);
 	if (core->intr->cb_break != poll_break) {
 		core->intr->cb_break = poll_break;
 #ifdef RZWEB_ENABLE_JSDEC
@@ -339,6 +346,245 @@ static int open_file(RzwebSession *session, const char *file_path, int write_mod
 
 EMSCRIPTEN_KEEPALIVE int rzweb_open_file(int session_id, const char *file_path, int write_mode, int io_cache) {
 	return open_file(opening_session(session_id), file_path, write_mode, io_cache, UT64_MAX);
+}
+
+// the start options of the official program that reach into opening a file, one in each line: its letter and then its value.
+typedef struct start_options_t {
+	RzList /*<char *>*/ *lines;
+	const char *arch;
+	const char *bits;
+	const char *os;
+	const char *endian;
+	const char *seek;
+	ut64 base; ///< UT64_MAX keeps the base the file asks for
+	ut64 map;
+	int raw; ///< -n, or -nn when it is 2
+	int no_strings;
+	bool whole;
+	int perms;
+} StartOptions;
+
+static int refuse_option(RzwebSession *session, const char *line, const char *reason) {
+	char *message = rz_str_newf("-%c %s: %s", *line, line + 1, reason);
+	rzweb_fail(session, message ? message : reason);
+	free(message);
+	return 0;
+}
+
+static bool set_option(RzwebSession *session, const char *line, const char *name, const char *value) {
+	if (rz_config_node_get(session->core->config, name) && rz_config_set(session->core->config, name, value)) {
+		return true;
+	}
+	return refuse_option(session, line, "Rizin does not take this value");
+}
+
+static bool set_line(RzwebSession *session, const char *line) {
+	const char *is = strchr(line, '=');
+	char *name = is ? rz_str_ndup(line + 1, is - line - 1) : NULL;
+	const bool set = name ? set_option(session, line, name, is + 1) : refuse_option(session, line, "write it as name=value");
+	free(name);
+	return set;
+}
+
+// librz/main/rizin.c, the loop over the arguments.
+static bool read_options(RzwebSession *session, StartOptions *o) {
+	RzCore *core = session->core;
+	RzListIter *iter;
+	const char *line;
+	rz_list_foreach (o->lines, iter, line) {
+		const char *value = line + 1;
+		switch (*line) {
+		case '\0': break; // no options at all are one empty line
+		case 'a': o->arch = line; break;
+		case 'b': o->bits = line; break;
+		case 'k': o->os = line; break;
+		case 'E': o->endian = line; break;
+		case 's': o->seek = line; break;
+		case 'f': o->whole = true; break;
+		case 'z': o->no_strings++; break;
+		case 'u': rz_config_set_b(core->config, "bin.filter", false); break;
+		case 'X': rz_config_set_b(core->config, "bin.usextr", false); break;
+		case 'M': rz_config_set_b(core->config, "bin.demangle", false); break;
+		case 'e':
+			if (!set_line(session, line)) {
+				return false;
+			}
+			break;
+		case 'B':
+		case 'm':
+			if (!rz_num_math_ut64_checked(core->num, value, *line == 'B' ? &o->base : &o->map)) {
+				return refuse_option(session, line, "this is no address");
+			}
+			if (*line == 'm') {
+				o->seek = line;
+				rz_config_set_i(core->config, "file.offset", o->map);
+			}
+			break;
+		case 'n':
+			o->raw = RZ_MIN(o->raw + 1, 2);
+			rz_config_set_b(core->config, "file.info", false);
+			break;
+		case 'x':
+			o->perms &= ~RZ_PERM_X;
+			rz_config_set_b(core->config, "io.exec", false);
+			break;
+		case 'I':
+		case 'F':
+			break;
+		default:
+			return refuse_option(session, line, "unknown option");
+		}
+	}
+	rz_list_foreach (o->lines, iter, line) {
+		if (*line == 'I' && (!rz_file_exists(line + 1) || !rz_core_run_script(core, line + 1))) {
+			return refuse_option(session, line, "cannot run this script");
+		}
+	}
+	rz_list_foreach (o->lines, iter, line) {
+		if (*line == 'F') {
+			if (!ht_sp_find(core->bin->plugins, line + 1, NULL)) {
+				return refuse_option(session, line, "Rizin has no loader of this name");
+			}
+			rz_bin_force_plugin(core->bin, line + 1);
+		}
+	}
+	if (o->no_strings == 1) {
+		rz_config_set_b(core->config, "bin.strings", false);
+	}
+	return true;
+}
+
+// before the file is loaded and again after it, because a loader sets its own.
+static bool set_target(RzwebSession *session, const StartOptions *o) {
+	RzConfig *config = session->core->config;
+	if (o->arch) {
+		rz_config_set(config, "asm.arch", o->arch + 1);
+		if (strcmp(rz_config_get(config, "asm.arch"), o->arch + 1)) {
+			return refuse_option(session, o->arch, "Rizin has no processor of this name");
+		}
+	}
+	if (o->bits) {
+		rz_config_set(config, "asm.bits", o->bits + 1);
+		// rizin also takes 77 for a processor of 64, because one bit is the same.
+		const int bits = atoi(o->bits + 1);
+		if (bits < 1 || bits & (bits - 1) || rz_config_get_i(config, "asm.bits") != bits) {
+			return refuse_option(session, o->bits, "the processor does not have this size");
+		}
+	}
+	if (o->os && !set_option(session, o->os, "asm.os", o->os + 1)) {
+		return false;
+	}
+	if (o->endian) {
+		rz_config_set_b(config, "cfg.bigendian", !strcmp(o->endian + 1, "big"));
+	}
+	return true;
+}
+
+static bool set_again(RzwebSession *session, const StartOptions *o) {
+	RzListIter *iter;
+	const char *line;
+	rz_list_foreach (o->lines, iter, line) {
+		if (*line == 'e' && !set_line(session, line)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// librz/main/rizin.c from the first file argument to the last seek.
+static bool open_started(RzwebSession *session, const char *path, StartOptions *o) {
+	RzCore *core = session->core;
+	RzCoreFile *file = rz_core_file_open(core, path, o->perms, o->map);
+	RzIODesc *desc = file ? rz_io_desc_get(core->io, file->fd) : NULL;
+	if (!desc) {
+		return rzweb_fail(session, "Failed to open and load binary");
+	}
+	desc->perm |= o->perms & RZ_PERM_X;
+	if (!o->raw) {
+		rz_core_bin_load(core, desc->name, o->base);
+	} else {
+		RzIOMap *map = rz_io_map_new(core->io, desc->fd, o->perms, 0, o->map, rz_io_desc_size(desc));
+		// a write session looks for the maps of the file there.
+		if (!map || !rz_pvector_push(&file->maps, map)) {
+			return rzweb_fail(session, "-m: the file does not fit at this address");
+		}
+		if (o->raw == 2) {
+			rz_core_bin_load_structs(core, desc->name);
+		}
+	}
+	if (o->map && rz_config_get_b(core->config, "file.info")) {
+		RzIODesc *current = rz_io_desc_get(core->io, rz_io_fd_get_current(core->io));
+		if (current) {
+			RzBinOptions opt;
+			opt.sz = 1024 * 1024;
+			rz_core_bin_options_init(core, &opt, current->fd, o->map, 0);
+			rz_core_bin_apply_all_info(core, rz_bin_open_io(core->bin, &opt));
+		}
+	}
+	if (o->map) {
+		rz_core_seek(core, o->map, true);
+	}
+	if (!set_target(session, o) || !set_again(session, o)) {
+		return false;
+	}
+	RzBinObject *obj = rz_bin_cur_object(core->bin);
+	if (obj && !obj->regstate) {
+		const RzFlagItem *entry = rz_flag_get(core->flags, "entry0");
+		rz_core_seek(core, entry ? entry->offset : rz_bin_get_first_entrypoint(obj), true);
+	}
+	if (o->seek) {
+		ut64 seek;
+		if (!rz_num_math_ut64_checked(core->num, o->seek + 1, &seek)) {
+			return refuse_option(session, o->seek, "there is no such address or name in this file");
+		}
+		rz_core_seek(core, seek, true);
+	}
+	if (o->whole) {
+		rz_core_block_size(core, rz_io_desc_size(desc));
+	}
+	if (!set_again(session, o)) {
+		return false;
+	}
+	rz_flag_space_set(core->flags, NULL);
+	if (o->perms & RZ_PERM_W) {
+		void **it;
+		rz_pvector_foreach (rz_io_maps(core->io), it) {
+			((RzIOMap *)*it)->perm |= RZ_PERM_W;
+		}
+	}
+	rz_core_block_read(core);
+	return true;
+}
+
+// opens a file as the official program does with these options.
+EMSCRIPTEN_KEEPALIVE int rzweb_open_with(int session_id, const char *file_path, const char *options, int write_mode, int io_cache) {
+	RzwebSession *session = opening_session(session_id);
+	if (!session || !file_path || !*file_path || !options) {
+		return rzweb_fail(session, "Missing file path");
+	}
+	if (!rzweb_reset_core(session)) {
+		return 0;
+	}
+	session->io_cache = io_cache != 0;
+	RzConfig *config = session->core->config;
+	rz_config_set_b(config, "io.cache", write_mode && io_cache);
+	// the defaults of the linux x86-64 reference.
+	rz_config_set(config, "asm.arch", "x86");
+	rz_config_set_i(config, "asm.bits", 64);
+	rz_config_set(config, "asm.cpu", "x86");
+	char *text = rz_str_dup(options);
+	StartOptions o = {
+		.lines = text ? rz_str_split_list(text, "\n", 0) : NULL,
+		.base = UT64_MAX,
+		.perms = write_mode ? RZ_PERM_RWX : RZ_PERM_RX
+	};
+	const bool opened = o.lines && read_options(session, &o) && set_target(session, &o) && open_started(session, file_path, &o);
+	rz_list_free(o.lines);
+	free(text);
+	if (opened) {
+		rzweb_clear_error(session);
+	}
+	return opened;
 }
 
 // parse the entire literal. reject signed values, expressions and overflow.
@@ -650,7 +896,7 @@ static const char *status_message(RzCmdStatus status) {
 // mirror core_cmd_raw from rizin but preserve RzCmdStatus and the raw
 // byte length. the cap applies to the copy out of the console, not to rizin's
 // own working memory. the caller must decode at most min(size, max_bytes).
-EMSCRIPTEN_KEEPALIVE const unsigned char *rzweb_cmd_checked(int session_id, const char *command, int max_bytes) {
+static const unsigned char *run_command(int session_id, const char *command, int max_bytes, bool typed) {
 	RzwebSession *session = rzweb_get_session(session_id);
 	if (!session) {
 		return NULL;
@@ -665,7 +911,12 @@ EMSCRIPTEN_KEEPALIVE const unsigned char *rzweb_cmd_checked(int session_id, cons
 	RZ_FREE(session->logged_error);
 	rz_interrupt_set_breaked(core->intr, false);
 	rz_cons_push(core->cons);
-	RzCmdStatus status = rz_core_cmd_rzshell(core, command, 0);
+	RzCmdStatus last_status = core->last_cmd_status;
+	RzCmdStatus status = rz_core_cmd_rzshell(core, command, typed);
+	if (!typed) {
+		// `_s` tells of the last command that was asked for
+		core->last_cmd_status = last_status;
+	}
 	char *warning;
 	while ((warning = rz_list_pop_head(core->warnings_after))) {
 		RZ_LOG_WARN("%s", warning);
@@ -682,6 +933,13 @@ EMSCRIPTEN_KEEPALIVE const unsigned char *rzweb_cmd_checked(int session_id, cons
 		}
 		output[count] = 0;
 	}
+	RzConsContext *context = core->cons->context;
+	if (typed && size > 0 && size <= max_bytes && context->lastEnabled) {
+		// the console keeps it for `_` when it prints, and nothing is printed here
+		free(context->lastOutput);
+		context->lastOutput = rz_str_newlen(buffer, size);
+		context->lastLength = context->lastOutput ? size : 0;
+	}
 	rz_cons_pop(core->cons);
 	rz_cons_echo(core->cons, NULL);
 	prepare_core(session);
@@ -697,12 +955,16 @@ EMSCRIPTEN_KEEPALIVE const unsigned char *rzweb_cmd_checked(int session_id, cons
 	return (const unsigned char *)output;
 }
 
+EMSCRIPTEN_KEEPALIVE const unsigned char *rzweb_cmd_checked(int session_id, const char *command, int max_bytes) {
+	return run_command(session_id, command, max_bytes, true);
+}
+
 // decoding an address with a bits or architecture hint switches the whole session to it, and the views need
 // virtual addresses. run a read without leaving either behind.
 EMSCRIPTEN_KEEPALIVE const unsigned char *rzweb_query(int session_id, const char *command, int max_bytes) {
 	RzwebSession *session = rzweb_get_session(session_id);
 	if (!session || !session->core) {
-		return rzweb_cmd_checked(session_id, command, max_bytes);
+		return run_command(session_id, command, max_bytes, false);
 	}
 	RzConfig *config = session->core->config;
 	const ut64 bits = rz_config_get_i(config, "asm.bits");
@@ -711,7 +973,7 @@ EMSCRIPTEN_KEEPALIVE const unsigned char *rzweb_query(int session_id, const char
 	if (!va) {
 		rz_config_set_b(config, "io.va", true);
 	}
-	const unsigned char *output = rzweb_cmd_checked(session_id, command, max_bytes);
+	const unsigned char *output = run_command(session_id, command, max_bytes, false);
 	if (arch && strcmp(arch, rz_config_get(config, "asm.arch"))) {
 		rz_config_set(config, "asm.arch", arch);
 	}
@@ -742,7 +1004,8 @@ EMSCRIPTEN_KEEPALIVE const char *rzweb_cmd(int session_id, const char *command) 
 }
 
 EMSCRIPTEN_KEEPALIVE const char *rzweb_get_seek(int session_id) {
-	return rzweb_cmd(session_id, "s");
+	const unsigned char *seek = run_command(session_id, "s", INT_MAX, false);
+	return seek ? (const char *)seek : "";
 }
 
 EMSCRIPTEN_KEEPALIVE const char *rzweb_autocomplete(int session_id, const char *input, int cursor_pos, int max_results) {
@@ -861,6 +1124,7 @@ static int rzweb_read_project(RzwebSession *session, const char *path, bool load
 	}
 	RzProjectErr err = rz_project_load_file(session->core, path, load_bin_io, info);
 	keep_io_settings(session);
+	keep_commands(session->core);
 	if (err != RZ_PROJECT_ERR_SUCCESS) {
 		const char *detail = rz_list_first_val(info);
 		const char *reason = rz_project_err_message(err);

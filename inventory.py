@@ -3,6 +3,7 @@ native release.
 """
 import argparse
 from collections import Counter, defaultdict
+from contextlib import redirect_stdout
 import json
 from pathlib import Path
 import re
@@ -139,19 +140,22 @@ def classify(key, wasm, native, checks):
         return 'unsupported', HOST
     if kind == 'command' and CONNECTIONS.fullmatch(name):
         return 'unsupported', NETWORK
+    if (kind, name) == ('plugin.io', 'debug'):
+        return 'unsupported', 'It attaches to a program that runs, which a browser cannot do'
     if kind == 'architecture' and name in OUTSIDE:
         return 'unsupported', 'It starts an assembler of the computer, which a browser cannot do'
     if refusal := next((check['reason'] for check in by['unavailable'] if 'reason' in check), None):
         return 'unsupported', refusal
     if native is None:
         return 'unverified', 'No corresponding declaration in the native reference'
-    if native != wasm:
-        return 'partial', 'The declaration differs from native'
+    differs = ['The declaration differs from native'] if native != wasm else []
     if by['expected']:
         reasons = defaultdict(list)
         for check in by['expected']:
             reasons[check['reason']].append(check['fixture'])
-        return 'partial', 'Differs on purpose. ' + '. '.join(f'{reason} ({listed(names)})' for reason, names in reasons.items())
+        return 'partial', '. '.join([*differs, 'Differs on purpose'] + [f'{reason} ({listed(names)})' for reason, names in reasons.items()])
+    if differs:
+        return 'partial', differs[0]
     if by['equal'] and kind == 'setting':
         changed = any('changed' in check['stage'] for check in by['equal'])
         return 'verified', 'The first value' + (' and a changed one match' if changed else ' matches') + ' native'
@@ -240,11 +244,13 @@ def records(wasm, native, proofs, manifest, build, functions):
 
 def assign(rows):
     """who looks after each item, and the Rizin version at which one that is not verified has to be looked at again."""
+    # what has no entry is looked at with the entries that come up last.
+    last = max((entry['review'] for entry in REGISTER.values()), key=number)
     for row in rows.values():
         entries = [REGISTER[reason] for reason in dict.fromkeys(check['reason'] for check in row.get('checks', []) if check.get('reason') in REGISTER)]
         row['owner'] = ', '.join(dict.fromkeys(entry['owner'] for entry in entries)) or ('browser' if row['status'] == 'unsupported' else 'rzwasi')
         if row['status'] != 'verified':
-            row['review'] = min((entry['review'] for entry in entries), key=number, default='0.10.0')
+            row['review'] = min((entry['review'] for entry in entries), key=number, default=last)
 
 
 def differences(previous, rows):
@@ -304,7 +310,9 @@ def coverage(rows):
 def collect(directory, native, folder, reports, previous=None):
     engines = Engines(native, directory)
     manifest, build = engines.manifest, engines.build
-    verify(lambda name: (directory / name).read_bytes(), native.parent.parent / 'share/rizin')
+    # what is printed here is the difference to the last release.
+    with redirect_stdout(sys.stderr):
+        verify(lambda name: (directory / name).read_bytes(), native.parent.parent / 'share/rizin')
     fixtures = {f.name: digest(f.read_bytes()) for f in sorted(folder.iterdir()) if f.is_file()}
     functions = manifest['sessionAbi']['functions']
     sample = folder / 'tiny'
