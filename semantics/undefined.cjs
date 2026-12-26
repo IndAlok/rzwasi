@@ -1,0 +1,139 @@
+// what the makers of the processors leave open. such bits are not compared.
+const { nameOf } = require('./forms.cjs');
+
+const pick = (...names) => Object.fromEntries(names.map((name) => [name, 1n]));
+const whole = -1n;
+const upper = 0xffffffff00000000n;
+const arithmetic = ['cf', 'pf', 'af', 'zf', 'sf', 'of'];
+
+function undefinedOnX86(record, values, bytes, answer) {
+  const { opex: { operands = [] } = {} } = record;
+  const name = nameOf(record).split(' ').pop();
+  // a repeated comparison leaves the flags of the round that ends it. the other side stops after each round and shows them only then.
+  if (/^rep/.test(nameOf(record)) && /^(?:cmps|scas)/.test(name) && (answer.values.rip ?? answer.values.eip) === (values.rip ?? values.eip)) return pick(...arithmetic);
+  // with addresses of 32 bits and nothing left to do some processors write the upper half of the registers and some don't.
+  if (/^rep/.test(nameOf(record)) && values.rcx !== undefined && /^(?:..)*?67/.test(bytes) && !(values.rcx & 0xffffffffn)) return { rcx: upper, rsi: upper, rdi: upper };
+  const width = operands[0]?.nbits;
+  if (/^(?:and|or|xor|test)$/.test(name)) return pick('af');
+  if (/^i?mul$/.test(name)) return pick('sf', 'zf', 'af', 'pf');
+  if (/^i?div$/.test(name)) return pick(...arithmetic);
+  if (/^(?:s[ah][lr]|sh[lr]d|ro[lr]|rc[lr])$/.test(name)) {
+    const last = operands[operands.length - 1];
+    const by = last.type === 'imm' ? BigInt(String(last.value)) : operands.length === 1 ? 1n : (values.rcx ?? values.ecx);
+    const count = Number(by & (width === 64 ? 63n : 31n));
+    if (!count) return {};
+    const open = /^s/.test(name) ? ['af'] : [];
+    if (count > 1) open.push('of');
+    if (/^s[ah][lr]$/.test(name) && name !== 'sar' && count >= width) open.push('cf');
+    const free = pick(...open);
+    // more places than the operand has.
+    if (/d$/.test(name) && count > width) return { ...pick(...arithmetic), ...holder(operands[0], values), memory: whole };
+    return free;
+  }
+  // the model keeps no flags for exceptions and none for the direction of rounding. what is above the stack is empty.
+  if (/^f/.test(name)) return { swd: 0x82ffn, ...!/(?:p|pop)$/.test(name) || name === 'fnop' ? {} : { st7: whole, ...name === 'fcompp' ? { st6: whole } : {} } };
+  if (/^bs[fr]$/.test(name)) return pick('cf', 'of', 'sf', 'af', 'pf');
+  if (/^bt[crs]?$/.test(name)) return pick('of', 'sf', 'af', 'pf');
+  // the processor runs with interrupts and stops after each instruction.
+  if (/^pushf/.test(name)) return { memory: whole };
+  if (/^aa[md]$/.test(name)) return pick('cf', 'of', 'af');
+  if (/^aa[as]$/.test(name)) return pick('of', 'sf', 'zf', 'pf');
+  if (/^da[as]$/.test(name)) return pick('of');
+  return {};
+}
+
+function undefinedOnPpc({ bits, big }, record, bytes) {
+  const name = record.mnemonic;
+  // the emulator has not every bit of msr, and changes me and le where the manual keeps them.
+  const free = { msr: ~0xe932n };
+  // the upper half, and what is compared of the whole register.
+  if (bits === 64 && /^(?:divwu?|mulhwu?)\.?$/.test(name)) {
+    const code = Buffer.from(bytes, 'hex');
+    free['r' + ((big ? code.readUInt32BE() : code.readUInt32LE()) >>> 21 & 31)] = 0xffffffff00000000n;
+    if (name.endsWith('.')) free.cr0 = 14n;
+  }
+  return free;
+}
+
+function undefinedOnMips({ bits }, { mnemonic, opex: { operands = [] } = {} }) {
+  const free = { fcsr: ~0xfe800003n };
+  // bovc zero, zero: the emulator writes ra as if it were beqzalc, the manual has no link there.
+  if (mnemonic === 'bovc') free.ra = whole;
+  // an odd address is code of mips16, the machine stops there.
+  if (/^jal?r/.test(mnemonic)) free.pc = 1n;
+  // the upper half of a register that gets a single number or a word.
+  const [to] = operands;
+  if (/\.[sw]$|^(?:lwc1|mtc1)$/.test(mnemonic)) for (const { type, value } of mnemonic === 'mtc1' ? operands.slice(1) : [to]) if (type === 'reg') free[value] = 0xffffffff00000000n;
+  return free;
+}
+
+// the whole register that an operand is part of.
+function holder({ type, value }, values) {
+  if (type !== 'reg') return {};
+  const letters = String(value).replace(/^[er]/, '').replace(/[bwdlh]$/, '').replace(/x$/, '');
+  return Object.fromEntries(Object.keys(values).filter((name) => name.replace(/^[er]/, '').replace(/x$/, '') === letters).map((name) => [name, whole]));
+}
+
+function undefinedAfter(target, record, values, bytes, answer) {
+  if (target.arch === 'x86') return undefinedOnX86(record, values, bytes, answer);
+  // the flags for exceptions of floating point numbers are not kept, instructions that read them have no model.
+  if (target.arch === 'mips') return undefinedOnMips(target, record);
+  if (target.arch === 'ppc') return undefinedOnPpc(target, record, bytes);
+  if (target.arch === 'arm' && target.bits < 64) return { fpscr: 0xfffffffn };
+  // both are even, the simulator keeps the lowest bit. a sum of digits that are none is open, so is its overflow.
+  if (target.arch === 'msp430') return { pc: 1n, sp: 1n, ...(/^dad/.test(record.mnemonic) ? { sr: 0x100n } : {}) };
+  return {};
+}
+
+// what atomic and exclusive accesses want as address, in bytes.
+function sizeOfAtomic(record) {
+  const name = nameOf(record).split(' ').pop();
+  const [, small] = /^(?:ldr|lda|str|stl)ex([bhd]?)$/.exec(name) ?? [];
+  if (small !== undefined) return { b: 1, h: 2, d: 8 }[small] ?? 4;
+  if (!/^(?:lda?x|stl?x|cas|swp|ld(?:add|clr|eor|set|[su](?:max|min)))/.test(name)) return 0;
+  const one = name.endsWith('b') ? 1 : name.endsWith('h') ? 2 : /\bw\w+, \[/.test(record.disasm) ? 4 : 8;
+  return /xp$|^casp/.test(name) ? 2 * one : one;
+}
+
+// the emulator reads floating point numbers from any address, the manual wants four bytes or what the instruction names.
+function unaligned(record, values) {
+  const { disasm, mnemonic } = record;
+  const size = sizeOfAtomic(record);
+  if (size) {
+    const base = /\[(\w+)/.exec(disasm)[1], name = { sb: 'r9', sl: 'r10', ip: 'r12' }[base] ?? base;
+    const value = values[name] ?? values[{ fp: 'x29', lr: 'x30' }[base]] ?? values[{ fp: 'r11' }[base]];
+    return (value & BigInt(size - 1)) !== 0n;
+  }
+  const [, base, bits] = /\[(\w+)(?::(\d+))?/.exec(disasm) ?? [, /^vp/.test(mnemonic) ? 'sp' : /^\S+ (\w+)/.exec(disasm)?.[1]];
+  const name = { sb: 'r9', sl: 'r10', fp: 'r11', ip: 'r12' }[base] ?? base;
+  return /^v/.test(mnemonic) && (values[name] & BigInt((bits ?? 32) / 8 - 1)) !== 0n;
+}
+
+// whether an instruction of the msp430 reads or writes a word at an odd address.
+function oddWord(bytes, values) {
+  const words = [...Buffer.from(bytes, 'hex').reduce((all, byte, at) => all.set(at >> 1, (all.get(at >> 1) ?? 0) | byte << 8 * (at & 1)), new Map()).values()];
+  const [word] = words, odd = [];
+  let next = 1;
+  const pc = () => 0x1000 + 2 * next;
+  const value = (register) => Number(values[register === 1 ? 'sp' : `r${register}`]);
+  const indexed = (register) => { const from = register === 0 ? pc() : register === 2 ? 0 : value(register); return from + words[next++]; };
+  const source = (mode, register) => {
+    if (!mode || register === 3 || (register === 2 && mode > 1)) return;
+    if (register === 0 && mode === 3) next++;
+    else odd.push(mode === 1 ? indexed(register) : register === 0 ? pc() : value(register));
+  };
+  if (word & 0x40) return false;
+  source(word >> 4 & 3, word >= 0x4000 ? word >> 8 & 15 : word & 15);
+  if (word >= 0x4000 && word & 0x80) odd.push(indexed(word & 15));
+  return odd.some((address) => address & 1);
+}
+
+// a division that has no result for the maker: the machine is right when it stops.
+function mayStop(target, record, values, reason, bytes) {
+  if (reason === 'unaligned') return target.arch === 'msp430' ? oddWord(bytes, values) : unaligned(record, values);
+  if (!/div|mod|rem/.test(record.mnemonic)) return false;
+  const signs = Object.values(values).some((value) => /^f+$/.test(value.toString(16)) && value > 1n);
+  return signs || Object.values(values).includes(0n);
+}
+
+module.exports = { undefinedAfter, mayStop };
