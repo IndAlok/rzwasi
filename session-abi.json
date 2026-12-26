@@ -50,6 +50,31 @@
         ]
       ]
     },
+    "rzweb_open_with": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "file_path",
+          "utf8"
+        ],
+        [
+          "options",
+          "utf8"
+        ],
+        [
+          "write_mode",
+          "i32"
+        ],
+        [
+          "io_cache",
+          "i32"
+        ]
+      ]
+    },
     "rzweb_open_raw": {
       "result": "i32",
       "parameters": [
@@ -384,7 +409,7 @@
     "pointers": "A returned pointer belongs to the session. It is valid until the next call of any function with that session. Copy the data before, and never free it.",
     "memory": "Memory grows during a call. Read `HEAPU8` again after each one.",
     "handles": "One live core per module. A closed or unknown handle makes a call return 0, an empty text or a null pointer.",
-    "reset": "`open_file`, `open_raw`, `open_raw64` and `load_project` start a new core under the same handle. Names, flags, analysis and settings of the old one are gone.",
+    "reset": "`open_file`, `open_with`, `open_raw`, `open_raw64` and `load_project` start a new core under the same handle. Names, flags, analysis and settings of the old one are gone.",
     "exceptions": "After an exception from any call the module is not usable. Load a new one. An allocation below 1 GiB that fails ends with an \"out of memory\" exception.",
     "functions": {
       "rzweb_create_session": {
@@ -406,6 +431,11 @@
         "since": 1,
         "returns": "1 or 0",
         "about": "Opens a path of MEMFS and detects its format. It resets the core."
+      },
+      "rzweb_open_with": {
+        "since": 2,
+        "returns": "1 or 0",
+        "about": "Opens a file as the official program does with these options, one in each line, the letter and then the value: `aarm`, `ebin.strings=false`, `n`. It knows `a b B e E f F I k m M n s u x X z`. A value that Rizin does not take is refused with the name of its option."
       },
       "rzweb_open_raw": {
         "since": 2,
