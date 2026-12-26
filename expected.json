@@ -829,6 +829,11 @@
    }
   }
  },
+ "Opening a project keeps the types of c++": {
+  "owner": "project-types",
+  "review": "0.11.0",
+  "answers": {}
+ },
  "Opening a project keeps unknown return types and debug information": {
   "owner": "project-types",
   "review": "0.11.0",

@@ -308,7 +308,7 @@ the resource check requires the same filenames and bytes under arch, asm, cons, 
 
 `fixtures.py` makes small programs, objects and data files. some are written byte by byte and are the same everywhere. the others depend on a compiler, so the manifest records the versions that made them.
 
-`python3 programs.py DIR` builds the samples that the tests of RzWeb share: C++ classes and templates, C data layouts, variables with debug information and a Windows program with version strings. a project of the C++ samples is not compared, because the pinned release ends or loses their types when it opens one.
+`python3 programs.py DIR` builds the samples that the tests of RzWeb share: C++ classes and templates, C data layouts, variables with debug information and a Windows program with version strings. the pinned release loses types of C++ when it opens a project, and ends at `aflj` on `templates`. there each record has to be what it showed before saving or after opening, and the saved project has to come back unchanged.
 
 the manifest has the source, the license and the facts of each sample. the facts are the architecture, bits, byte order, entry and function names that the source states. they are written down in `fixtures.py` before an engine reads the file.
 
@@ -319,7 +319,7 @@ every answer is compared byte for byte with the one of the official program. `--
 | `reports` | the packaged program (`matrix`), a browser session (`session`) and the native adapter (`adapter`). they answer the same reports as text and JSON on opening, after `aa`, `aaa`, `aaaa` and another `aaa`, with searches, charts and every function. on some files also what an analysis says while it runs (`progress`), and for one WebAssembly file whether the browser finds the functions and instructions that were written into it (`known`) |
 | `facts` | the stated facts against each engine, because both can agree on something wrong. it runs with `reports` |
 | `targets` | random bytes, decoded for every architecture, width, byte order and processor. it runs with `reports` |
-| `plugins` | every hash on five ranges, every cipher and encoding with a key, both ways, known, long and broken names for every demangler, and every parser of pseudo code on random bytes and on the first functions of each sample. every way to open a source (`ihex://`, `zip://` and the others) is read, changed and read again, and the ones that need a network or a process have to refuse. it runs with `reports`. `plugins.py` has the questions, and `facts` compares each engine with the examples of the standards and with the checksums of python |
+| `plugins` | every hash on five ranges, every cipher and encoding with a key, both ways, known, long and broken names for every demangler, and every parser of pseudo code on random bytes and on the first functions of each sample. every assembler gets the instructions that its disassembler reads from random bytes. every way to open a source (`ihex://`, `zip://` and the others) is read, changed and read again, and the ones that need a network or a process have to refuse. it runs with `reports`. `plugins.py` has the questions, and `facts` compares each engine with the examples of the standards and with the checksums of python |
 | `edits` | names, comments, flags, marks, types, hints, variables and references set by hand, the reports that show them, the saved project and the same reports after loading it |
 | `resume` | a project saved after `aa`, loaded again and analyzed further |
 | `debug` | debug information with full source paths, of a file opened at another base, and after a command that crashes the pinned release |
@@ -377,6 +377,18 @@ RZWEB_PATCHED="$PWD/patched" ./test-profile.sh "$native_bin/rizin" dist reports
 ```
 
 `compare.py --patched` and `commands.py --patched` take `patched/bin/rizin` instead of the official program and expect no recorded answers. name the suites with `--suite`, as `test-profile.sh` does, because `kinds` has rows of its own file. `matrix.py --patched` reads their rows and fills the column `cause` of `differences.csv`. it fails when a cause is not the `owner` in `expected.json`, or when the patches change an answer natively that the package has like the release.
+
+### Damaged files and senseless input
+
+`fuzz/all.sh` builds the patched sources with the address sanitizer of clang and libfuzzer, then changes small files and texts for each reader of the engine: file formats, pdb, projects, signatures, magic files, certificates, packed data, names, regular expressions, databases, c types, esil, instructions of every processor, `pf` formats and command lines. it needs a linux without anything of value, because the readers get random commands.
+
+```sh
+OUT=$PWD/out RZWEB_FIXTURES=$PWD/fixtures RZWEB_CONTAINERS=$PWD/containers fuzz/all.sh 3600 bin pdb
+```
+
+`out/report.txt` has the faults by their place in the sources, each with its smallest input in `out/<reader>`. with `COVER=1`, `coverage.txt` says how much of each source file the inputs reach. the inputs of `fuzz/found` once ended an engine and run first. [this workflow](.github/workflows/fuzz.yml) does it every week and starts from the inputs of the week before.
+
+`fuzz/asked.sh` asks the package and native Rizin for the same sessions: `commands` gives senseless arguments to every command, `orders` mixes them, every other time in a file opened for writing, and `options` starts the packaged programs with random options. it reports a session that ended, a command that did not stop, a second answer that differs from the first and an answer that differs from the native one.
 
 ### The package without its databases
 

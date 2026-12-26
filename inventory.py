@@ -12,6 +12,7 @@ from commands import SKIPPED, with_plain_names
 from compare import REGISTER, Engines, architecture_records, digest
 from kinds import READERS
 from matrix import load, number
+from plugins import OUTSIDE
 import released
 from scenes import silent
 from verify_runtime import TOOLS, verify
@@ -66,6 +67,8 @@ def subject(suite, cmd, row, sample=None):
         return 'abi/rzweb_autocomplete'
     if suite == 'targets':
         return 'architecture/' + cmd.split()[0]
+    if suite == 'plugins' and cmd.startswith('assembler '):
+        return 'architecture/' + cmd.split()[1]
     if suite == 'plugins':
         return 'plugin.' + '/'.join(cmd.split()[:2])
     if suite in ('program', 'opened'):
@@ -131,6 +134,8 @@ def classify(key, wasm, native, checks):
         return 'unsupported', 'Absent from the compiled browser profile'
     if kind in ('plugin.debugger', 'plugin.language') or name in ('!', '!!', 'L', 'L-') and kind == 'command':
         return 'unsupported', HOST
+    if kind == 'architecture' and name in OUTSIDE:
+        return 'unsupported', 'It starts an assembler of the computer, which a browser cannot do'
     if refusal := next((check['reason'] for check in by['unavailable'] if 'reason' in check), None):
         return 'unsupported', refusal
     if native is None:
@@ -146,8 +151,11 @@ def classify(key, wasm, native, checks):
         changed = any('changed' in check['stage'] for check in by['equal'])
         return 'verified', 'The first value' + (' and a changed one match' if changed else ' matches') + ' native'
     if by['equal'] and kind == 'architecture':
-        forms = listed(check['command'].split(' ', 1)[1] for check in by['equal'])
-        return 'verified', f"Random bytes are decoded as in native in {len(by['equal'])} combinations of bits, byte order and processor: {forms}"
+        written, read = ([check['command'].split(name + ' ', 1)[1] for check in by['equal'] if check['command'].startswith('assembler ') is side]
+                         for side in (True, False))
+        said = [f'Random bytes are decoded as in native in {len(read)} combinations of bits, byte order and processor: {listed(read)}'] if read else []
+        said += [f'Its instructions are assembled as in native with bits and byte order {listed(written)}'] if written else []
+        return 'verified', '. '.join(said)
     if by['equal'] and kind == 'plugin.binary':
         return 'verified', f"Opens {listed(check['fixture'] for check in by['equal'])} and says the same as native: {listed(check['command'] for check in by['equal'])}"
     if by['equal']:
@@ -159,10 +167,6 @@ def classify(key, wasm, native, checks):
         return 'unverified', reason
     if by['unavailable']:
         return 'unverified', 'No example prints or changes anything in either engine'
-    if kind == 'setting':
-        return 'unverified', 'Settings about the host, processes, commands to run and the decompiler are not compared'
-    if kind == 'architecture' and 'd' not in wasm['features']:
-        return 'unverified', 'It only assembles, and no assembler is compared'
     if kind == 'command' and (skipped := next((why for why, pattern in SKIPPED.items() if re.match(pattern, name)), None)):
         return 'unverified', 'Not compared: ' + skipped
     return 'unverified', 'Matching declarations alone do not test behavior'

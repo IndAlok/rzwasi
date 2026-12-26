@@ -69,12 +69,8 @@ FUNCTION = ['afi', 'afij', 'afb', 'afbj', 'afvl', 'afvlj', 'afx', 'afxj', 'agf',
 REGISTER = json.loads((HERE / 'expected.json').read_text())
 # settings that differ on purpose: the value in the browser and the reason.
 SETTINGS = {name: (value, reason) for reason, entry in REGISTER.items() for name, value in entry.get('settings', {}).items()}
-# host settings are left out: processes, command hooks, environment and paths.
-READ_GROUPS = ('analysis', 'asm', 'bin', 'elf', 'graph', 'hex', 'str', 'zoom', 'diff', 'time', 'io', 'scr',
-               'search', 'stack', 'emu', 'esil', 'rzil')
-READ_KEYS = ('cfg.bigendian', 'cfg.seek.histsize', 'cfg.seek.silent', 'cfg.wseek', 'cfg.fortunes',
-             'file.info', 'file.loadalign', 'file.offset', 'file.openmany', 'file.type',
-             'prj.compress', 'log.colors', 'log.events', 'log.level', 'log.show.sources')
+# these are only read. a change would reach the host, run commands between the questions or keep the answers of the session.
+READ_ONLY = re.compile(r'(cmd|dir|http)[.]|(cfg[.](debug|editor|plugins|user)|dbg[.]backend|file[.](last)?path|log[.]file|prj[.]file)$')
 
 # the settings of the optional decompiler, which the official program does not have.
 JSDEC = ''.join(f'jsdec.{setting}\n' for setting in ('asm=false', 'blocks=false', 'casts=false', 'debug=false', 'highlight=false',
@@ -180,6 +176,18 @@ class Engines:
         if len(answers) != len(commands):
             raise ValueError(f'The native release stopped at {commands[len(answers)]!r} on {sample}')
         return answers
+
+    def fatal(self, sample, prepared, commands):
+        """the commands that end the official program after the prepared ones."""
+        lost = []
+        while True:
+            asked = [cmd for cmd in commands if cmd not in lost]
+            answers = self.split([*self.native, self.rizin], sample, [*prepared, *asked])
+            if len(answers) == len(prepared) + len(asked):
+                return lost
+            if len(answers) < len(prepared):
+                raise ValueError(f'The native release stopped at {prepared[len(answers)]!r} on {sample}')
+            lost.append(asked[len(answers) - len(prepared)])
 
     def program(self, sample, commands, options=(), messages=False):
         """the packaged program, which sees the file as /input/0."""
@@ -548,11 +556,41 @@ def renamed(name, signature, steps, official, project):
     return shown, {key: (answer, 'A renamed function keeps the signature from its debug information') for key, answer in known.items()}
 
 
+def wide(text):
+    size = b'"type":"hue_e","kind":"enum","size":%d'
+    return text.replace(size % 32, size % 64)
+
+
 def widened(steps, official):
     """hue_e has a value that needs 64 bits. the pinned release counts 32 for every enum."""
-    size = b'"type":"hue_e","kind":"enum","size":%d'
-    return {step[:2]: (written([theirs.text.replace(size % 32, size % 64)]), 'An enum with a value above 32 bits has 64')
-            for step, theirs in zip(steps, official) if size % 32 in theirs.text}
+    return {step[:2]: (written([wide(theirs.text)]), 'An enum with a value above 32 bits has 64')
+            for step, theirs in zip(steps, official) if wide(theirs.text) != theirs.text}
+
+
+# opening a project loses these in the pinned release: const of an argument, types whose names hold commas, sizes of classes.
+CPLUSPLUS = ('classes', 'templates')
+
+
+def with_members(project):
+    """a project of the native program with what it changes in the types of c++: a dot in the name of a member, and that a
+    function in a member takes any arguments."""
+    project = re.sub(r'(?m)^(struct\.(.+)\._vptr)_(?=\2=)', r'\1.', project)
+    for name in set(re.findall(r'(?m)^struct\..*\(\*+(\w+)\)\(\.\.\.\)', project)):
+        project = re.sub(rf'(?m)^func\.{name}\.ret=.*\n', lambda line: f'{line[0]}func.{name}.variadic=true\n', project)
+    return project
+
+
+def as_saved(steps, reopened, shown, browser):
+    """lists of a c++ program in which each record is the one that the official program shows after opening the project, or the
+    one it showed before saving."""
+    found = {}
+    for step, theirs, before, mine in zip(steps, reopened, shown, browser):
+        if theirs.text == mine.text or not mine.text.startswith(b'['):
+            continue
+        after, first, own = (json.loads(wide(answer.text)) for answer in (theirs, before, mine))
+        if len(own) == max(len(after), len(first)) and all(record in after or record in first for record in own):
+            found[step[:2]] = (written([mine.text]), 'Opening a project keeps the types of c++')
+    return found
 
 
 def through_project(engines, suite, sample, before, after, recorded, marks=[], debugged=None):
@@ -568,6 +606,9 @@ def through_project(engines, suite, sample, before, after, recorded, marks=[], d
 
         shown = official = engines.official(sample, [*first, f'Ps {path}', 'tfj', *second])
         native = whole(engines, path.read_text(errors='replace'), official.pop(len(first) + 1).text)
+        cplusplus, lost = sample.name in CPLUSPLUS, []
+        if cplusplus and not engines.patched:
+            native = with_members(native)
         if debugged:
             shown, known = renamed(*debugged, before, official, native)
             recorded = {**accepted(engines, known), **recorded}
@@ -582,30 +623,41 @@ def through_project(engines, suite, sample, before, after, recorded, marks=[], d
         if refused := engines.refusal(sample, path):
             row = dict(suite=suite, stage='restored', cmd='Poo', status='different', first=['refused', refused.decode(), None], answer=written([refused]))
             yield settle(row, *recorded.get(('restored', 'Poo'), (None, None)))
-            # what it showed before it saved is the reference then.
-            theirs = engines.with_status(shown[:len(first)] + shown[len(first) + 1:], sample, [*first, *second])[len(first):]
-            native = re.sub('(?m)^(?=rap\\.loop=)', f'prj.file={path}\n', native)
-            official = theirs
+            # what it had before it saved is the reference then.
+            theirs = official = engines.with_status(shown[:len(first)] + shown[len(first) + 1:], sample, [*first, *second])[len(first):]
         else:
             # the project brings the setting of the browser along.
-            _, _, types, _, *official = engines.official(sample, [f'Poo {path}', f'Ps {again}', 'tfj', 'e flirt.sigdb.load.system=false', *second])
+            prepared = [f'Poo {path}', f'Ps {again}', 'tfj', 'e flirt.sigdb.load.system=false']
+            if cplusplus and not engines.patched:
+                lost = engines.fatal(sample, prepared, second)
+            asked = [cmd for cmd in second if cmd not in lost]
+            _, _, types, _, *official = engines.official(sample, [*prepared, *asked])
+            theirs = engines.with_status(official, sample, asked, '--resume', path)
+            if lost:
+                row = dict(suite=suite, stage='restored', cmd='Poo', status='different', first=['engine', 'stopped at ' + ', '.join(lost)], answer=written([b'']))
+                yield settle(row, row['answer'], 'The pinned release crashes')
+            for cmd in lost:
+                at = second.index(cmd)
+                before_it = shown[:len(first)] + [shown[len(first) + 1 + at]]
+                theirs[at:at] = engines.with_status(before_it, sample, [*first, cmd])[-1:]
+            official = theirs
+        if refused or cplusplus:
+            native = re.sub(r'(?m)^(?=rap\.loop=)', f'prj.file={path}\n', native)
+        else:
             native = re.sub(rf'(?m)^func\.({names})\.ret=void\n', '', whole(engines, again.read_text(errors='replace'), types.text))
-            theirs = engines.with_status(official, sample, second, '--resume', path)
         browser = engines.browser(sample, [f'@restore {path}', f'@project {again}', *second])[1:]
         if browser:
             yield saved('restored', native, browser.pop(0), variadic(path.read_text(errors='replace')))
         kept = opened(names, after, official, shown[len(first) + 1:], browser)
-        yield from rows(suite, after, theirs, browser, {**accepted(engines, {**kept, **widened(after, official)}), **recorded})
+        yield from rows(suite, after, theirs, browser, {**accepted(engines, {**kept, **widened(after, official), **(as_saved(after, official, shown[len(first) + 1:], browser) if cplusplus else {})}), **recorded})
 
 
-# opening a project of these ends the release or loses the types of c++. the rows of OWN and test-patches.cjs check what the browser does.
-CPLUSPLUS = ('classes', 'templates')
 
 
 def edits(engines, sample, recorded):
     """names, comments, flags, marks, types, hints, variables and references set by hand, saved and opened again."""
     functions = json.loads(engines.official(sample, ['aaa', 'aflj'])[1].text or '[]')
-    if not functions or sample.name in (*TEXTS, *CPLUSPLUS):
+    if not functions or sample.name in TEXTS:
         return
     # the first function with variables, if there is one.
     variables = lambda f: [v['name'] for v in f.get('stackvars', []) + f.get('regvars', [])]
@@ -628,7 +680,7 @@ def edits(engines, sample, recorded):
 
 def resume(engines, sample, recorded):
     """a project saved after a quick analysis, opened again and analysed further."""
-    if sample.name in (*TEXTS, *CPLUSPLUS):
+    if sample.name in TEXTS:
         return
     after = [Step('restored', cmd, cmd) for cmd in STAGED]
     after += [Step(stage, cmd, cmd) for stage in STAGES[1:] for cmd in (stage, *STAGED)]
@@ -793,11 +845,10 @@ UNCHANGED = ('scr.null', 'scr.pager', 'scr.tee', 'scr.breakword')
 
 
 def settings(engines, sample, recorded):
-    """every setting that is not about the host: its first value, and what it says after a change."""
+    """every setting: its first value, and what it says after a change that stays in the session."""
     if sample.name not in ('tiny', 'a64be.o'):
         return
     listed = sorted(json.loads(engines.official(sample, ['elJ'])[0].text), key=lambda case: case['name'])
-    listed = [case for case in listed if case['name'].split('.')[0] in READ_GROUPS or case['name'] in READ_KEYS]
     steps = []
     for case, answer in zip(listed, engines.official(sample, ['e ' + case['name'] for case in listed])):
         read, old, kind = 'e ' + case['name'], answer.text.decode().strip(), case['flags'].split(',')[0]
@@ -807,7 +858,7 @@ def settings(engines, sample, recorded):
             new = 'false' if old == 'true' else 'true'
         elif kind == 'integer':
             new = int(old, 0) + 1
-        if new is not None and case['name'] not in UNCHANGED:
+        if new is not None and case['name'] not in UNCHANGED and not READ_ONLY.match(case['name']):
             steps += [Step('changed', read, cmd) for cmd in (f'{read}={new}', read, f'{read}={old}')]
     commands = [step.command for step in steps]
     official = engines.official(sample, commands)
@@ -909,7 +960,11 @@ def extensions(engines, sample, recorded):
         algorithms, readers, *catalog = lists(['Lhq', 'Lpq', 'Laj', 'Laq'])
         catalog = dict(Laj=catalog[0], Laq=catalog[1])
         catalog.update(zip(names := ['Lacj ' + name for name in catalog['Laq'].split()], lists(names), strict=True))
-        groups = [plugins.hashes(algorithms.split()), plugins.ciphers(), plugins.names(), plugins.parsers(readers.split(), dict(architecture_records(catalog)))]
+        catalog = dict(architecture_records(catalog))
+        groups = [plugins.hashes(algorithms.split()), plugins.ciphers(), plugins.names(), plugins.parsers(readers.split(), catalog)]
+        chosen = list(plugins.assemblers(catalog))
+        listings = [lists([f'{how}; pi 200 @! 1024 @ 0'])[0] for _, _, how in chosen]
+        groups += filter(None, (plugins.assembled(*each, listing) for each, listing in zip(chosen, listings)))
         yield from standards(engines, sample, recorded)
         yield from sources(engines, sample, recorded)
     for cases in map(list, groups):
