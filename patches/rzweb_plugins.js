@@ -257,6 +257,8 @@ mergeInto(LibraryManager.library, {
         else if (own.has(name)) given[name] = (...values) => instance.exports[name](...values);
         else given[name] = () => { throw new Error(`${name} is missing`); };
       }
+      // from here on its code can change the memory of the engine, for every later session too.
+      if (!partly) Module['linkedPlugins'] = (Module['linkedPlugins'] || []).concat(path);
       const instance = new WebAssembly.Instance(module, { env: given, ...places });
       const plugin = { path, bytes: partly ? [] : bytes, exports: instance.exports, types: exports, base, known: {} };
       for (const from in places) {

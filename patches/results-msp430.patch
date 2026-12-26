@@ -1,0 +1,1321 @@
+diff --git a/librz/arch/isa/msp430/msp430_il.c b/librz/arch/isa/msp430/msp430_il.c
+index 0a82be1..d4b2cfa 100644
+--- a/librz/arch/isa/msp430/msp430_il.c
++++ b/librz/arch/isa/msp430/msp430_il.c
+@@ -19,489 +19,372 @@
+ #define MEM_ADDR_SIZE 16U
+ 
+ #include <msp430/msp430_register_names.h>
+-#include <msp430/msp430_il_getset.h>
+-#include <msp430/msp430_il_flags.h>
+-#include <msp430/msp430_il_jmp_utils.h>
+ 
+ #include <rz_il/rz_il_opbuilder_begin.h>
+ 
+-#define BRANCH_UNLESS(c, t, f) BRANCH(c, f, t)
++#define SR_C 0x0001
++#define SR_Z 0x0002
++#define SR_N 0x0004
++#define SR_V 0x0100
+ 
+-// ************************************* One-Operand Lifters ********************************* //
+-/**
+- * \defgroup One_Op_Lifters lifter functions that lift one-operand non-emulated MSP430 instructions
+- * @{
+- */
+-RZ_OWN RzILOpEffect *rz_msp430_lift_call_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	return SEQ3(
+-		MSP430_SETR(MSP430_SP, SUB(MSP430_GETR(MSP430_SP), U16(2))),
+-		STOREW(MSP430_GETR(MSP430_SP), ADD(U16(current_addr), U16(instr_size))),
+-		JMP(get_destination(op, current_addr)));
+-}
+-
+-RZ_OWN RzILOpEffect *rz_msp430_lift_rrc_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	// rotation is just a shift with filling
+-	return SEQ6(
+-		/* 1- get the carry (to use later as the filling for the MSB of the operand) */
+-		SETL("old_sr", MSP430_GETR(MSP430_SR)),
+-		SETL("old_carry", LSB(VARL("old_sr"))),
+-		/* 2- get the operand (whether register, memory location, ...) */
+-		SETL("operand", get_destination(op, current_addr)),
+-		/* 3- Perform the actual Rotate Right through Carry operation. Do:
+-				a- Shift the operand by 1 to the right and fill with carry */
+-		SETL("result", SHIFTR(VARL("old_carry"), VARL("operand"), U8(1))),
+-		/* ...      b- Set the operand to the value of the previous computation */
+-		set_destination(op, VARL("result"), current_addr),
+-		/* ...      c- Finally set the flags */
+-		set_rcc_flags("operand", "result", "old_carry", "old_sr"));
+-}
+-
+-RZ_OWN RzILOpEffect *rz_msp430_lift_sxt_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	return SEQ3(
+-		SETL("result", SIGNED(16, get_destination(op, current_addr))),
+-		set_destination(op, VARL("result"), current_addr),
+-		set_sxt_flags("result"));
+-}
+-
+-RZ_OWN RzILOpEffect *rz_msp430_lift_swpb_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	// 1- get lower byte and upper byte of the operand
+-	BVPair low_high = get_destination_destructured(op, current_addr);
+-	RzILOpBitVector *low_byte = low_high.first;
+-	RzILOpBitVector *high_byte = low_high.second;
+-
+-	// 2- append them in reverse order
+-	RzILOpBitVector *result = APPEND(low_byte, high_byte);
+-
+-	// 3- set them (flags aren't affected)
+-	return set_destination(op, result, current_addr);
+-}
+-
+-RZ_OWN RzILOpEffect *rz_msp430_lift_push_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	return SEQ2(
+-		MSP430_SETR(MSP430_SP, SUB(MSP430_GETR(MSP430_SP), U16(2))),
+-		(op->is_byte) ? STORE(MSP430_GETR(MSP430_SP), get_destination(op, current_addr)) : STOREW(MSP430_GETR(MSP430_SP), get_destination(op, current_addr))
+-
+-	);
+-}
+-
+-RZ_OWN RzILOpEffect *rz_msp430_lift_pop_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	return SEQ2(
+-		(op->is_byte) ? set_destination(op, LOAD(MSP430_GETR(MSP430_SP)), current_addr) : set_destination(op, LOADW(16, MSP430_GETR(MSP430_SP)), current_addr),
+-		MSP430_SETR(MSP430_SP, ADD(MSP430_GETR(MSP430_SP), U16(2))));
+-}
+-/** @} */
+-
+-// ************************************* Two-Operand Lifters ********************************  //
+-/* \defgroup Two_Op_Lifters lifter functions that lift two-operand non-emulated MSP430 instructions
+- * @{
+- */
+-RZ_OWN RzILOpEffect *rz_msp430_lift_add_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	return SEQ5(
+-		SETL("old_destination", get_destination(op, current_addr)),
+-		SETL("source", get_source(op, current_addr)),
+-		SETL("result", ADD(VARL("source"), VARL("old_destination"))),
+-
+-		set_destination(op, VARL("result"), current_addr),
+-		set_add_flags("source", "old_destination", "result"));
+-}
+-
+-RZ_OWN RzILOpEffect *rz_msp430_lift_and_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	return SEQ5(
+-		SETL("old_destination", get_destination(op, current_addr)),
+-		SETL("source", get_source(op, current_addr)),
+-		SETL("result", LOGAND(VARL("source"), VARL("old_destination"))),
+-
+-		set_destination(op, VARL("result"), current_addr),
+-		set_and_flags("result"));
+-}
+-
+-RZ_OWN RzILOpEffect *rz_msp430_lift_bit_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	return SEQ2(
+-		SETL("result", LOGAND(get_source(op, current_addr), get_destination(op, current_addr))),
+-		set_and_flags("result"));
+-}
+-
+-RZ_OWN RzILOpEffect *rz_msp430_lift_xor_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	return SEQ5(
+-		SETL("old_destination", get_destination(op, current_addr)),
+-		SETL("source", get_source(op, current_addr)),
+-		SETL("result", LOGXOR(VARL("source"), VARL("old_destination"))),
++enum {
++	REG_PC = 0,
++	REG_SP = 1,
++	REG_SR = 2,
++	REG_CG = 3
++};
+ 
+-		set_destination(op, VARL("result"), current_addr),
+-		set_xor_flags("source", "old_destination", "result"));
++typedef struct {
++	const ut8 *buf;
++	int len;
++	ut16 addr;
++	int size; ///< bytes read until now
++	ut8 bits; ///< 8 for the .b form, otherwise 16
++	RzILOpBool *odd; ///< whether a word is read or written at an odd address
++} Msp430Decoder;
++
++typedef struct {
++	bool is_reg; ///< otherwise the operand is in the memory at the local variable "src_addr"
++	ut8 reg;
++} Msp430Place;
++
++static bool next_word(Msp430Decoder *d, ut16 *word) {
++	if (d->size + 2 > d->len) {
++		return false;
++	}
++	*word = rz_read_at_le16(d->buf, d->size);
++	d->size += 2;
++	return true;
+ }
+ 
+-RZ_OWN RzILOpEffect *rz_msp430_lift_mov_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	return set_destination(op, get_source(op, current_addr), current_addr);
++// The PC is known when an instruction is lifted: it points to the word after the last one that was read.
++static RZ_OWN RzILOpPure *read_reg(const Msp430Decoder *d, ut8 reg, ut8 bits) {
++	RzILOpPure *value = reg == REG_PC ? U16(d->addr + d->size) : reg == REG_CG ? U16(0) : VARG(msp430_register_names[reg]);
++	return bits == 16 ? value : UNSIGNED(bits, value);
+ }
+ 
+-RZ_OWN RzILOpEffect *rz_msp430_lift_sub_or_cmp_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, bool write_dst, ut64 current_addr, int instr_size) {
+-	RzILOpBitVector *increment_by;
+-	RzILOpBitVector *carry_const;
+-	RzILOpBitVector *overflow_const;
+-	if (op->is_byte) {
+-		increment_by = U8(1);
+-		carry_const = U8(0);
+-		overflow_const = U8(~0x7F);
+-	} else {
+-		increment_by = U16(1);
+-		carry_const = U16(0);
+-		overflow_const = U16(~0x7FFF);
++// Words are only at even addresses.
++static void need_even(Msp430Decoder *d, RzILOpPure *address) {
++	if (d->bits == 16) {
++		RzILOpBool *odd = LSB(DUP(address));
++		d->odd = d->odd ? OR(d->odd, odd) : odd;
+ 	}
+-
+-	RzILOpEffect *get_src = SETL("op0", get_source(op, current_addr));
+-	RzILOpEffect *neg_src_add1 = SETL("op1", ADD(increment_by, LOGNOT(VARL("op0"))));
+-	RzILOpEffect *get_dst = SETL("op2", get_destination(op, current_addr));
+-	RzILOpEffect *compute_result = SETL("result", ADD(VARL("op1"), VARL("op2")));
+-	RzILOpEffect *set_flags = set_sub_flags("op0", "op1", "op2", "result", carry_const, overflow_const);
+-
+-	return (write_dst) ? SEQ6( // sub
+-				     get_src,
+-				     neg_src_add1,
+-				     get_dst,
+-				     compute_result,
+-				     set_destination(op, VARL("result"), current_addr),
+-				     set_flags)
+-			   : SEQ5( // cmp
+-				     get_src,
+-				     neg_src_add1,
+-				     get_dst,
+-				     compute_result,
+-				     set_flags);
+ }
+ 
+-RZ_OWN RzILOpEffect *rz_msp430_lift_sub_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	return rz_msp430_lift_sub_or_cmp_instr(analysis, op, true, current_addr, instr_size);
++static RZ_OWN RzILOpPure *read_mem(const char *address, ut8 bits) {
++	return bits == 8 ? LOAD(VARL(address)) : LOADW(16, VARL(address));
+ }
+ 
+-RZ_OWN RzILOpEffect *rz_msp430_lift_cmp_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	return rz_msp430_lift_sub_or_cmp_instr(analysis, op, false, current_addr, instr_size);
++static RZ_OWN RzILOpEffect *write_mem(RZ_OWN RzILOpPure *address, ut8 bits, RZ_OWN RzILOpPure *value) {
++	return bits == 8 ? STORE(address, value) : STOREW(address, value);
+ }
+ 
+-RZ_OWN RzILOpEffect *rz_msp430_lift_bis_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	RzILOpBitVector *result = LOGOR(get_source(op, current_addr), get_destination(op, current_addr));
+-	return set_destination(op, result, current_addr);
++static RZ_OWN RzILOpEffect *write_reg(ut8 reg, RZ_OWN RzILOpPure *value, ut8 bits) {
++	if (bits == 8) {
++		// the high byte is cleared
++		value = UNSIGNED(16, value);
++	}
++	switch (reg) {
++	case REG_PC:
++		return JMP(LOGAND(value, U16(0xfffe)));
++	case REG_SP:
++		return SETG("sp", LOGAND(value, U16(0xfffe)));
++	case REG_CG:
++		rz_il_op_pure_free(value);
++		return NOP();
++	default:
++		return SETG(msp430_register_names[reg], value);
++	}
+ }
+ 
+-RZ_OWN RzILOpEffect *rz_msp430_lift_bic_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	RzILOpBitVector *result = LOGAND(LOGNOT(get_source(op, current_addr)), get_destination(op, current_addr));
+-	return set_destination(op, result, current_addr);
++// Address with an offset in the next word.
++static RZ_OWN RZ_NULLABLE RzILOpPure *indexed(Msp430Decoder *d, ut8 reg) {
++	const ut16 pc = d->addr + d->size;
++	ut16 offset;
++	if (!next_word(d, &offset)) {
++		return NULL;
++	}
++	switch (reg) {
++	case REG_PC:
++		return U16(pc + offset);
++	case REG_SR:
++		return U16(offset);
++	default:
++		return ADD(VARG(msp430_register_names[reg]), U16(offset));
++	}
+ }
+-/* @} */
+ 
+-// ************************************* Emulated Instruction Lifters ******************************** //
+-/* \defgroup Emulated_Op_Lifters lifter functions that lift emulated MSP430 instructions
+- * @{
++/**
++ * \brief Reads the source operand into the local variable "src", with the increment of its register.
++ *
++ * \param place filled for the instructions which write the operand back, reg is REG_CG for constants. May be NULL.
+  */
+-RzILOpEffect *rz_msp430_lift_ret_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	return SEQ3(
+-		SETL("return_address", LOADW(16, MSP430_GETR(MSP430_SP))),
+-		MSP430_SETR(MSP430_SP, ADD(MSP430_GETR(MSP430_SP), U16(2))),
+-		JMP(VARL("return_address")));
+-}
+-
+-RzILOpEffect *rz_msp430_lift_br_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	return JMP(get_source(op, current_addr));
+-}
+-
+-RzILOpEffect *rz_msp430_lift_inc_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	RzILOpBitVector *increment_by;
+-	RzILOpEffect *(*flags_setter)(const char *, const char *);
+-	if (op->is_byte) {
+-		increment_by = U8(1);
+-		flags_setter = set_incb_flags;
+-	} else {
+-		increment_by = U16(1);
+-		flags_setter = set_inc_flags;
++static RZ_OWN RZ_NULLABLE RzILOpEffect *read_source(Msp430Decoder *d, ut8 mode, ut8 reg, RZ_NULLABLE Msp430Place *place) {
++	static const st16 constants[2][4] = { { 0, 0, 4, 8 }, { 0, 1, 2, -1 } };
++	if (place) {
++		place->is_reg = true;
++		place->reg = REG_CG;
+ 	}
+-
+-	return SEQ4(
+-		SETL("old_destination", get_destination(op, current_addr)),
+-		SETL("result", ADD(increment_by, VARL("old_destination"))),
+-		set_destination(op, VARL("result"), current_addr),
+-		flags_setter("result", "old_destination"));
+-}
+-
+-RzILOpEffect *rz_msp430_lift_dec_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	RzILOpBitVector *decrement_by;
+-	RzILOpEffect *(*flags_setter)(const char *, const char *);
+-	if (op->is_byte) {
+-		decrement_by = U8(1);
+-		flags_setter = set_decb_flags;
+-	} else {
+-		decrement_by = U16(1);
+-		flags_setter = set_dec_flags;
++	if (reg == REG_CG || (reg == REG_SR && mode >= 2)) {
++		return SETL("src", UN(d->bits, constants[reg - REG_SR][mode]));
+ 	}
+-
+-	return SEQ4(
+-		SETL("old_destination", get_destination(op, current_addr)),
+-		SETL("result", SUB(decrement_by, VARL("old_destination"))),
+-		set_destination(op, VARL("result"), current_addr),
+-		flags_setter("result", "old_destination"));
+-}
+-
+-RzILOpEffect *rz_msp430_lift_clr_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	return set_destination(op, (op->is_byte) ? U8(0) : U16(0), current_addr);
+-}
+-
+-RzILOpEffect *rz_msp430_lift_tst_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	return set_tst_flags(get_destination(op, current_addr));
+-}
+-
+-RzILOpEffect *rz_msp430_lift_setc_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	return set_setc_flags();
+-}
+-RzILOpEffect *rz_msp430_lift_setn_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	return set_setn_flags();
+-}
+-
+-RzILOpEffect *rz_msp430_lift_setz_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	return set_setz_flags();
+-}
+-
+-RzILOpEffect *rz_msp430_lift_clrc_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	return set_clrc_flags();
+-}
+-
+-RzILOpEffect *rz_msp430_lift_clrn_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	return set_clrn_flags();
++	if (mode == 0) {
++		if (place) {
++			place->reg = reg;
++		}
++		return SETL("src", read_reg(d, reg, d->bits));
++	}
++	if (reg == REG_PC && mode == 3) {
++		ut16 imm;
++		return next_word(d, &imm) ? SETL("src", UN(d->bits, imm)) : NULL;
++	}
++	RzILOpPure *address = mode == 1 ? indexed(d, reg) : read_reg(d, reg, 16);
++	if (!address) {
++		return NULL;
++	}
++	if (place) {
++		place->is_reg = false;
++	}
++	need_even(d, address);
++	RzILOpEffect *read = SEQ2(SETL("src_addr", address), SETL("src", read_mem("src_addr", d->bits)));
++	if (mode != 3) {
++		return read;
++	}
++	const ut8 step = d->bits == 8 && reg != REG_SP ? 1 : 2;
++	return SEQ2(read, SETG(msp430_register_names[reg], ADD(VARG(msp430_register_names[reg]), U16(step))));
+ }
+ 
+-RzILOpEffect *rz_msp430_lift_clrz_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	return set_clrz_flags();
++static RZ_OWN RzILOpPure *flag(ut16 mask) {
++	return NON_ZERO(LOGAND(VARG("sr"), U16(mask)));
+ }
+ 
+-RzILOpEffect *rz_msp430_lift_nop_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	// so easy xD
+-	return NOP();
++/**
++ * \brief Sets N and Z from the local variable "res", and C and V.
++ */
++static RZ_OWN RzILOpEffect *set_flags(RZ_OWN RzILOpBool *c, RZ_OWN RzILOpBool *v) {
++	RzILOpPure *nz = LOGOR(ITE(MSB(VARL("res")), U16(SR_N), U16(0)), ITE(IS_ZERO(VARL("res")), U16(SR_Z), U16(0)));
++	RzILOpPure *cv = LOGOR(ITE(c, U16(SR_C), U16(0)), ITE(v, U16(SR_V), U16(0)));
++	return SETG("sr", LOGOR(LOGAND(VARG("sr"), U16((ut16) ~(SR_C | SR_Z | SR_N | SR_V))), LOGOR(nz, cv)));
+ }
+ 
+-RzILOpEffect *rz_msp430_lift_inv_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
++/**
++ * \brief res = dst + src + carry, src is inverted before by the subtractions.
++ */
++static RZ_OWN RzILOpEffect *add(ut8 bits, bool invert, RZ_OWN RzILOpPure *carry) {
++	RzILOpPure *sum = ADD(ADD(UNSIGNED(bits + 1, VARL("dst")), UNSIGNED(bits + 1, VARL("op"))), carry);
++	RzILOpPure *v = MSB(LOGAND(LOGXOR(VARL("dst"), VARL("res")), LOGXOR(VARL("op"), VARL("res"))));
+ 	return SEQ4(
+-		SETL("old_destination", get_destination(op, current_addr)),
+-		SETL("result", LOGNOT(VARL("old_destination"))),
+-		set_destination(op, VARL("result"), current_addr),
+-		set_inv_flags("result", "old_destination"));
+-}
+-
+-RzILOpEffect *rz_msp430_lift_adc_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	return BRANCH(
+-		check_if_zero_carry(),
+-		NOP(),
+-		rz_msp430_lift_inc_instr(analysis, op, current_addr, instr_size));
+-}
+-
+-RzILOpEffect *rz_msp430_lift_sbc_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	return BRANCH(
+-		check_if_zero_carry(),
+-		rz_msp430_lift_dec_instr(analysis, op, current_addr, instr_size),
+-		NOP());
+-}
+-
+-typedef enum digit_position {
+-	DIGIT_0,
+-	DIGIT_1,
+-	DIGIT_2,
+-	DIGIT_3
+-} DigitPos;
+-
+-RzILOpBool *check_if_digit_eq_9(const char *operand_name, DigitPos dp, bool is_byte);
+-RzILOpBitVector *increment_digit_clear_lesser_digits(const char *operand_name, DigitPos dp, bool is_byte);
+-RzILOpEffect *continue_rz_msp430_lift_dadc_instr();
+-
+-RZ_OWN RzILOpEffect *rz_msp430_lift_dadc_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	// Since the msp430 manual says the result is not defined if the operand is not a valid BCD number
+-	// therefore we're allowed to assume that any digit in the operand is either equal to 9 or less than 9
+-	// Say the operand's digits are d3 d2 d1 d0, where each digit is between 0 and 9 inclusive
+-	return BRANCH(
+-		check_if_zero_carry(),
+-		NOP(), // nothing to do
+-		SEQ2(
+-			SETL("operand", get_destination(op, current_addr)),
+-			/* see if d0 is 9 */
+-			BRANCH_UNLESS(check_if_digit_eq_9("operand", DIGIT_0, op->is_byte),
+-				/* if not, then increment it. Result is d3 d2 d1 (d0 + 1) */
+-				SETL("result", increment_digit_clear_lesser_digits("operand", DIGIT_0, op->is_byte)),
+-				/* else, see if d1 is 9 */
+-				BRANCH_UNLESS(check_if_digit_eq_9("operand", DIGIT_1, op->is_byte),
+-					/* if not, then increment it. Result is d3 d2 (d1 + 1) 0 */
+-					SETL("result", increment_digit_clear_lesser_digits("operand", DIGIT_1, op->is_byte)),
+-					/* else, first see if it's a byte instruction */
+-					(op->is_byte) ? SETL("result", U8(0)) : // if so, overflow to 8-bit 0
+-						/* otherwise, continue the chain to the 4th digit */
+-						continue_rz_msp430_lift_dadc_instr()))));
+-}
+-
+-RzILOpEffect *continue_rz_msp430_lift_dadc_instr() {
+-	const bool is_byte = false;
+-	return
+-		/* see if d2 is 9 */
+-		BRANCH_UNLESS(check_if_digit_eq_9("operand", DIGIT_2, is_byte),
+-			/* if not, then increment it. Result is d3 (d2 + 1) 0 0 */
+-			SETL("result", increment_digit_clear_lesser_digits("operand", DIGIT_2, is_byte)),
+-			/* else, see if d3 is 9 */
+-			BRANCH_UNLESS(check_if_digit_eq_9("operand", DIGIT_3, is_byte),
+-				/* if not, then increment it. Result is (d3 + 1) 0 0 0*/
+-				SETL("result", increment_digit_clear_lesser_digits("operand", DIGIT_3, is_byte)),
+-				/* else overflow to 16-bit 0 */
+-				SETL("result", U16(0))));
++		SETL("op", invert ? LOGNOT(VARL("src")) : VARL("src")),
++		SETL("sum", sum),
++		SETL("res", UNSIGNED(bits, VARL("sum"))),
++		set_flags(MSB(VARL("sum")), v));
+ }
+ 
+-RzILOpBool *check_if_digit_eq_9(const char *operand_name, DigitPos dp, bool is_byte) {
+-	int mask = 9 << ((int)dp * 4);
+-	RzILOpBitVector *m1, *m2;
+-	if (is_byte) {
+-		m1 = U8(mask);
+-		m2 = U8(mask);
+-	} else {
+-		m1 = U16(mask);
+-		m2 = U16(mask);
++/**
++ * \brief Decimal addition of src, dst and C, digit after digit. V is undefined and stays 0.
++ */
++static RZ_OWN RzILOpEffect *add_decimal(ut8 bits) {
++	RzILOpEffect *all = SEQ2(SETL("carry", BOOL_TO_BV(flag(SR_C), 8)), SETL("res", UN(bits, 0)));
++	for (ut8 at = 0; at < bits; at += 4) {
++		RzILOpPure *a = LOGAND(UNSIGNED(8, SHIFTR0(VARL("src"), U8(at))), U8(0xf));
++		RzILOpPure *b = LOGAND(UNSIGNED(8, SHIFTR0(VARL("dst"), U8(at))), U8(0xf));
++		RzILOpPure *digit = LOGAND(ITE(UGT(VARL("digit"), U8(9)), ADD(VARL("digit"), U8(6)), VARL("digit")), U8(0xf));
++		all = SEQ4(all,
++			SETL("digit", ADD(ADD(a, b), VARL("carry"))),
++			SETL("carry", BOOL_TO_BV(UGT(VARL("digit"), U8(9)), 8)),
++			SETL("res", LOGOR(VARL("res"), SHIFTL0(UNSIGNED(bits, digit), U8(at)))));
+ 	}
+-	return EQ(LOGAND(VARL(operand_name), m1), m2);
+-}
+-
+-RzILOpBitVector *increment_digit_clear_lesser_digits(const char *operand_name, DigitPos dp, bool is_byte) {
+-	int clear_mask = 0xFFFF << ((int)dp * 4);
+-	int increment_by = 1 << ((int)dp * 4);
+-	RzILOpBitVector *result = ADD(VARL(operand_name), (is_byte) ? U8(increment_by) : U16(increment_by));
+-	return (dp == DIGIT_0) ? result : LOGAND(result, (is_byte) ? U8(clear_mask) : U16(clear_mask));
++	return SEQ2(all, set_flags(NON_ZERO(VARL("carry")), IL_FALSE));
+ }
+-/* @} */
+ 
+-// ************************************* Jump Instructions Lifter ******************************** //
+-/* \defgroup Jump_Op_Lifter lifter functions that lift jump MSP430 instructions (CALL is not a jump instructino, and BR is also not counted)
+- * @{
+- */
+-RZ_OWN RzILOpEffect *rz_msp430_lift_jump_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	RzILOpBitVector *abs_addr = abs_addr_from_rel_addr(U16(current_addr), op->jmp_addr);
+-	RzILOpEffect *jmp = JMP(abs_addr);
++static RZ_OWN RZ_NULLABLE RzILOpEffect *two_operands(Msp430Decoder *d, ut16 word) {
++	const ut8 bits = d->bits;
++	const ut8 opcode = word >> 12;
++	const ut8 reg = word & 0xf;
++	const bool in_memory = word & 0x80;
+ 
+-	// unconditional jump
+-	if (op->jmp_cond == MSP430_JMP) {
+-		return jmp;
++	RzILOpEffect *source = read_source(d, (word >> 4) & 3, (word >> 8) & 0xf, NULL);
++	if (!source) {
++		return NULL;
+ 	}
+-	// otherwise, construct the condition to make a guarded branch
+-	RzILOpBool *jmp_cond = jmp_condition_constructors[op->jmp_cond](MSP430_GETR(MSP430_SR));
+-
+-	// if applicable, invert the condition efficiently by swapping THEN and ELSE in the RzIL branch
+-	if (jmp_condition_triggers[op->jmp_cond] == JMP_THEN) {
+-		return BRANCH(jmp_cond, jmp, NOP());
+-	} else {
+-		return BRANCH(jmp_cond, NOP(), jmp);
++	if (in_memory) {
++		// the constant generator is no base
++		RzILOpPure *address = reg == REG_CG ? NULL : indexed(d, reg);
++		if (!address) {
++			rz_il_op_effect_free(source);
++			return NULL;
++		}
++		need_even(d, address);
++		source = SEQ2(source, SETL("dst_addr", address));
+ 	}
+-}
+-/* @} */
+-
+-// ************************************* End of Lifters ******************************** //
+-
+-RZ_OWN RzILOpEffect *rz_msp430_dummy() {
+-	RZ_LOG_ERROR("UNREACHABLE CONTROL FLOW");
+-	return NOP();
+-}
+-
+-RzILOpEffect *rz_msp430_lift_todo(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	NOT_IMPLEMENTED;
+-}
+-
+-#include <rz_il/rz_il_opbuilder_end.h>
+-#undef BRANCH_UNLESS
+-
+-static const MSP430InstructionLifter one_op_lifters[] = {
+-	[MSP430_RRC] = rz_msp430_lift_rrc_instr,
+-	[MSP430_SWPB] = rz_msp430_lift_swpb_instr,
+-	[MSP430_RRA] = rz_msp430_lift_todo,
+-	[MSP430_SXT] = rz_msp430_lift_sxt_instr,
+-	[MSP430_PUSH] = rz_msp430_lift_push_instr,
+-	[MSP430_CALL] = rz_msp430_lift_call_instr,
+-	[MSP430_RETI] = rz_msp430_lift_todo,
+-	[MSP430_UNUSED] = NULL
+-};
+-
+-RZ_OWN RzILOpEffect *rz_msp430_lift_single_operand_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	rz_return_val_if_fail(
+-		op->opcode == MSP430_RRC || op->opcode == MSP430_SWPB || op->opcode == MSP430_RRA ||
+-			op->opcode == MSP430_SXT || op->opcode == MSP430_PUSH || op->opcode == MSP430_CALL ||
+-			op->opcode == MSP430_RETI,
+-		NULL);
+-	return one_op_lifters[op->opcode](analysis, op, current_addr, instr_size);
+-}
+-
+-static const MSP430InstructionLifter two_op_lifters[] = {
+-	[MSP430_MOV] = rz_msp430_lift_mov_instr,
+-	[MSP430_ADD] = rz_msp430_lift_add_instr,
+-	[MSP430_ADDC] = rz_msp430_lift_todo,
+-	[MSP430_SUBC] = rz_msp430_lift_todo,
+-	[MSP430_SUB] = rz_msp430_lift_sub_instr,
+-	[MSP430_CMP] = rz_msp430_lift_cmp_instr,
+-	[MSP430_DADD] = rz_msp430_lift_todo,
+-	[MSP430_BIT] = rz_msp430_lift_bit_instr,
+-	[MSP430_BIC] = rz_msp430_lift_bic_instr,
+-	[MSP430_BIS] = rz_msp430_lift_bis_instr,
+-	[MSP430_XOR] = rz_msp430_lift_xor_instr,
+-	[MSP430_AND] = rz_msp430_lift_and_instr
+-};
+-
+-RZ_OWN RzILOpEffect *rz_msp430_lift_double_operand_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	return two_op_lifters[op->opcode](analysis, op, current_addr, instr_size);
+-}
+-
+-static const MSP430InstructionLifter emulated_instructions_lifter[] = {
+-	[MSP430_ADC] = rz_msp430_lift_adc_instr,
+-	[MSP430_BR] = rz_msp430_lift_br_instr,
+-	[MSP430_CLR] = rz_msp430_lift_clr_instr,
+-	[MSP430_CLRC] = rz_msp430_lift_clrc_instr,
+-	[MSP430_CLRN] = rz_msp430_lift_clrn_instr,
+-	[MSP430_CLRZ] = rz_msp430_lift_clrz_instr,
+-	[MSP430_DADC] = rz_msp430_lift_dadc_instr,
+-	[MSP430_DEC] = rz_msp430_lift_dec_instr,
+-	[MSP430_DECD] = rz_msp430_lift_todo,
+-	[MSP430_DINT] = rz_msp430_lift_todo,
+-	[MSP430_EINT] = rz_msp430_lift_todo,
+-	[MSP430_INC] = rz_msp430_lift_inc_instr,
+-	[MSP430_INCD] = rz_msp430_lift_todo,
+-	[MSP430_INV] = rz_msp430_lift_inv_instr,
+-	[MSP430_NOP] = rz_msp430_lift_nop_instr,
+-	[MSP430_POP] = rz_msp430_lift_pop_instr,
+-	[MSP430_RET] = rz_msp430_lift_ret_instr,
+-	[MSP430_RLA] = rz_msp430_lift_todo,
+-	[MSP430_RLC] = rz_msp430_lift_todo,
+-	[MSP430_SBC] = rz_msp430_lift_sbc_instr,
+-	[MSP430_SETC] = rz_msp430_lift_setc_instr,
+-	[MSP430_SETN] = rz_msp430_lift_setn_instr,
+-	[MSP430_SETZ] = rz_msp430_lift_setz_instr,
+-	[MSP430_TST] = rz_msp430_lift_tst_instr
+-};
+-
+-RZ_OWN RzILOpEffect *rz_msp430_lift_emulated_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	return emulated_instructions_lifter[op->opcode](analysis, op, current_addr, instr_size);
+-}
+-
+-RZ_OWN RZ_IPI RzILOpEffect *rz_msp430_lift_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, RZ_NONNULL const Msp430Instruction *op, ut64 current_addr, int instr_size) {
+-	rz_return_val_if_fail(analysis && op, NULL);
+-
+-	switch (op->type) {
+-	case MSP430_ONEOP: {
+-		return rz_msp430_lift_single_operand_instr(analysis, op, current_addr, instr_size);
++	RzILOpEffect *calc = NULL;
++	bool writes = true;
++	switch (opcode) {
++	case 0x4: // mov
++		calc = SETL("res", VARL("src"));
++		break;
++	case 0x5: // add
++		calc = add(bits, false, UN(bits + 1, 0));
++		break;
++	case 0x6: // addc
++		calc = add(bits, false, BOOL_TO_BV(flag(SR_C), bits + 1));
++		break;
++	case 0x7: // subc
++		calc = add(bits, true, BOOL_TO_BV(flag(SR_C), bits + 1));
++		break;
++	case 0x8: // sub
++		calc = add(bits, true, UN(bits + 1, 1));
++		break;
++	case 0x9: // cmp
++		calc = add(bits, true, UN(bits + 1, 1));
++		writes = false;
++		break;
++	case 0xa: // dadd
++		calc = add_decimal(bits);
++		break;
++	case 0xb: // bit
++	case 0xf: // and
++		calc = SEQ2(SETL("res", LOGAND(VARL("src"), VARL("dst"))), set_flags(NON_ZERO(VARL("res")), IL_FALSE));
++		writes = opcode == 0xf;
++		break;
++	case 0xc: // bic
++		calc = SETL("res", LOGAND(LOGNOT(VARL("src")), VARL("dst")));
++		break;
++	case 0xd: // bis
++		calc = SETL("res", LOGOR(VARL("src"), VARL("dst")));
++		break;
++	case 0xe: // xor
++		calc = SEQ2(SETL("res", LOGXOR(VARL("src"), VARL("dst"))),
++			set_flags(NON_ZERO(VARL("res")), MSB(LOGAND(VARL("src"), VARL("dst")))));
++		break;
++	default:
++		rz_il_op_effect_free(source);
++		return NULL;
+ 	}
+-	case MSP430_TWOOP: {
+-		return rz_msp430_lift_double_operand_instr(analysis, op, current_addr, instr_size);
++	if (opcode != 0x4) {
++		// mov does not read its destination
++		source = SEQ2(source, SETL("dst", in_memory ? read_mem("dst_addr", bits) : read_reg(d, reg, bits)));
+ 	}
+-	case MSP430_JUMP: {
+-		return rz_msp430_lift_jump_instr(analysis, op, current_addr, instr_size);
++	RzILOpEffect *write = NOP();
++	if (writes) {
++		rz_il_op_effect_free(write);
++		write = in_memory ? write_mem(VARL("dst_addr"), bits, VARL("res")) : write_reg(reg, VARL("res"), bits);
+ 	}
+-	case MSP430_EMULATE: {
+-		return rz_msp430_lift_emulated_instr(analysis, op, current_addr, instr_size);
++	return SEQ3(source, calc, write);
++}
++
++static RZ_OWN RzILOpEffect *push(Msp430Decoder *d, RZ_OWN RzILOpPure *value) {
++	RzILOpPure *sp = VARG("sp");
++	need_even(d, sp);
++	return SEQ2(SETG("sp", SUB(VARG("sp"), U16(2))), write_mem(sp, d->bits, value));
++}
++
++static RZ_OWN RZ_NULLABLE RzILOpEffect *one_operand(Msp430Decoder *d, ut16 word) {
++	const ut8 opcode = (word >> 7) & 7;
++	const ut8 mode = (word >> 4) & 3;
++	if (word == 0x1300) { // reti
++		RzILOpPure *sp = VARG("sp");
++		need_even(d, sp);
++		return SEQ4(
++			SETG("sr", LOADW(16, sp)),
++			SETL("target", LOADW(16, ADD(VARG("sp"), U16(2)))),
++			SETG("sp", ADD(VARG("sp"), U16(4))),
++			JMP(LOGAND(VARL("target"), U16(0xfffe))));
+ 	}
+-
+-	// should never happen, op can't be an invalid instruction
++	// nothing proves what push.b leaves in the byte above.
++	if (opcode > 5 || (d->bits == 8 && (opcode == 1 || opcode >= 3))) {
++		return NULL;
++	}
++	Msp430Place place;
++	RzILOpEffect *source = read_source(d, mode, word & 0xf, &place);
++	if (!source) {
++		return NULL;
++	}
++	if (opcode == 4) {
++		return SEQ2(source, push(d, VARL("src")));
++	}
++	if (opcode == 5) { // call
++		return SEQ3(source, push(d, U16(d->addr + d->size)), JMP(LOGAND(VARL("src"), U16(0xfffe))));
++	}
++	if (place.is_reg && place.reg == REG_CG) {
++		// a constant cannot be written
++		rz_il_op_effect_free(source);
++		return NULL;
++	}
++	RzILOpEffect *calc;
++	switch (opcode) {
++	case 0: // rrc
++	case 2: // rra
++		calc = SEQ2(SETL("res", SHIFTR(opcode ? MSB(VARL("src")) : flag(SR_C), VARL("src"), U8(1))), set_flags(LSB(VARL("src")), IL_FALSE));
++		break;
++	case 1: // swpb
++		calc = SETL("res", APPEND(UNSIGNED(8, VARL("src")), UNSIGNED(8, SHIFTR0(VARL("src"), U8(8)))));
++		break;
++	default: // sxt
++		calc = SEQ2(SETL("res", SIGNED(16, UNSIGNED(8, VARL("src")))), set_flags(NON_ZERO(VARL("res")), IL_FALSE));
++		break;
++	}
++	return SEQ3(source, calc, place.is_reg ? write_reg(place.reg, VARL("res"), d->bits) : write_mem(VARL("src_addr"), d->bits, VARL("res")));
++}
++
++static RZ_OWN RzILOpEffect *jump(const Msp430Decoder *d, ut16 word) {
++	const st16 offset = ((st16)(word << 6)) >> 5;
++	RzILOpEffect *jmp = JMP(U16(d->addr + 2 + offset));
++	switch ((word >> 10) & 7) {
++	case 0:
++		return BRANCH(flag(SR_Z), NOP(), jmp);
++	case 1:
++		return BRANCH(flag(SR_Z), jmp, NOP());
++	case 2:
++		return BRANCH(flag(SR_C), NOP(), jmp);
++	case 3:
++		return BRANCH(flag(SR_C), jmp, NOP());
++	case 4:
++		return BRANCH(flag(SR_N), jmp, NOP());
++	case 5:
++		return BRANCH(XOR(flag(SR_N), flag(SR_V)), NOP(), jmp);
++	case 6:
++		return BRANCH(XOR(flag(SR_N), flag(SR_V)), jmp, NOP());
+ 	default:
+-		rz_warn_if_reached();
+-		return rz_msp430_dummy();
++		return jmp;
+ 	}
+ }
+ 
++/**
++ * \brief Lifts an instruction of the MSP430, the emulated ones are the instructions they stand for.
++ *
++ * \param size size of the instruction for the disassembler
++ * \return the effect, or NULL if the instruction is not one of the MSP430
++ */
++RZ_IPI RZ_OWN RZ_NULLABLE RzILOpEffect *rz_msp430_lift_instr(RZ_NONNULL const ut8 *buf, int len, ut64 addr, int size) {
++	rz_return_val_if_fail(buf, NULL);
++	Msp430Decoder d = { .buf = buf, .len = len, .addr = addr };
++	ut16 word;
++	if (!next_word(&d, &word)) {
++		return NULL;
++	}
++	RzILOpEffect *effect = NULL;
++	if (word >= 0x4000) {
++		d.bits = word & 0x40 ? 8 : 16;
++		effect = two_operands(&d, word);
++	} else if (word >= 0x2000) {
++		effect = jump(&d, word);
++	} else if (word >= 0x1000 && word < 0x1400) {
++		d.bits = word & 0x40 ? 8 : 16;
++		effect = one_operand(&d, word);
++	}
++	if (!effect || d.size != size) {
++		rz_il_op_effect_free(effect);
++		rz_il_op_pure_free(d.odd);
++		return NULL;
++	}
++	return d.odd ? BRANCH(d.odd, GOTO("unaligned"), effect) : effect;
++}
++
+ RZ_OWN RZ_IPI RzAnalysisILConfig *rz_msp430_il_config(RZ_BORROW RZ_NONNULL RzAnalysis *analysis) {
+ 	rz_return_val_if_fail(analysis, NULL);
+ 
+ 	return rz_analysis_il_config_new(PC_SIZE, IS_BIG_ENDIAN, MEM_ADDR_SIZE);
+-}
+\ No newline at end of file
++}
++
++#include <rz_il/rz_il_opbuilder_end.h>
+diff --git a/librz/arch/isa/msp430/msp430_il.h b/librz/arch/isa/msp430/msp430_il.h
+index 09ccc14..0282a80 100644
+--- a/librz/arch/isa/msp430/msp430_il.h
++++ b/librz/arch/isa/msp430/msp430_il.h
+@@ -5,13 +5,8 @@
+ #define MSP430_IL_H
+ 
+ #include <rz_analysis.h>
+-#include <msp430/msp430_disas.h>
+ 
+-typedef Msp430Cmd Msp430Instruction;
+-
+-typedef RzILOpEffect *(*MSP430InstructionLifter)(RzAnalysis *analysis, const Msp430Instruction *op, ut64 curr_addr, int instr_size);
+-
+-RZ_OWN RZ_IPI RzILOpEffect *rz_msp430_lift_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, RZ_NONNULL const Msp430Instruction *op, ut64 current_addr, int size);
++RZ_IPI RZ_OWN RZ_NULLABLE RzILOpEffect *rz_msp430_lift_instr(RZ_NONNULL const ut8 *buf, int len, ut64 addr, int size);
+ 
+ RZ_OWN RZ_IPI RzAnalysisILConfig *rz_msp430_il_config(RZ_BORROW RZ_NONNULL RzAnalysis *analysis);
+ 
+diff --git a/librz/arch/isa/msp430/msp430_il_flags.h b/librz/arch/isa/msp430/msp430_il_flags.h
+deleted file mode 100644
+index 37ba0ca..0000000
+--- a/librz/arch/isa/msp430/msp430_il_flags.h
++++ /dev/null
+@@ -1,252 +0,0 @@
+-// SPDX-FileCopyrightText: 2024 Mostafa Mahmoud <ubermenchun@gmail.com>
+-// SPDX-License-Identifier: LGPL-3.0-only
+-
+-#include <msp430/msp430_disas.h>
+-#include <rz_il/rz_il_opbuilder_begin.h>
+-
+-RZ_OWN RzILOpBitVector *update_sr_clear_vcnz(RZ_OWN RzILOpBitVector *old_sr_value) {
+-	// the general idea is
+-	//		1- Zero out the N,Z,C,V bits in the old SR value
+-	// 		   By ANDing with a mask of all 1s everywhere and 0s in those flags' positions
+-	// 		2- Code can later set those flags by ORing the resulting sr value with a mask
+-	// 		   having 1s in the relevant positions and all 0s everywhere else
+-	int cnz_zero_mask = 0xFFF8;
+-	int vcnz_zero_mask = cnz_zero_mask & (~(1 << 8));
+-	return LOGAND(old_sr_value, U16(vcnz_zero_mask));
+-}
+-
+-RZ_OWN RzILOpBitVector *update_sr_z_flag(RZ_OWN RzILOpBool *new_value, RZ_OWN RzILOpBitVector *old_sr_value) {
+-	return LOGOR(old_sr_value, SHIFTL0(BOOL_TO_BV(new_value, 16), U8(1)));
+-}
+-
+-RZ_OWN RzILOpBitVector *update_sr_n_flag(RZ_OWN RzILOpBool *new_value, RZ_OWN RzILOpBitVector *old_sr_value) {
+-	return LOGOR(old_sr_value, SHIFTL0(BOOL_TO_BV(new_value, 16), U8(2)));
+-}
+-
+-RZ_OWN RzILOpBitVector *update_sr_nz_flags(RZ_OWN RzILOpBitVector *new_value, RZ_OWN RzILOpBitVector *old_sr_value) {
+-	RzILOpBool *n_flag_value = MSB(new_value);
+-	RzILOpBool *z_flag_value = IS_ZERO(DUP(new_value));
+-
+-	return update_sr_n_flag(n_flag_value, update_sr_z_flag(z_flag_value, old_sr_value));
+-}
+-
+-RZ_OWN RzILOpBitVector *update_sr_v_flag(RZ_OWN RzILOpBool *new_overflow, RZ_OWN RzILOpBitVector *old_sr_value) {
+-	return LOGOR(old_sr_value, SHIFTL0(BOOL_TO_BV(new_overflow, 16), U8(8)));
+-}
+-
+-RZ_OWN RzILOpBitVector *update_sr_v_flag_rcc(RZ_OWN RzILOpBitVector *old_value, RZ_OWN RzILOpBool *old_carry, RZ_OWN RzILOpBitVector *old_sr_value) {
+-	// the idea is the same as update_sr_nz_flags: we AND with a mask that zeroes out the bit we care about
+-	// then we OR with a mask that have the bit we care about in the same position that we zeroed
+-	RzILOpBool *v_flag_value = AND(
+-		INV(MSB(old_value)),
+-		old_carry);
+-
+-	return update_sr_v_flag(v_flag_value, old_sr_value);
+-}
+-
+-RZ_OWN RzILOpBitVector *update_sr_c_flag(RzILOpBool *new_carry, RZ_OWN RzILOpBitVector *old_sr_value) {
+-	return LOGOR(old_sr_value, BOOL_TO_BV(new_carry, 16));
+-}
+-
+-RZ_OWN RzILOpBitVector *update_sr_c_flag_add(RZ_OWN RzILOpBitVector *op1, RZ_OWN RzILOpBitVector *op2,
+-	RZ_OWN RzILOpBitVector *result, RZ_OWN RzILOpBitVector *old_sr_value) {
+-	// Review any truth table for a 3-input full adder, and observe that the carry out is 1 if and only if
+-	//			1- Both of the inputs are 1
+-	//			2- One of the inputs is 1 while the result is 0
+-	// In this context, the "inputs" are the most significant bits of the full 16-bit operands
+-	RzILOpBool *op1_msb = MSB(op1);
+-	RzILOpBool *op2_msb = MSB(op2);
+-
+-	RzILOpBool *is_carry1 = AND(op1_msb, op2_msb);
+-	RzILOpBool *not_result_msb = INV(MSB(result));
+-
+-	RzILOpBool *is_carry2 = AND(not_result_msb, DUP(op1_msb));
+-	RzILOpBool *is_carry3 = AND(DUP(op2_msb), DUP(not_result_msb));
+-
+-	RzILOpBool *is_carry = OR(OR(is_carry1, is_carry2), is_carry3);
+-	return update_sr_c_flag(is_carry, old_sr_value);
+-}
+-
+-RZ_OWN RzILOpBitVector *update_sr_v_flag_add(RZ_OWN RzILOpBitVector *op1, RZ_OWN RzILOpBitVector *op2,
+-	RZ_OWN RzILOpBitVector *result, RZ_OWN RzILOpBitVector *old_sr_value) {
+-	// Overflow happens if and only if:
+-	//			Positive + Positive = Negative
+-	//			Negative + Negative = Positive
+-	RzILOpBool *op1_sign = MSB(op1);
+-	RzILOpBool *op2_sign = MSB(op2);
+-
+-	// XNOR is the binary equality operator
+-	RzILOpBool *op1_op2_have_same_sign = INV(XOR(op1_sign, op2_sign));
+-
+-	RzILOpBool *result_sign = MSB(result);
+-	RzILOpBool *result_has_different_sign = XOR(result_sign, DUP(op1_sign));
+-
+-	RzILOpBool *is_overflow = AND(op1_op2_have_same_sign, result_has_different_sign);
+-	return update_sr_v_flag(is_overflow, old_sr_value);
+-}
+-
+-RZ_OWN RzILOpEffect *set_rcc_flags(const char *operand_name, const char *result_name, const char *old_carry_name, const char *old_sr_name) {
+-	// n z as usual
+-	RzILOpBitVector *nz = update_sr_nz_flags(VARL(result_name), update_sr_clear_vcnz(VARL(old_sr_name)));
+-	// v especially for RCC
+-	RzILOpBitVector *vnz = update_sr_v_flag_rcc(VARL(operand_name), VARL(old_carry_name), nz);
+-	// and c from the discarded LSB
+-	RzILOpBitVector *cvnz = update_sr_c_flag(LSB(VARL(operand_name)), vnz);
+-
+-	return MSP430_SETR(MSP430_SR, cvnz);
+-}
+-
+-RZ_OWN RzILOpEffect *set_sxt_flags(const char *result_name) {
+-	// n z as usual
+-	RzILOpBitVector *nz = update_sr_nz_flags(VARL(result_name), update_sr_clear_vcnz(MSP430_GETR(MSP430_SR)));
+-	// c as not if result is zero
+-	RzILOpBitVector *cnz = update_sr_c_flag(INV(IS_ZERO(VARL(result_name))), nz);
+-
+-	// v as zero
+-	// no need to actually do this, v is already cleared from update_sr_clear_vcnz
+-
+-	return MSP430_SETR(MSP430_SR, cnz);
+-}
+-
+-RZ_OWN RzILOpEffect *set_and_flags(const char *result_name) {
+-	return set_sxt_flags(result_name);
+-}
+-
+-RZ_OWN RzILOpEffect *set_xor_flags(const char *source_name, const char *destination_name, const char *result_name) {
+-	// n z as usual
+-	RzILOpBitVector *nz = update_sr_nz_flags(VARL(result_name), update_sr_clear_vcnz(MSP430_GETR(MSP430_SR)));
+-	// c as not if result is zero
+-	RzILOpBitVector *cnz = update_sr_c_flag(INV(IS_ZERO(VARL(result_name))), nz);
+-	// v as if both operands are negative
+-	RzILOpBitVector *vcnz = update_sr_v_flag(AND(MSB(VARL(source_name)), MSB(VARL(destination_name))), cnz);
+-
+-	return MSP430_SETR(MSP430_SR, vcnz);
+-}
+-
+-RZ_OWN RzILOpEffect *set_add_flags(const char *source_name, const char *destination_name, const char *result_name) {
+-	// n z as usual
+-	RzILOpBitVector *nz = update_sr_nz_flags(VARL(result_name), update_sr_clear_vcnz(MSP430_GETR(MSP430_SR)));
+-	// c especially for the add
+-	RzILOpBitVector *cnz = update_sr_c_flag_add(VARL(source_name), VARL(destination_name), VARL(result_name), nz);
+-	// v especially for the add
+-	RzILOpBitVector *vcnz = update_sr_v_flag_add(VARL(source_name), VARL(destination_name), VARL(result_name), cnz);
+-
+-	return MSP430_SETR(MSP430_SR, vcnz);
+-}
+-
+-RZ_OWN RzILOpEffect *do_set_inc_flags(const char *result_name, const char *old_destination_name,
+-	RZ_OWN RzILOpBitVector *zero_carry_const, RZ_OWN RzILOpBitVector *overflow_const) {
+-	// n as usual
+-	RzILOpBool *is_negative = MSB(VARL(result_name));
+-	RzILOpBitVector *n = update_sr_n_flag(is_negative, update_sr_clear_vcnz(MSP430_GETR(MSP430_SR)));
+-
+-	// z c v by comparison to known constants
+-	RzILOpBool *is_zero_and_carry = EQ(VARL(old_destination_name), zero_carry_const);
+-	RzILOpBool *is_overflow = EQ(VARL(old_destination_name), overflow_const);
+-
+-	RzILOpBitVector *nzc = LOGOR(ITE(is_zero_and_carry, U16(0x0003), U16(0)), n);
+-	RzILOpBitVector *vnzc = update_sr_v_flag(is_overflow, nzc);
+-
+-	return MSP430_SETR(MSP430_SR, vnzc);
+-}
+-
+-RZ_OWN RzILOpEffect *set_incb_flags(const char *result_name, const char *old_destination_name) {
+-	return do_set_inc_flags(result_name, old_destination_name, U8(0xFF), U8(0x7F));
+-}
+-
+-RZ_OWN RzILOpEffect *set_inc_flags(const char *result_name, const char *old_destination_name) {
+-	return do_set_inc_flags(result_name, old_destination_name, U16(0xFFFF), U16(0x7FFF));
+-}
+-
+-RZ_OWN RzILOpEffect *do_set_dec_flags(const char *result_name, const char *old_destination_name,
+-	RZ_OWN RzILOpBitVector *zero_const, RZ_OWN RzILOpBitVector *carry_const, RZ_OWN RzILOpBitVector *overflow_const) {
+-	// n as usual
+-	RzILOpBool *is_negative = MSB(VARL(result_name));
+-	RzILOpBitVector *n = LOGOR(
+-		SHIFTL0(BOOL_TO_BV(is_negative, 16), U8(2)),
+-		update_sr_clear_vcnz(MSP430_GETR(MSP430_SR)));
+-
+-	// z c v by comparison to known constants
+-	RzILOpBool *is_zero = EQ(VARL(old_destination_name), zero_const);
+-	RzILOpBool *is_carry = INV(EQ(VARL(old_destination_name), carry_const));
+-	RzILOpBool *is_overflow = EQ(VARL(old_destination_name), overflow_const);
+-
+-	RzILOpBitVector *nzc = update_sr_z_flag(is_zero, update_sr_c_flag(is_carry, n));
+-	RzILOpBitVector *vnzc = update_sr_v_flag(is_overflow, nzc);
+-
+-	return MSP430_SETR(MSP430_SR, vnzc);
+-}
+-
+-RZ_OWN RzILOpEffect *set_decb_flags(const char *result_name, const char *old_destination_name) {
+-	return do_set_dec_flags(result_name, old_destination_name, U8(1), U8(0), U8(0x80));
+-}
+-
+-RZ_OWN RzILOpEffect *set_dec_flags(const char *result_name, const char *old_destination_name) {
+-	return do_set_dec_flags(result_name, old_destination_name, U16(1), U16(0), U16(0x8000));
+-}
+-
+-RZ_OWN RzILOpEffect *set_tst_flags(RZ_OWN RzILOpBitVector *operand) {
+-	// no need to do anything to v, it's already cleared
+-	RzILOpBitVector *cv = LOGOR(update_sr_clear_vcnz(MSP430_GETR(MSP430_SR)), U16(1)); // set c flag efficiently (no branching with ite, like bool2bv does)
+-
+-	RzILOpBitVector *nzcv = update_sr_nz_flags(VARL("operand"), cv);
+-
+-	return SEQ2(SETL("operand", operand), MSP430_SETR(MSP430_SR, nzcv));
+-}
+-
+-RZ_OWN RzILOpEffect *set_inv_flags(const char *result_name, const char *old_destination_name) {
+-	RzILOpBool *is_negative = MSB(VARL(result_name));
+-	RzILOpBool *is_zero = IS_ZERO(VARL(result_name));
+-	RzILOpBool *is_carry = INV(IS_ZERO(VARL(result_name)));
+-	RzILOpBool *is_overflow = MSB(VARL(old_destination_name));
+-
+-	return MSP430_SETR(MSP430_SR,
+-		update_sr_n_flag(is_negative,
+-			update_sr_z_flag(is_zero,
+-				update_sr_c_flag(is_carry,
+-					update_sr_v_flag(is_overflow, update_sr_clear_vcnz(MSP430_GETR(MSP430_SR)))))));
+-}
+-
+-RZ_OWN RzILOpEffect *set_sub_flags(const char *source_name, const char *neginc_source_name, const char *dst_name, const char *result_name,
+-	RZ_OWN RzILOpBitVector *carry_const, RZ_OWN RzILOpBitVector *overflow_const) {
+-	// n z as usual
+-	RzILOpBitVector *nz = update_sr_nz_flags(VARL(result_name), update_sr_clear_vcnz(MSP430_GETR(MSP430_SR)));
+-	// c especially for the sub
+-	RzILOpBitVector *_cnz = update_sr_c_flag_add(VARL(neginc_source_name), VARL(dst_name), VARL(result_name), nz);
+-	RzILOpBitVector *cnz = update_sr_c_flag(EQ(VARL(source_name), carry_const), _cnz);
+-	// v especially for the sub
+-	RzILOpBitVector *_vcnz = update_sr_v_flag_add(VARL(neginc_source_name), VARL(dst_name), VARL(result_name), cnz);
+-	RzILOpBitVector *vcnz = update_sr_v_flag(EQ(VARL(source_name), overflow_const), _vcnz);
+-
+-	return MSP430_SETR(MSP430_SR, vcnz);
+-}
+-
+-RzILOpEffect *set_setc_flags() {
+-	return MSP430_SETR(MSP430_SR, LOGOR(MSP430_GETR(MSP430_SR), U16(1)));
+-}
+-RzILOpEffect *set_setn_flags() {
+-	return MSP430_SETR(MSP430_SR, LOGOR(MSP430_GETR(MSP430_SR), U16(1 << 2)));
+-}
+-
+-RzILOpEffect *set_setz_flags() {
+-	return MSP430_SETR(MSP430_SR, LOGOR(MSP430_GETR(MSP430_SR), U16(1 << 1)));
+-}
+-
+-RzILOpEffect *set_clrc_flags() {
+-	return MSP430_SETR(MSP430_SR, LOGAND(MSP430_GETR(MSP430_SR), U16(~1)));
+-	;
+-}
+-
+-RzILOpEffect *set_clrn_flags() {
+-	return MSP430_SETR(MSP430_SR, LOGAND(MSP430_GETR(MSP430_SR), U16(~(1 << 2))));
+-}
+-
+-RzILOpEffect *set_clrz_flags() {
+-	return MSP430_SETR(MSP430_SR, LOGAND(MSP430_GETR(MSP430_SR), U16(~(1 << 1))));
+-}
+-
+-RzILOpBool *check_if_zero_carry() {
+-	return IS_ZERO(LOGAND(MSP430_GETR(MSP430_SP), U16(1)));
+-}
+-
+-#include <rz_il/rz_il_opbuilder_end.h>
+diff --git a/librz/arch/isa/msp430/msp430_il_getset.h b/librz/arch/isa/msp430/msp430_il_getset.h
+deleted file mode 100644
+index 2c29b74..0000000
+--- a/librz/arch/isa/msp430/msp430_il_getset.h
++++ /dev/null
+@@ -1,142 +0,0 @@
+-// SPDX-FileCopyrightText: 2024 Mostafa Mahmoud <ubermenchun@gmail.com>
+-// SPDX-License-Identifier: LGPL-3.0-only
+-
+-#include <msp430/msp430_il.h>
+-#include <msp430/msp430_register_names.h>
+-
+-#include <rz_il/rz_il_opbuilder_begin.h>
+-
+-#define MSP430_GETR(r)    VARG(msp430_register_names[r])
+-#define MSP430_SETR(r, v) SETG(msp430_register_names[r], v)
+-
+-#define WORD_SIZED_READ  1
+-#define WORD_SIZED_WRITE 2
+-
+-static inline ut8 word_sizedness(const Msp430Instruction *op);
+-
+-static inline RZ_OWN RzILOpBitVector *calculate_mem_address(Msp430AddressingMode mode, ut32 operand, ut64 current_addr) {
+-	switch (mode) {
+-	case MSP430_INDX: return ADD(U16(operand >> 8), MSP430_GETR(operand & 0x000000FF));
+-	case MSP430_SYM: return ADD(U16(operand), U16(current_addr));
+-	case MSP430_ABS: return U16(operand);
+-	case MSP430_IND_REG:
+-	case MSP430_IND_AUTOINC:
+-		return MSP430_GETR(operand);
+-
+-	default: return NULL;
+-	}
+-}
+-
+-static inline RZ_OWN RzILOpBitVector *decode_operand(const Msp430Instruction *op, Msp430AddressingMode mode, ut32 operand, ut64 current_addr) {
+-	switch (mode) {
+-	case MSP430_REG: {
+-		RzILOpBitVector *reg = MSP430_GETR(operand);
+-		if (word_sizedness(op) & WORD_SIZED_READ) {
+-			return reg;
+-		}
+-		return CAST(8, IL_FALSE, reg);
+-	}
+-
+-	case MSP430_IMM: {
+-		if (word_sizedness(op) & WORD_SIZED_READ) {
+-			return U16(operand);
+-		}
+-		return U8(operand);
+-	}
+-
+-	default: {
+-		RzILOpBitVector *address = calculate_mem_address(mode, operand, current_addr);
+-		if (address != NULL) {
+-			if (word_sizedness(op) & WORD_SIZED_READ) {
+-				return LOADW(16, address);
+-			}
+-			return LOADW(8, address);
+-		}
+-
+-		rz_warn_if_reached();
+-		return U8(0);
+-	}
+-	}
+-}
+-
+-static inline RZ_OWN RzILOpBitVector *get_source(const Msp430Instruction *op, ut64 current_addr) {
+-	return decode_operand(op, op->src_mode, op->src, current_addr);
+-}
+-
+-static inline RZ_OWN RzILOpBitVector *get_destination(const Msp430Instruction *op, ut64 current_addr) {
+-	return decode_operand(op, op->dst_mode, op->dst, current_addr);
+-}
+-
+-typedef struct {
+-	RzILOpBitVector *first;
+-	RzILOpBitVector *second;
+-} BVPair;
+-
+-// special getter for swpb
+-// returns the destination as a "destructured" pair of bytes
+-static inline RZ_OWN BVPair get_destination_destructured(const Msp430Instruction *op, ut64 current_addr) {
+-	switch (op->dst_mode) {
+-	case MSP430_REG: {
+-		RzILOpBitVector *reg = MSP430_GETR(op->dst);
+-		BVPair res;
+-		res.first = CAST(8, IL_FALSE, reg);
+-		res.second = CAST(8, IL_FALSE, SHIFTR0(DUP(reg), U8(8)));
+-		return res;
+-	}
+-	default: {
+-		RzILOpBitVector *address = calculate_mem_address(op->dst_mode, op->dst, current_addr);
+-		if (address != NULL) {
+-			BVPair res;
+-			res.first = LOAD(address);
+-			res.second = LOAD(ADD(DUP(address), U16(1)));
+-			return res;
+-		}
+-
+-		rz_warn_if_reached();
+-		BVPair dummy = { .first = U8(0), .second = U8(0) };
+-		return dummy;
+-	}
+-	}
+-}
+-
+-static inline RZ_OWN RzILOpEffect *set_destination(const Msp430Instruction *op, RzILOpBitVector *new_value, ut64 current_addr) {
+-	switch (op->dst_mode) {
+-	case MSP430_REG: {
+-		if (word_sizedness(op) & WORD_SIZED_WRITE) {
+-			return MSP430_SETR(op->dst, new_value);
+-		}
+-		// the general idea is: First we zero the lower byte through ANDing with 0xFF00
+-		//                      Then we assign the lower byte to the (byte-length) result through ORing with 0x00<result>
+-		// the overall effect is that only the lower byte is assigned, which is what byte-sized operations do
+-		return MSP430_SETR(op->dst, UNSIGNED(16, new_value));
+-	}
+-
+-	default: {
+-		RzILOpBitVector *address = calculate_mem_address(op->dst_mode, op->dst, current_addr);
+-		if (address != NULL) {
+-			if (word_sizedness(op) & WORD_SIZED_WRITE) {
+-				return STOREW(address, new_value);
+-			}
+-			return STORE(address, new_value);
+-		}
+-
+-		rz_warn_if_reached();
+-		return NOP();
+-	}
+-	}
+-}
+-
+-static inline ut8 word_sizedness(const Msp430Instruction *op) {
+-	// the sign extend is special: it always reads a byte but writes a word
+-	// this is the only reason there are 2 flags for the sizedness of a read and the sizedness of a write
+-	if (op->opcode == MSP430_SXT) {
+-		return WORD_SIZED_WRITE;
+-	}
+-
+-	// otherwise, all instructions read and write with the same sizedness
+-	// 0 means the read and write are both byte-sized
+-	// 3 = 1|2 means the read and the write are both word-sized
+-	return (op->is_byte) ? 0 : (WORD_SIZED_READ | WORD_SIZED_WRITE);
+-}
+-
+-#include <rz_il/rz_il_opbuilder_end.h>
+diff --git a/librz/arch/isa/msp430/msp430_il_jmp_utils.h b/librz/arch/isa/msp430/msp430_il_jmp_utils.h
+deleted file mode 100644
+index ea39e2e..0000000
+--- a/librz/arch/isa/msp430/msp430_il_jmp_utils.h
++++ /dev/null
+@@ -1,62 +0,0 @@
+-// SPDX-FileCopyrightText: 2024 Mostafa Mahmoud <ubermenchun@gmail.com>
+-// SPDX-License-Identifier: LGPL-3.0-only
+-
+-#include <rz_analysis.h>
+-#include <msp430/msp430_disas.h>
+-
+-#include <rz_il/rz_il_opbuilder_begin.h>
+-
+-RZ_OWN RzILOpBitVector *abs_addr_from_rel_addr(RzILOpBitVector *curr_pc, st16 rel_addr) {
+-	return ADD(curr_pc, S16(rel_addr));
+-}
+-
+-RzILOpBool *mk_jne_cond(RzILOpBitVector *curr_sr) {
+-	// test if the Z bit in the SR register is 0
+-	return IS_ZERO(LOGAND(curr_sr, U16(2)));
+-}
+-
+-RzILOpBool *mk_jnc_cond(RzILOpBitVector *curr_sr) {
+-	// test if the C bit in the SR register is 0
+-	return IS_ZERO(LOGAND(curr_sr, U16(1)));
+-}
+-
+-RzILOpBool *mk_jn_cond(RzILOpBitVector *curr_sr) {
+-	// test if the N flag in the SR register is 1
+-	return EQ(LOGAND(curr_sr, U16(4)), U16(4));
+-}
+-
+-RzILOpBool *mk_jge_cond(RzILOpBitVector *curr_sr) {
+-	int mask = 4 | (1 << 8);
+-	RzILOpBitVector *nv = LOGAND(curr_sr, U16(mask));
+-	// test if both the N and V flags are set or reset
+-	return OR(IS_ZERO(nv), EQ(DUP(nv), U16(mask)));
+-}
+-
+-#include <rz_il/rz_il_opbuilder_end.h>
+-
+-typedef RzILOpBool *(*JmpConditionConstructor)(RzILOpBitVector *curr_sr);
+-
+-JmpConditionConstructor jmp_condition_constructors[] = {
+-	[MSP430_JNE] = mk_jne_cond,
+-	[MSP430_JEQ] = mk_jne_cond, // invert by switching the THEN and ELSE
+-	[MSP430_JNC] = mk_jnc_cond,
+-	[MSP430_JC] = mk_jnc_cond, // invert by switching the THEN and ELSE
+-	[MSP430_JN] = mk_jn_cond,
+-	[MSP430_JGE] = mk_jge_cond,
+-	[MSP430_JL] = mk_jge_cond // invert by switching the THEN and ELSE
+-};
+-
+-enum jmp_trigger {
+-	JMP_THEN,
+-	JMP_ELSE
+-};
+-
+-enum jmp_trigger jmp_condition_triggers[] = {
+-	[MSP430_JNE] = JMP_THEN,
+-	[MSP430_JEQ] = JMP_ELSE,
+-	[MSP430_JNC] = JMP_THEN,
+-	[MSP430_JC] = JMP_ELSE,
+-	[MSP430_JN] = JMP_THEN,
+-	[MSP430_JGE] = JMP_THEN,
+-	[MSP430_JL] = JMP_ELSE
+-};
+diff --git a/librz/arch/p/analysis/analysis_msp430.c b/librz/arch/p/analysis/analysis_msp430.c
+index f0b3952..ab14600 100644
+--- a/librz/arch/p/analysis/analysis_msp430.c
++++ b/librz/arch/p/analysis/analysis_msp430.c
+@@ -88,8 +88,7 @@ static int msp430_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut
+ 	}
+ 
+ 	if (mask & RZ_ANALYSIS_OP_MASK_IL) {
+-		RzILOpEffect *il_op = rz_msp430_lift_instr(analysis, &cmd, addr, op->size);
+-		op->il_op = il_op;
++		op->il_op = rz_msp430_lift_instr(buf, len, addr, op->size);
+ 	}
+ 	return ret;
+ }
