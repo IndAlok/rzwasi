@@ -1,0 +1,13 @@
+{
+  "name": "jaguar-gpu",
+  "url": "https://github.com/rizinorg/rizin-extras.git",
+  "commit": "b758e6bbe743dc92ba502225d954e4256f8e9f65",
+  "license": "LGPL-3.0-only",
+  "part": "jaguar-gpu",
+  "patches": ["words.patch"],
+  "sources": [
+    {"library": "jaguar_gpu", "kind": "asm", "files": ["jaguar-gpu/jaguar-gpu.c"], "flags": []}
+  ],
+  "commands": [],
+  "settings": {}
+}

@@ -14,7 +14,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 import scenes
-from compare import Answer, Engines, as_released, expected, first_line, judge, marked, run, same_status, settle, too_slow, unlike, whole, written
+from compare import PLUGINS, Answer, Engines, as_released, expected, first_line, judge, marked, run, same_status, settle, too_slow, unlike, whole, written
 
 BYTES = 'p8 0x100 @ entry0'
 # the native side runs on this machine, so nothing here may reach the host, a process or the network.
@@ -30,16 +30,17 @@ SKIPPED = {
     'the help, which is compared entry by entry': r'[?]',
     'time, chance, addresses, process numbers or how the program was built':
         r'%[$]|(ad|ar[aA]|clippy|date|fortune|inittime|pt[.]|sleep|time|ver[jq]?|wr)$',
-    'gadgets, payloads, overflow patterns and key search are out of scope': r'/[CJR]|g|ppd|wD',
+    'leaves what it emulates in the memory of the native release, the scenes have each form': r'/[CJR]',
+    'payloads and overflow patterns are out of scope': r'g|ppd|wD',
     'ends the pinned native release': r'(abll|cu|fl=|pb)$',
     'opens or closes files': r'o([+acnoux]?$|[cdno]|b(?![.l])|p)',
     'takes another file': r'(F[cds]|afco|arp[go]|cfj?|diff|idpx|k[do]|tos?|w(af|ff|u|xf)|yfa?)$',
     'can run without end or for minutes': r'B|(/mb|aaaa)$|ae(c|s[os]?u|zsu)',
 }
 # the first two leave the pinned native release with broken lists and the next ones can give a function a wrong name, so
-# commands after them would differ too. then come one that leaves little of a function, an empty map over the program, and
-# a mask for all writes.
-ALONE = re.compile('(fa|afbet|afs.*|afu|om|wm)$')
+# commands after them would differ too, as they would after those that only the package carries out. then come one that
+# leaves little of a function, an empty map over the program, and a mask for all writes.
+ALONE = re.compile('(fa|afbet|afs.*|aad|aafe|aef|afbc|afbe|afu|om|wm)$')
 # these take away or move what the others show.
 LATE = ('afva', 'avgd', 'avgm', 'fR', 'oma', 'omm')
 SKIP = re.compile('|'.join(f'(?:{pattern})' for pattern in SKIPPED.values()))
@@ -50,7 +51,7 @@ MODE = re.compile(r' \((JSON|quiet|quietest|sdb|verbose|verbose JSON|table|graph
 SETUP = '; '.join([
     'aaa', 'e io.cache=true', 'CC note one @ entry0', 'f+ flag_one 4 @ entry0', 'm+ mark_one entry0+8 note', 'ahi 10 @ entry0',
     'Cd 4 @ entry0+0x40', 'Ch 4 @ entry0+0x50', 'td "struct pair_s { int a; int b; };"', 'td "enum hue_e { red = 1 };"', 'pfn point dd',
-    'fs search', 'fs extra', 'f flag_two 8 @ entry0+0x60', 'fs *', 's entry0'])
+    'fss+ search', 'fss+ extra', 'f flag_two 8 @ entry0+0x60', 'fss-', 'fss-', 's entry0'])
 WORDS = [('instr', 'nop'), ('reg', 'rax'), ('hex', '9090'), ('type', 'int'), ('enum', 'hue_e'), ('var', 'var_ch'),
          ('comment', 'hello'), ('flag', 'flag_one'), ('size', '0x10'), ('len', '0x10'), ('bits', '32'), ('addr', 'entry0'),
          ('offset', 'entry0'), ('value', '0x10'), ('regex', 'main'), ('cc', 'amd64'), ('format', 'xx'), ('struct', 'pair_s'),
@@ -158,6 +159,12 @@ def leftover(native, browser, native_before, browser_before, patched=False):
     return dict(status='unavailable' if native == native_before else 'equal')
 
 
+def byte_lines(state):
+    """(project, bytes) with a line for each byte, so that the answer holds only what was written and none of the program around it."""
+    project, data = state
+    return project, '\n'.join(f'{at}: {pair}' for at, pair in enumerate(re.findall('..', data)))
+
+
 def compare(group, every, engines, sample, recorded):
     """one row for each call. without every, only the last project is saved and has a row of its own."""
     lines = [SETUP, *(call for call, _ in group)]
@@ -199,11 +206,11 @@ def compare(group, every, engines, sample, recorded):
                 continue
             row = dict(suite='commands', stage='aaa', cmd=line, command=group[at - 1][1], **row)
             known = recorded.get(('aaa', line), (None, None))
-            if engines.jsdec and not known[0] and b'jsdec' in listing[at].text:
-                known = written([listing[at].text]), 'The optional decompiler adds a plug-in and its settings'
+            if not known[0] and any(plugin['name'].encode() in listing[at].text for plugin in engines.plugins):
+                known = written([listing[at].text]), PLUGINS
             yield settle(row, *known)
         if not every:
-            yield dict(suite='commands', stage='aaa', cmd='Ps after ' + line, command='Ps', **leftover(*states[at], *states[0], engines.patched))
+            yield dict(suite='commands', stage='aaa', cmd='Ps after ' + line, command='Ps', **leftover(*map(byte_lines, (*states[at], *states[0])), engines.patched))
 
 
 REFUSALS = ('Live debugging is not available in this build.', 'Visual mode requires scr.interactive=true.',
@@ -239,7 +246,7 @@ if __name__ == '__main__':
     records = with_plain_names(json.loads(engines.official(samples[0], ['?*j'])[0].text))
     # answers that differ on purpose are only recorded for the sample that is the same on every machine. the others skip these
     # calls, but not the ones that only leave marks.
-    known = {cmd for (_, cmd), (_, why) in expected('commands', Path('functions.elf'), engines.jsdec).items() if why != MARKS}
+    known = {cmd for (_, cmd), (_, why) in expected('commands', Path('functions.elf'), engines.plugins).items() if why != MARKS}
     jobs = [('commands', partial(refused, records), samples[0])]
     jobs += [('commands', partial(scenes.compare, at, records), samples[0].with_name(name)) for at, (name, _) in enumerate(scenes.SCENES)]
     for sample in samples:
