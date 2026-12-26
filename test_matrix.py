@@ -715,10 +715,10 @@ class CommittedTests(unittest.TestCase):
             self.assertTrue(reason and not reason.endswith('.'))
             self.assertLessEqual(set(entry['owner'].split(', ')), patches | {'browser', 'release'}, reason)
             self.assertRegex(entry['review'], r'^\d+\.\d+\.\d+$')
-            for samples in entry['answers'].values():
+            for suite, samples in entry['answers'].items():
                 for name, stages in samples.items():
-                    # the facts of a compiled sample follow from its source.
-                    self.assertTrue(MADE_BY[name] == () or stages.keys() <= {'native', 'package'})
+                    # the facts of a compiled sample follow from its source, the names of commands from none.
+                    self.assertTrue(suite == 'completion' or MADE_BY[name] == () or stages.keys() <= {'native', 'package'})
                     self.assertTrue(all(answers and all(isinstance(text, str) for text in answers.values()) for answers in stages.values()))
 
 
