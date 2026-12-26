@@ -364,6 +364,33 @@ def rows(suite, steps, reference, answers, recorded={}):
         yield settle(row, *recorded.get(key, (None, None)))
 
 
+# models of instructions of these were compared with processors that are not rizin. the wrong ones are repaired or gone.
+COMPARED = {'arm', 'mips', 'msp430', 'ppc', 'x86'}
+MODELS = 'The model of an instruction gives the result of the processor, or there is none'
+
+
+def same_but_models(left, right):
+    """whether two lists of instructions are equal without their models."""
+    try:
+        left, right = ([{**op, 'rzil': None} for op in json.loads(text)] for text in (left, right))
+    except ValueError:
+        return False
+    return left == right
+
+
+def modelled(steps, reference, answers, arch=None):
+    """descriptions of instructions that differ only in their models. without arch the label begins with it."""
+    found = {}
+    for key, group in groupby(zip(steps, reference, answers), key=lambda item: item[0][:2]):
+        group = list(group)
+        unlike = [(theirs, mine) for _, theirs, mine in group if theirs.text != mine.text]
+        if not unlike or 'aoj' not in group[-1][0].command or (arch or key[1].split()[0]) not in COMPARED:
+            continue
+        if all(same_but_models(theirs.text, mine.text) for theirs, mine in unlike):
+            found[key] = (written(mine.text for _, _, mine in group), MODELS)
+    return found
+
+
 def too_slow(name, cmd):
     """these take from seconds to a minute on two files, also in the official program."""
     return name in ('pe64.exe', 'linked.macho') and cmd.startswith(('/m', '/p', 'pm', 'p-e'))
@@ -656,8 +683,9 @@ def through_project(engines, suite, sample, before, after, recorded, marks=[], d
             shown, known = renamed(*debugged, before, official, native)
             recorded = {**accepted(engines, known), **recorded}
         browser = engines.browser(sample, [*first, f'@project {path}'])
+        arch = engines.official(sample, ['e asm.arch'])[0].text.decode().strip()
         yield from rows(suite, before, engines.with_status(official, sample, first), browser[:len(first)],
-                        {**accepted(engines, widened(before, official)), **recorded})
+                        {**accepted(engines, {**widened(before, official), **modelled(before, official, browser, arch)}), **recorded})
         if len(browser) <= len(first):
             raise ValueError('The browser engine did not save the project')
         yield saved(before[-1].stage, native, browser[-1])
@@ -692,7 +720,7 @@ def through_project(engines, suite, sample, before, after, recorded, marks=[], d
         if browser:
             yield saved('restored', native, browser.pop(0), variadic(path.read_text(errors='replace')))
         kept = opened(names, after, official, shown[len(first) + 1:], browser)
-        yield from rows(suite, after, theirs, browser, {**accepted(engines, {**kept, **widened(after, official), **(as_saved(after, official, shown[len(first) + 1:], browser) if cplusplus else {})}), **recorded})
+        yield from rows(suite, after, theirs, browser, {**accepted(engines, {**kept, **widened(after, official), **modelled(after, theirs, browser, arch), **(as_saved(after, official, shown[len(first) + 1:], browser) if cplusplus else {})}), **recorded})
 
 
 
@@ -989,7 +1017,8 @@ def targets(engines, sample, recorded):
             steps += [Step('open', f'{name} {bits} {order} {cpu}'.strip(), f'{chosen}; {report}') for report in reports]
         commands = [step.command for step in steps]
         reference = [Answer(status, text) for (status, _), (_, text) in zip(engines.adapter(sample, commands), engines.official(sample, commands))]
-        yield from rows('targets', steps, reference, engines.browser(sample, commands), recorded)
+        browser = engines.browser(sample, commands)
+        yield from rows('targets', steps, reference, browser, accepted(engines, modelled(steps, reference, browser)) | recorded)
 
 
 def extensions(engines, sample, recorded):

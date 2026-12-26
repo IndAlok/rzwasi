@@ -1584,5 +1584,10 @@
     }
    }
   }
+ },
+ "The model of an instruction gives the result of the processor, or there is none": {
+  "owner": "results-x86, results-mips, results-ppc, results-msp430, results-arm",
+  "review": "0.11.0",
+  "answers": {}
  }
 }
