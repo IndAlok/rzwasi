@@ -19,6 +19,7 @@ function engine(mod) {
   assert.ok(id > 0);
   return {
     fs: mod.FS,
+    own: () => mod.ownPlugins,
     heap: () => mod.HEAPU8.length,
     // the memory at address 0 can be read and is zero, so reading through a null pointer goes unnoticed. 255 makes it trap.
     null(value) { mod.HEAPU8.fill(value, 0, 16); },
@@ -389,6 +390,22 @@ const tool = (name, ...args) => execFileSync(process.execPath, [join(__dirname, 
 const leb = (value) => (value > 127 ? [(value & 127) | 128, ...leb(value >>> 7)] : [value]);
 const section = (id, body) => [id, ...leb(body.length), ...body];
 
+// runs single instructions: [bytes, registers before, registers after]. without the last one the machine has to stop.
+function calculates(rz, [arch, bits, big = 0, cpu = ''], rows) {
+  for (const [code, before, after, steps = 1] of rows) {
+    rz.raw('/step', Buffer.from(code.padEnd(512, '0'), 'hex'), arch, bits, '0x1000', big);
+    if (cpu) rz.text('e asm.cpu=' + cpu);
+    rz.text('e io.cache=true; ' + Object.entries(before).map(([name, value]) => `ar ${name}=${value}`).join('; ') + '; aezi @ 0x1000');
+    const given = `${code} ${Object.entries(before).map(([name, value]) => `${name}=${value}`)}`;
+    // without a result the step has to fail.
+    if (!after) { assert.notEqual(rz.run('aezsej ' + steps).status, 0, given); continue; }
+    rz.text('aezsej ' + steps);
+    const { PC: pc, ...values } = JSON.parse(rz.text('aezvj'));
+    values.pc = pc;
+    for (const [name, value] of Object.entries(after)) assert.equal(BigInt(values[name]), BigInt(value), `${given}: ${name}`);
+  }
+}
+
 // a module with one function per body, and the file offset of each body's first instruction.
 function wasm(...bodies) {
   const code = [...leb(bodies.length)];
@@ -560,6 +577,20 @@ function decompile(rz, arch, big, pieces) {
 const step7 = Buffer.from(`70700101010800010000008e00000000034a1228373002e16c8c2c71001c000600140024c10049300000d080c10049b10000f080c2005400c3006c004c005382
 3003000d4b806500010000140000000205020502050205020502050505050505050e052001002200000000000000000000000000000000000000000000000000
 000010004de50000000000000000`.replace(/\n/g, ''), 'hex');
+
+// eight bundles: a branch, a call, a jump back, one that no processor takes, registers of 256 bits.
+const kvx = '009e00e00c0204b8158d040041010088400009710800009800f0037f0000d00f42000df54c000f27fdffff170c0204b80c020438842004810400053e0000d00f'
+  + '';
+
+// a file of a zip archive.
+function unzip(archive, name) {
+  for (let at = archive.readUInt32LE(archive.length - 6); ; at += 46 + archive.readUInt16LE(at + 28)) {
+    if (archive.toString('latin1', at + 46, at + 46 + archive.readUInt16LE(at + 28)) != name) continue;
+    const place = archive.readUInt32LE(at + 42);
+    const start = place + 30 + archive.readUInt16LE(place + 26) + archive.readUInt16LE(place + 28);
+    return inflateRawSync(archive.subarray(start, start + archive.readUInt32LE(at + 20)));
+  }
+}
 
 const checks = {
   'callable-index'(rz) {
@@ -1941,6 +1972,157 @@ const checks = {
     rz.text('idp /small.pdb');
     assert.match(rz.text('ts'), /^Point$/m);
   },
+  'signed-remainder'(rz) {
+    const all = (1n << 64n) - 1n;
+    calculates(rz, ['riscv', 64], [[7, 2, 1n], [7, -2, 1n], [-7, 2, all], [-7, -2, all]].map(([x, y, a0]) => ['3365b502', { a0: BigInt(x) & all, a1: BigInt(y) & all }, { a0 }]));
+  },
+  'results-mips'(rz) {
+    const high = '0xffffffff80000000';
+    calculates(rz, ['mips', 32, 1], [
+      ['0085102a', { a0: 1, a1: 2 }, { v0: 1 }], ['0085102a', { a0: 2, a1: 1 }, { v0: 0 }],
+      ['00a41004', { a0: 1, a1: 33 }, { v0: 2 }], ['00a41006', { a0: 4, a1: 33 }, { v0: 2 }], ['00a41007', { a0: '0x80000000', a1: 33 }, { v0: '0xc0000000' }],
+      ['0085001a', { a0: 7, a1: '0xfffffffe' }, { lo: '0xfffffffd', hi: 1 }], ['0085001a', { a0: '0xfffffff9', a1: 2 }, { lo: '0xfffffffd', hi: '0xffffffff' }], ['0085001a', { a0: 7 }],
+      ['00851020', { a0: 3, a1: 4 }, { v0: 7 }], ['00851020', { a0: '0x7fffffff', a1: 1 }], ['00851022', { a0: '0x80000000', a1: 1 }],
+      ['04910010', { a0: '0xffffffff' }, { ra: '0x1008', pc: '0x1004' }], ['00850034', { a0: 1, a1: 1 }], ['00850034', { a0: 1, a1: 2 }, { pc: '0x1004' }], ['0000000c', {}],
+      ['7c820fc0', { a0: 1 }], ['74000001', {}],
+      ['0413c02c', {}, { ra: '0x1008', pc: '0xffff10b4' }, 2], ['46201006', {}],
+    ]);
+    calculates(rz, ['mips', 64, 1], [
+      ['00851021', { a0: '0x7fffffff', a1: 1 }, { v0: high }], ['3c028000', {}, { v0: high }], ['00041000', { a0: '0x180000000' }, { v0: high }],
+      ['00850018', { a0: '0x7fffffff', a1: 4 }, { hi: 1, lo: '0xfffffffffffffffc' }], ['0085102d', { a0: '0x7fffffff', a1: 1 }, { v0: '0x80000000' }],
+    ]);
+    calculates(rz, ['mips', 32, 1, 'mips32r6'], [['7c851260', { a0: '0x11223344', a1: '0x55667788' }, { v0: '0x66778811' }], ['e8000004', {}, { ra: '0x1004', pc: '0x1014' }], ['20040010', { a0: 1 }, { ra: '0x1004', pc: '0x1004' }],
+      // the code that jr had before release 6.
+      ['00800009', { a0: '0x2000' }, { pc: '0x2000' }, 2], ['00800008', { a0: '0x2000' }]]);
+    // relative to the instruction, from the manual: the emulator has none of them.
+    calculates(rz, ['mips', 64, 1, 'mips64r6'], [
+      ['75018a64', {}, { at: '0xffffffff8a640000' }], ['0546c112', { t2: 1 }, { t2: '0xffffc11200000001' }], ['ed1f1234', {}, { t0: '0x12340000' }], ['ed1e8000', {}, { t0: '0xffffffff80001000' }],
+      ['ed000001', {}, { t0: '0x1004' }], ['ed08000180000000', {}, { t0: high }], ['ed10000180000000', {}, { t0: '0x80000000' }], ['ed180001000000008000000000000001', {}, { t0: '0x8000000000000001' }], ['74103089', {}],
+    ]);
+  },
+  'results-x86'(rz) {
+    calculates(rz, ['x86', 64], [
+      ['d0c8', { rax: 1 }, { rax: 128, cf: 1, of: 1 }], ['d0c8', { rax: 3, cf: 1 }, { rax: 129, cf: 1, of: 1 }], ['d0c8', { rax: 128, cf: 1 }, { rax: 64, cf: 0, of: 1 }],
+      ['d3e0', { rax: 1, cf: 1, of: 1 }, { rax: 1, cf: 1, of: 1 }], ['d3c8', { rax: 1, cf: 1, of: 1 }, { rax: 1, cf: 1, of: 1 }], ['d3f8', { rax: 1, of: 1 }, { rax: 1, of: 1 }],
+      ['d9c1', { st0: 2, st1: 1 }, { st0: 1, st1: 2 }], ['d8f1', { st1: 1 }, { st0: 0 }], ['d8c1', { st1: 1, cwd: '0x37f' }, { st0: 1 }], ['d8c1', { st1: 1, cwd: '0x27f' }],
+      ['d815000000000000c07f', {}, { swd: '0x4500' }], ['df250000000012', {}, { st0: '0x4002c000000000000000', swd: '0x3800' }], ['dfe0', {}],
+      ['d81500000000000080bf', {}, { swd: 0 }], ['df25000000001200000000000000000001', {}, { st0: '0x4002c000000000000000' }],
+      ['dbf1', { of: 1, sf: 1, af: 1 }, { zf: 1, of: 0, sf: 0, af: 0 }], ['67488d4001', { rax: '0xffffffff' }, { rax: 0 }],
+      ['664183c001', { r8: '0x1ffff' }, { r8: '0x10000' }], ['41fec0', { r8: '0x1ff' }, { r8: '0x100' }], ['488b0501000000', { rax: 5 }, { rax: 0 }], ['498b02', { r10: '0x1000' }, { rax: '0x28b49' }],
+      ['d9e9', { cwd: '0x37f' }, { st0: '0x4000d49a784bcd1b8afe' }], ['d9eb', { cwd: '0x37f' }, { st0: '0x4000c90fdaa22168c235' }], ['d9eb', { cwd: '0xf7f' }, { st0: '0x4000c90fdaa22168c234' }], ['d9ec', { cwd: '0x37f' }, { st0: '0x3ffd9a209a84fbcff799' }],
+      ['d92dfaffffff', {}, { cwd: '0x0d59' }], ['648b00', {}], ['64488d4001', {}, { rax: 1 }],
+      ['f20f10db', {}], ['f20fc2db02', {}], ['f2440f58c1', {}], ['f20f58c1', { xmm0: '0x3ff0000000000000', xmm1: '0x3ff0000000000000' }, { xmm0: '0x4000000000000000' }], ['0fa2', {}],
+      ['f7d8', { rax: 0 }, { zf: 1, pf: 1, cf: 0 }], ['f7d8', { rax: 1 }, { rax: '0xffffffff', sf: 1, af: 1, cf: 1, zf: 0 }], ['f6d8', { rax: 128 }, { rax: 128, of: 1, cf: 1 }],
+      ['83c8ff', { rax: 0 }, { rax: '0xffffffff', sf: 1 }], ['83d0ff', { rax: 1, cf: 1 }, { rax: 1, cf: 1 }], ['83d8ff', { rax: 1 }, { rax: 2, cf: 1 }], ['4883e0f0', { rax: '0x1ff' }, { rax: '0x1f0' }],
+      ['0f44c1', { rax: '0x100000005', rcx: 7 }, { rax: 5 }], ['8ed8', {}], ['ff18', { rax: '0x2000' }], ['0f20d8', {}],
+      ['cd80', {}], ['f4', {}], ['ec', {}], ['e620', {}], ['dbe3', { swd: 5 }, { cwd: '0x37f', swd: 0 }],
+      // where a branch may land, a pause, fences and hints change nothing.
+      ...['f30f1efa', 'f390', '0faee8', '0faef0', '0f1808'].map((code) => [code + 'b002', { rax: '0x3000' }, { rax: '0x3002' }, 2]),
+      // the count follows the size of the number, a quotient that is too large and a selector of 16 bits.
+      ['48d2f8', { rax: 128, rcx: 32 }, { rax: 128 }], ['def1', { st0: 2, st1: 1, cwd: '0x37f' }, { st0: '0x40008000000000000000' }],
+      ['66f7f9', { rax: '0x8000', rcx: 1 }], ['66f7f9', { rax: 7, rcx: 2 }, { rax: 3, rdx: 1 }], ['8c1e488b06', { rsi: '0x1000', ds: '0x2b' }, { rax: '0x68b48002b' }, 2],
+    ]);
+    // an address of an index and a constant has no base.
+    rz.raw('/base', Buffer.from('674b830c2d0000020000', 'hex'), 'x86', 64, '0x1000');
+    assert.equal(rz.text('pi 1').trim(), 'or qword [r13d*1+0x20000], 0x00');
+    calculates(rz, ['x86', 32], [['d8c1', { st1: 1, cwd: '0x37f' }, { st0: 1 }]]);
+    calculates(rz, ['x86', 16], [['d8c1', {}]]);
+    // both numbers are not a number.
+    rz.raw('/step', Buffer.from('d90502000000d8c00000c07f'.padEnd(512, '0'), 'hex'), 'x86', 64, '0x1000');
+    rz.text('aezi @ 0x1000; aezsej 1');
+    assert.notEqual(rz.run('aezsej 1').status, 0);
+    // the parts of a model that can stop are the last ones.
+    assert.equal(rz.text('aoi 1 @ 0x1006').trim().split('\n').length, 1);
+  },
+  'results-ppc'(rz) {
+    calculates(rz, ['ppc', 32, 1], [
+      ['7c0006ac38600005', {}, { r3: 5 }, 2],
+      ['7c832830', { r4: 1, r5: 64 }, { r3: 1 }], ['7c832830', { r4: 1, r5: 32 }, { r3: 0 }], ['7c832c30', { r4: 8, r5: 65 }, { r3: 4 }],
+      ['7c832e30', { r4: '0x80000000', r5: 63 }, { r3: '0xffffffff', ca: 1 }], ['7c642810', { r4: 0, r5: 7 }, { r3: 7, ca: 1 }],
+      ['7c642bd6', { r4: 7, r5: 0 }], ['7c642bd6', { r4: 7, r5: 2 }, { r3: 3 }], ['7fe00008', {}], ['7c842808', { r4: 1, r5: 1 }], ['7c842808', { r4: 1, r5: 2 }, { pc: '0x1004' }], ['44000002', {}],
+      ['4e800021', { lr: '0x2000' }, { pc: '0x2000', lr: '0x1004' }], ['7c302026', { cr6: 5 }, { r1: '0x50' }], ['7dd02120', { r14: '0x50' }, { cr6: 5 }],
+      ['7c37f026', {}], ['8c800000', {}], ['4e000420', { ctr: '0x2000' }], ['e8830000', { r3: '0x2000' }],
+      ['42c4a00e', {}, { pc: '0xffffa00c' }], ['7c830035', { r4: 1 }, { r3: 31, cr0: 4 }], ['54a2d97e', { r5: '0x2e' }, { r2: 1 }], ['54af027f', { r5: '0x77bb83ad' }, { r15: '0x3b83ad' }],
+    ]);
+    calculates(rz, ['ppc', 64, 1], [['7a4f7c08', { r18: '0xfffffffffffffff9' }, { r15: '0xfffffffc8000' }], ['7c832836', { r4: 1, r5: 64 }, { r3: 0 }], ['7c832e34', { r4: '0x8000000000000000', r5: 64 }, { r3: '0xffffffffffffffff', ca: 1 }]]);
+  },
+  'results-msp430'(rz) {
+    calculates(rz, ['msp430', 16], [
+      ['1f83', { r15: 10 }, { r15: 9, sr: 1 }], ['3645', { r5: '0x1040' }, { r5: '0x1042' }], ['0f63', { r15: '0x7fff', sr: 1 }, { r15: '0x8000', sr: '0x104' }],
+      ['0f63', { r15: 0, sr: 1 << 2 }, { r15: 0, sr: 2 }], ['8512', { r5: '0x3000', sp: '0x1080' }, { pc: '0x3000', sp: '0x107e' }], ['0640', {}, { r6: '0x1002' }],
+      ['2445', { r5: '0x1041' }],
+    ]);
+  },
+  'results-6502'(rz) {
+    calculates(rz, ['6502', 8], [
+      ['6946', { a: '0x58', C: 1, D: 1 }, { a: 5, C: 1, Z: 0 }], ['6946', { a: '0x58', C: 1 }, { a: '0x9f', C: 0, V: 1 }],
+      ['e902', { a: '0x32', D: 1 }, { a: '0x29', C: 1 }], ['e934', { a: '0x21', C: 1, D: 1 }, { a: '0x87', C: 0 }],
+      ['6cff10', {}, { pc: '0x6c00' }], ['cb10', { a: '0x3f', x: '0x1f' }, { x: '0xf', C: 1 }],
+      ['02', {}], ['6b10', {}], ['bb0020', {}], ['9f0020', {}],
+    ]);
+  },
+  'results-arm'(rz) {
+    calculates(rz, ['arm', 32], [
+      ['010000ef', {}], ['110920f2', { d0: 2, d1: 3 }, { d0: 6 }], ['25af07e2', { r7: 255 }, { r10: '0x94' }], ['e4032ee2', {}, { r0: '0x90000003' }],
+      ['4110b0e1', { r1: '0x80000000' }, { r1: '0xffffffff', cf: 1 }], ['800011e0', { r0: '0x80000000', r1: '0xffffffff' }, { r0: 0, cf: 1, zf: 1 }],
+      ['020011e7', { r1: '0x1004', r2: 4 }, { r0: '0xe7110002' }], ['0f0011e7', { r1: '0x1004' }],
+      ['010030e1', { r0: 1, r1: 1 }, { zf: 1 }], ['120081e6', { r1: '0x11112222', r2: '0x33334444' }, { r0: '0x33332222' }],
+      ['109817f3', {}, { d9: '0xffffffffffffffff' }], ['1f7d86f3', {}, { d7: '0xefffff00efffff' }], ['7c4a84f3', {}, { d4: '0x33ff33ff33ff33ff', d5: '0x33ff33ff33ff33ff' }],
+      ['8101b2f3', { d0: '0x0706050403020100', d1: '0x0f0e0d0c0b0a0908' }, { d0: '0x0b030a0209010800', d1: '0x0f070e060d050c04' }], ['0100b2f3', { d0: 1, d1: 2 }, { d0: 2, d1: 1 }],
+      // vectors count denormals as zero, single numbers keep them and pass a signaling nan on first.
+      ['020d01f2', { d1: '0x3f8000003f800000', d2: '0x140000000' }, { d0: '0x3f80000040400000' }], ['020b31ee', { d1: '0x7ff8000000000001', d2: '0x7ff0000000000002' }, { d0: '0x7ff8000000000002' }],
+      ['600ab4ee', { d0: '0x3f8000007fc00000' }, { fpscr: '0x30000000' }], ['c00abdee', { d0: '0x4f800000' }, { d0: '0x7fffffff' }], ['8f0ca1f4', { r1: '0x1000' }, { d0: '0xf4a10c8ff4a10c8f' }],
+      // another rounding, and an address that is not aligned.
+      ['020b31ee', { fpscr: '0x400000' }], ['000b91ed', { r1: '0x1002' }],
+      // the load replaces the index of the base. the base as target and pc as target of a constant are unpredictable.
+      ['a5555ce6', { r12: '0x1080', r5: '0x800' }, { r12: '0x107f', r5: 0 }], ['2c4294e4', { r4: '0x1000' }], ['1afd0ce3', {}],
+      // the same for bits that have to be zero and for the registers of another mode.
+      ['15d21ee3', {}], ['8200f7e8', { r7: '0x1000' }],
+      // an exclusive store only stores behind a load of the same address.
+      ['030c49e1', {}],
+      ['932f81e1', { r1: '0x1080' }, { r2: 1 }], ['9f0f91e1932f81e1', { r1: '0x1080' }, { r2: 0 }, 2], ['9f0f91e1', { r1: '0x1082' }],
+    ]);
+    calculates(rz, ['arm', 16], [['53f06230', { cf: 1 }, { r0: '0x62626262', cf: 1 }], ['d2e9d526', { r2: '0xcb0' }, { r2: 0, r6: 0 }], ['54eb4093', {}], ['fdbf', {}], ['97faa4f2', {}]]);
+    // the block of an it changes with its bytes.
+    rz.raw('/it', Buffer.from('08bf00200020', 'hex'), 'arm', 16, '0x1000');
+    assert.match(rz.text('e io.cache=true; pi 3; wx 9cbf @ 0x1000; pi 3'), /^it eq\nmoveq .*\nmovs .*\nitt ls\nmovls .*\nmovls /);
+    // no address counts as the one of an exclusive load.
+    rz.raw('/exclusive', Buffer.from('930fcbe1', 'hex'), 'arm', 32, '0x1000');
+    rz.text('o malloc://16 0xfffffff0; ar r11=0xffffffff; aezi @ 0x1000; aezsej 1');
+    assert.equal(BigInt(JSON.parse(rz.text('aezvj')).r0), 1n);
+    calculates(rz, ['arm', 64], [
+      ['bf3b03d5400080d2', {}, { x0: 2 }, 2], ['df3f03d5400080d2', {}, { x0: 2 }, 2],
+      ['3f0002fa', { x1: 5, x2: 5, cf: 1 }, { zf: 1, cf: 1, nf: 0 }], ['e00300fa', {}, { x0: '0xffffffffffffffff', cf: 0 }],
+      ['010000d4', {}], ['020000d4', {}], ['1a0943d3', { x8: 5 }, { x26: '0xa000000000000000' }], ['32d3cf8a', { x15: 16, x25: '0x7fffffffffffffff' }, { x18: '0x10000' }],
+      ['e2395ab3', { x2: 1, x15: 3 }, { x2: '0xc000000001' }], ['e01f7cb3', { x0: '0xffff' }, { x0: '0xf00f' }], ['20101f53', { x1: 31 }, { x0: 62 }], ['6f3c7a29', { x3: '0x1080' }],
+      ['237c0288', { x1: '0x1080' }, { x2: 1 }], ['207c5f88237c0288', { x1: '0x1080' }, { x2: 0 }, 2], ['207c5f88', { x1: '0x1081' }],
+    ]);
+  },
+  'stop-reasons'(rz) {
+    rz.raw('/step', Buffer.from('00851020', 'hex'), 'mips', 32, '0x1000', 1);
+    rz.text('ar a0=0x7fffffff; ar a1=1; aezi @ 0x1000');
+    assert.match(rz.log('aezs'), /ends with 'overflow'/);
+    // the target of the jump is odd.
+    rz.raw('/step', Buffer.from('0060000800000000', 'hex'), 'mips', 32, '0x1000', 1);
+    rz.text('ar v1=0x1001; aezi @ 0x1000; aezs 2');
+    assert.match(rz.log('aezs'), /address 0x00001001, it is not aligned/);
+    // the seek stays at 32-bit code while thumb code runs. adds r0, 8; adds r0, 7
+    rz.raw('/step', Buffer.from('00bf08300730', 'hex'), 'arm', 32, '0x1000');
+    rz.text('ahb 16 @ 0x1002; ar r0=0; aezi @ 0x1002');
+    for (const [pc, r0] of [[0x1004, 8], [0x1006, 15]]) {
+      rz.text('s 0x1000; aezs');
+      assert.deepEqual(['pc', 'r0'].map((name) => Number(rz.text('ar ' + name).split('=')[1])), [pc, r0]);
+    }
+  },
+  'delay-slots'(rz) {
+    // a branch, one of the likely kind that is not taken, and one without a slot. the instruction behind it sets v0.
+    for (const [code, a0, steps, pc, v0, cpu] of [['10000003', 0, 1, 0x1004, 0], ['10000003', 0, 2, 0x1010, 5], ['10000000', 0, 2, 0x1004, 5], ['50800003', 1, 1, 0x1008, 0], ['50800003', 0, 2, 0x1010, 5], ['d8800003', 0, 1, 0x1010, 0, 'mips32r6']]) {
+      rz.raw('/step', Buffer.from(code + '24020005' + '00'.repeat(24), 'hex'), 'mips', 32, '0x1000', 1);
+      if (cpu) rz.text('e asm.cpu=' + cpu);
+      rz.text(`ar a0=${a0}; aezi @ 0x1000; aezs ${steps}`);
+      assert.deepEqual(['pc', 'v0'].map((name) => Number(rz.text(`ar ${name}`).split('=')[1])), [pc, v0], code + ' ' + steps);
+    }
+  },
   'search-windows'(rz) {
     // a header can claim a terabyte that is not there.
     rz.raw('/small', new Uint8Array(64), 'x86', 64, '0');
@@ -2392,6 +2574,15 @@ const checks = {
     assert.ok(chunks.includes('0x30b50') && !/corrupted/i.test(chunks), chunks);
   },
   unavailable(rz) {
+    // two plugins of the catalog have no place here, and their commands say so.
+    for (const command of ['Frs', 'Fr?', 'o frida://attach/local//1']) {
+      assert.match(rz.log(command), /rz-frida attaches to running programs/, command);
+      assert.notEqual(rz.run(command).status, 0, command);
+    }
+    for (const command of ['sil', 'sil?']) {
+      assert.match(rz.log(command), /rz-silhouette asks a server/, command);
+      assert.notEqual(rz.run(command).status, 0, command);
+    }
     rz.open('/tiny', readFileSync(sample));
     for (const command of ['V', 'VV', 'Vp', 'Vpp', 'Vv', 'Ve', 'v', 'e scr.interactive=true; VV']) {
       assert.equal(rz.run(command).status, 2, command);
@@ -2831,7 +3022,7 @@ const checks = {
       return readFileSync(join(directory, 'data', digest));
     });
     // a list needs no file, an analysis only those of its processor.
-    assert.equal(rz.text('Fl').match(/\.sig/g).length, Object.keys(later).length);
+    assert.equal(rz.text('Fl').match(/\.sig/g).length, Object.keys(later).filter(name => name.startsWith('sigdb/')).length);
     assert.deepEqual(asked, []);
     rz.text('Fa elf/x86/64/');
     assert.deepEqual(asked.sort(), Object.keys(later).filter(name => name.startsWith('sigdb/elf/x86/64/')).sort());
@@ -2864,6 +3055,23 @@ const checks = {
     const blocks = JSON.parse(rz.text('afbj @ 0')).map(({ addr }) => addr);
     for (const start of [0, 8, 12, 16]) assert.ok(blocks.includes(start), `${start} of ${blocks}`);
     assert.ok(!blocks.includes(6), `${blocks}`);
+  },
+  'kvx/bundles'(rz) {
+    rz.raw('/code', Buffer.from(kvx, 'hex'), 'kvx', 64, '0');
+    assert.equal(rz.text('pi 6'), 'make $r0 = 0x12345678\nld $r1 = 0x8[$r12] ;;\ncb.dnez $r1? 0x20\naddd $r2 = $r0, $r1 ;;\ncall 0x34\nnop ;;\n');
+    rz.text('af @ 0');
+    assert.deepEqual(JSON.parse(rz.text('afbj @ 0')).map(({ addr }) => addr).sort((a, b) => a - b), [0, 0x14, 0x1c, 0x20]);
+    // two loads want the same unit.
+    assert.equal(rz.text('pi 1 @ 0x2c'), 'invalid\n');
+    assert.equal(JSON.parse(rz.text('aoj 1 @ 0x2c'))[0].type, 'ill');
+    // the second instruction of a bundle that is known already.
+    rz.text('pi 2 @ 0xc; e io.cache=true; wx 4000cd71 @ 0x10');
+    assert.equal(rz.text('pi 1 @ 0x10'), 'addd $r51 = $r0, $r1 ;;\n');
+  },
+  'kvx/names'(rz) {
+    rz.raw('/code', Buffer.from(kvx, 'hex'), 'kvx', 64, '0');
+    assert.equal(rz.text('pi 2 @ 0x34'), 'alignv $a1 = $a2, $a3, 0x4\ncopyo $r0r1r2r3 = $r4r5r6r7 ;;\n');
+    assert.deepEqual(JSON.parse(rz.text('aoj 2 @ 0x20')).map(({ type }) => type), ['sub', 'store']);
   },
   'zpu/names'(rz) {
     rz.raw('/code', Buffer.from('1521505270717385', 'hex'), 'zpu', 32, '0', 1);
@@ -2901,6 +3109,14 @@ const checks = {
     refused('<device><a></b>', /line 1: .*not valid XML/);
     refused(file(timer.replace('0x80000000', 'here')), /"here" is not a number for baseAddress/);
     refused(file(timer.replace('<dim>2<', '<dim>5000000<')), /more than 1000000 registers/);
+    let asked = 0;
+    rz.stop(() => ++asked > 2);
+    refused(file(timer.replace('<dim>2<', '<dim>900000<')), /stopped/);
+    rz.stop();
+    // a project keeps the names and their comments.
+    const before = [rz.text('flj'), rz.text('CClj')];
+    rz.text('Ps /device.rzdb; f-*; CC-*; Po /device.rzdb');
+    assert.deepEqual([rz.text('flj'), rz.text('CClj')], before);
   },
   'jsdec/x86'(rz) { decompile(rz, 'x86', 0, x86); },
   'jsdec/ppc'(rz) { decompile(rz, 'ppc', 1, powerpc); },
@@ -2919,11 +3135,120 @@ const checks = {
     rz.text('afn loc.imp.one @ 0x200');
     assert.match(rz.text('pdd @ sym.go'), /eax = one \(/);
   },
+  // the script takes seconds for a large function.
+  'jsdec/stop'(rz) {
+    const block = [0x83, 0xf8, 0x05, 0x74, 0x02, 0x01, 0xd8];
+    rz.raw('/branches', [...Array(200).fill(block).flat(), 0xc3], 'x86', 64, '0');
+    rz.text('af');
+    const whole = rz.text('pdd');
+    assert.equal(whole.match(/if \(/g)?.length, 200);
+    let asked = 0;
+    rz.stop(() => ++asked > 2);
+    const stopped = rz.text('pdd');
+    rz.stop(undefined);
+    assert.ok(!stopped.includes('if ('), 'jsdec went on after the stop');
+    assert.equal(rz.text('pdd'), whole);
+  },
+  'plugin-file'(rz) {
+    rz.open('/words.so', Buffer.from('no plugin'));
+    const failed = (command, reason) => {
+      const { status, error } = rz.run(command);
+      assert.notEqual(status, 0, command);
+      assert.match(error, reason);
+    };
+    failed('L /missing.so', /missing\.so/);
+    failed('L /words.so', /words\.so/);
+    if (!manifest.plugins.length) return;
+    failed('L /missing.so', /no such file/);
+    failed('L /words.so', /no webassembly module/);
+  },
+  'own-plugin'(rz) {
+    if (!manifest.kit) return;
+    const plugin = unzip(readFileSync(join(directory, 'plugin-kit.zip')), 'hello.so');
+    rz.fs.writeFile('/hello.so', plugin);
+    rz.raw('/code', [0x31, 0xc0, 0xc3], 'x86', 64, '0x10');
+    assert.notEqual(rz.run('hello you').status, 0);
+    rz.text('L /hello.so');
+    rz.text('af @ 0x10');
+    assert.equal(rz.text('hello you @ 0x10'), 'hello you, 0x00000010, 1 functions\n');
+    assert.match(rz.text('Lc~hello'), /^hello: An example/);
+    assert.match(rz.text('hello?'), /Say hello/);
+    // a mistake in its arguments is one of the person who types.
+    assert.notEqual(rz.run('hello').status, 0);
+    const failed = (name, bytes, reason) => {
+      rz.fs.writeFile(name, Uint8Array.from(bytes));
+      const { status, error } = rz.run('L ' + name);
+      assert.notEqual(status, 0, name);
+      assert.match(error, reason);
+    };
+    failed('/hello.so', plugin, /already been loaded/);
+    failed('/half.so', plugin.subarray(0, plugin.length / 2), /half\.so/);
+    failed('/native.so', [0x7f, 0x45, 0x4c, 0x46, 2, 1, 1], /operating system/);
+    const version = plugin.indexOf(Buffer.from(manifest.version + '\0'));
+    const older = Buffer.from(plugin);
+    older[version] = 0x39;
+    failed('/older.so', older, /different Rizin version/);
+    // c++ with its library, in the same session.
+    rz.fs.writeFile('/letters.so', unzip(readFileSync(join(directory, 'plugin-kit.zip')), 'letters.so'));
+    rz.text('L /letters.so');
+    assert.equal(rz.text('letters hello'), 'e 1\nh 1\nl 2\no 1\n');
+    // it stays usable after a refused one, and another session begins without it.
+    assert.match(rz.text('hello again'), /hello again/);
+    let own = rz.next();
+    own.raw('/code', [0xc3], 'x86', 64, '0');
+    assert.notEqual(own.run('hello you').status, 0);
+    own.text('L /hello.so');
+    assert.match(own.text('hello you'), /hello you, 0x00000000, 0 functions/);
+    // rizin looks for plugins in a folder of the person too.
+    const folder = '/home/web_user/.local/lib/rizin/plugins';
+    rz.fs.mkdirTree(folder);
+    for (const [name, bytes] of [['hello.so', plugin], ['half.so', plugin.subarray(0, 100)], ['older.so', older], ['readme.txt', plugin]]) rz.fs.writeFile(`${folder}/${name}`, bytes);
+    for (let start = 0; start < 3; start++) {
+      own = own.next();
+      own.raw('/code', [0xc3], 'x86', 64, '0');
+      assert.match(own.text('hello you'), /hello you, 0x00000000, 0 functions/);
+      own.run('oc /code');
+      assert.match(own.text('hello again'), /hello again/);
+    }
+    const { 'hello.so': good, 'half.so': half, 'older.so': old, ...rest } = rz.own();
+    assert.equal(good, '');
+    assert.match(half, /half\.so/);
+    assert.match(old, /different Rizin version/);
+    assert.deepEqual(rest, {});
+  },
+  'later-plugins'(rz) {
+    const files = Object.keys(manifest.later).filter(name => name.startsWith('plugins/'));
+    const read = [];
+    const reading = answer => rz.later((digest, name) => {
+      if (name.startsWith('plugins/')) read.push(name);
+      return answer(join(directory, 'data', digest));
+    }, () => {});
+    // lists and settings know the plugin before its file is there.
+    reading(readFileSync);
+    rz.raw('/code', [0x31, 0xc0, 0xc3], 'x86', 64, '0');
+    rz.text('af @ 0');
+    for (const { name, commands, settings } of manifest.plugins) {
+      assert.match(rz.text('Lc') + rz.text('La'), new RegExp(name));
+      if (commands.length) rz.text(`${commands[0]}?`);
+      for (const setting of Object.keys(settings)) rz.text(`e ${setting}`);
+    }
+    assert.deepEqual(read, []);
+    if (!files.includes('plugins/jsdec.so')) return;
+    // without its file the command fails and says why. it works as soon as the file can be read.
+    reading(() => { throw new Error('no connection'); });
+    const { status, error } = rz.run('pdd @ 0');
+    assert.notEqual(status, 0);
+    assert.match(error, /jsdec cannot be used/);
+    reading(readFileSync);
+    assert.match(rz.text('pdd @ 0'), /return/);
+    rz.text('pdd @ 0');
+    assert.deepEqual(read, ['plugins/jsdec.so', 'plugins/jsdec.so']);
+  },
 };
 
 // rizin does this by itself now.
 const fixed = ['hint-bits', 'emulation-hooks'];
-const session = ['later-files', 'settings', 'out-of-memory', 'refused-memory', 'large-memory'];
+const session = ['later-files', 'later-plugins', 'own-plugin', 'settings', 'out-of-memory', 'refused-memory', 'large-memory'];
 
 async function check(name) {
   const mod = require(resolve(directory, 'rizin.js'));
