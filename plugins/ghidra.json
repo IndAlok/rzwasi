@@ -1,0 +1,252 @@
+{
+  "name": "ghidra",
+  "url": "https://github.com/rizinorg/rz-ghidra.git",
+  "commit": "2f54271fac069f8e98624021145b22234f973a89",
+  "license": "LGPL-3.0-or-later",
+  "needs": [
+    {
+      "name": "ghidra-sources",
+      "url": "https://github.com/rizinorg/ghidra.git",
+      "commit": "3e5d774389b3c4ff1c089ddf822f071c10f548a8",
+      "license": "Apache-2.0",
+      "folder": "ghidra/ghidra",
+      "part": [
+        "/LICENSE",
+        "/NOTICE",
+        "/Ghidra/Features/Decompiler/src/decompile/cpp/",
+        "/Ghidra/Processors/*/data/languages/"
+      ]
+    },
+    {
+      "name": "pugixml",
+      "url": "https://github.com/zeux/pugixml.git",
+      "commit": "fdf02957533645069bbea7cd2ed85a3014b42cf3",
+      "license": "MIT",
+      "folder": "third-party/pugixml"
+    }
+  ],
+  "patches": [
+    "descriptions.patch",
+    "share-folder.patch",
+    "stop.patch",
+    "errors.patch",
+    "raw-pcode.patch",
+    "float-registers.patch",
+    "parts.patch",
+    "switch.patch",
+    "pointer-size.patch",
+    "processors.patch",
+    "vectors.patch",
+    "stable-order.patch",
+    "largest-number.patch",
+    "temporaries.patch",
+    "indirect-target.patch",
+    "conditional.patch",
+    "long-operands.patch",
+    "flow-targets.patch"
+  ],
+  "generate": [
+    "ln -s ../../../subprojects/zlib-*/ zlib",
+    "make -s -j\"$(nproc)\" -f descriptions.mk"
+  ],
+  "data": {
+    "folder": "ghidra",
+    "files": [
+      "descriptions/*.sla",
+      "ghidra/ghidra/Ghidra/Processors/*/data/languages/*.ldefs",
+      "ghidra/ghidra/Ghidra/Processors/*/data/languages/*.pspec",
+      "ghidra/ghidra/Ghidra/Processors/*/data/languages/*.cspec",
+      "ghidra/ghidra/Ghidra/Processors/*/data/languages/old/riscv_deprecated.ldefs"
+    ]
+  },
+  "sources": [
+    {
+      "library": "core_ghidra",
+      "kind": "core",
+      "files": [
+        "src/core_plugin.c"
+      ],
+      "flags": [
+        "-Isrc"
+      ]
+    },
+    {
+      "library": "asm_ghidra",
+      "kind": "asm",
+      "files": [
+        "src/asm_plugin.c"
+      ],
+      "flags": [
+        "-Isrc"
+      ]
+    },
+    {
+      "library": "analysis_ghidra",
+      "kind": "analysis",
+      "files": [
+        "src/analysis_plugin.c"
+      ],
+      "flags": [
+        "-Isrc"
+      ]
+    },
+    {
+      "later": true,
+      "folder": "src",
+      "files": [
+        "analysis_ghidra.cpp",
+        "ArchMap.cpp",
+        "asm_ghidra.cpp",
+        "CodeXMLParse.cpp",
+        "core_ghidra.cpp",
+        "PcodeFixupPreprocessor.cpp",
+        "RizinArchitecture.cpp",
+        "RizinCommentDatabase.cpp",
+        "RizinLoadImage.cpp",
+        "RizinPrintC.cpp",
+        "RizinScope.cpp",
+        "RizinTypeFactory.cpp",
+        "RzCoreMutex.cpp",
+        "SleighAnalysisValue.cpp",
+        "SleighAsm.cpp",
+        "SleighInstruction.cpp"
+      ],
+      "flags": [
+        "-std=c++20",
+        "-Isrc",
+        "-Ighidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp",
+        "-Izlib",
+        "-Ithird-party/pugixml/src"
+      ]
+    },
+    {
+      "later": true,
+      "folder": "ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp",
+      "files": [
+        "marshal.cc",
+        "space.cc",
+        "float.cc",
+        "address.cc",
+        "pcoderaw.cc",
+        "translate.cc",
+        "opcodes.cc",
+        "globalcontext.cc",
+        "xml.cc",
+        "capability.cc",
+        "architecture.cc",
+        "options.cc",
+        "graph.cc",
+        "cover.cc",
+        "block.cc",
+        "cast.cc",
+        "typeop.cc",
+        "database.cc",
+        "cpool.cc",
+        "comment.cc",
+        "fspec.cc",
+        "action.cc",
+        "loadimage.cc",
+        "varnode.cc",
+        "op.cc",
+        "type.cc",
+        "variable.cc",
+        "varmap.cc",
+        "jumptable.cc",
+        "emulate.cc",
+        "emulateutil.cc",
+        "flow.cc",
+        "userop.cc",
+        "funcdata.cc",
+        "funcdata_block.cc",
+        "funcdata_varnode.cc",
+        "unionresolve.cc",
+        "funcdata_op.cc",
+        "pcodeinject.cc",
+        "heritage.cc",
+        "prefersplit.cc",
+        "rangeutil.cc",
+        "ruleaction.cc",
+        "subflow.cc",
+        "blockaction.cc",
+        "merge.cc",
+        "double.cc",
+        "coreaction.cc",
+        "condexe.cc",
+        "override.cc",
+        "dynamic.cc",
+        "crc32.cc",
+        "prettyprint.cc",
+        "printlanguage.cc",
+        "printc.cc",
+        "printjava.cc",
+        "memstate.cc",
+        "opbehavior.cc",
+        "paramid.cc",
+        "transform.cc",
+        "string_ghidra.cc",
+        "stringmanage.cc",
+        "bitfield.cc",
+        "expression.cc",
+        "multiprecision.cc",
+        "modelrules.cc",
+        "constseq.cc",
+        "libdecomp.cc",
+        "sleigh_arch.cc",
+        "sleigh.cc",
+        "inject_sleigh.cc",
+        "filemanage.cc",
+        "semantics.cc",
+        "slaformat.cc",
+        "compression.cc",
+        "slghsymbol.cc",
+        "context.cc",
+        "sleighbase.cc",
+        "slghpatexpress.cc",
+        "slghpattern.cc",
+        "pcodecompile.cc",
+        "pcodeparse.cc",
+        "grammar.cc"
+      ],
+      "flags": [
+        "-std=c++20",
+        "-Izlib"
+      ]
+    },
+    {
+      "later": true,
+      "folder": "third-party/pugixml/src",
+      "files": [
+        "pugixml.cpp"
+      ]
+    }
+  ],
+  "commands": [
+    "pdg",
+    "pdgd",
+    "pdgx",
+    "pdgj",
+    "pdgo",
+    "pdgs",
+    "pdgss",
+    "pdgsd",
+    "pdga",
+    "pdg*"
+  ],
+  "settings": {
+    "ghidra.cmt.cpp": "true",
+    "ghidra.cmt.indent": "4",
+    "ghidra.indent": "4",
+    "ghidra.lang": "",
+    "ghidra.linelen": "120",
+    "ghidra.maximplref": "2",
+    "ghidra.nl.brace.fcn": "true",
+    "ghidra.nl.brace.ifelse": "false",
+    "ghidra.nl.brace.loop": "false",
+    "ghidra.nl.brace.switch": "false",
+    "ghidra.nl.else": "false",
+    "ghidra.rawptr": "true",
+    "ghidra.ropropagate": "true",
+    "ghidra.sleighhome": "/usr/local/share/rizin/ghidra",
+    "ghidra.verbose": "true"
+  }
+}

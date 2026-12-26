@@ -266,6 +266,7 @@ CODE = {
     'mc7': '1001700b00036500fff800040500650010026501',
     'zpu': '1521505270717385',
     'jaguar-gpu': '9802567812347fe3fc24d7e0',
+    'kvx': '009e00e00c0204b8158d040041010088400009710800009800f0037f0000d00f42000df54c000f27fdffff170c0204b80c020438842004810400053e0000d00f',
 }
 # an organization block of a step 7 controller, the example of rz-libmc7.
 BLOCK = bytes.fromhex('''

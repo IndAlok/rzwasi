@@ -1,0 +1,73 @@
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/context.hh b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/context.hh
+index 48628c6..50aab1d 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/context.hh
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/context.hh
+@@ -17,6 +17,7 @@
+ #define __CONTEXT_HH__
+ 
+ #include "globalcontext.hh"
++#include <deque>
+ #include "opcodes.hh"
+ 
+ namespace ghidra {
+@@ -90,7 +91,7 @@ private:
+   Address naddr;		// Address of next instruction
+   mutable Address n2addr;	// Address of instruction after the next
+   Address calladdr;		// For injections, this is the address of the call being overridden
+-  vector<ConstructState> state; // Current resolved instruction
++  std::deque<ConstructState> state; // Current resolved instruction, grows without moving
+   ConstructState *base_state;
+   int4 alloc;			// Number of ConstructState's allocated
+   int4 delayslot;		// delayslot depth
+@@ -130,12 +131,15 @@ public:
+ };
+   
+ class ParserWalker {		// A class for walking the ParserContext
++public:
++  static const int4 maxdepth = 128;	// a list of registers nests once for each
++private:
+   const ParserContext *const_context;
+   const ParserContext *cross_context;
+ protected:
+   ConstructState *point;	// The current node being visited
+   int4 depth;			// Depth of the current node
+-  int4 breadcrumb[32];	// Path of operands from root
++  int4 breadcrumb[maxdepth];	// Path of operands from root
+ public:
+   ParserWalker(const ParserContext *c) { const_context = c; cross_context = (const ParserContext *)0; }
+   ParserWalker(const ParserContext *c,const ParserContext *cross) { const_context = c; cross_context = cross; }
+@@ -193,6 +197,12 @@ inline void ParserContext::deallocateState(ParserWalkerChange &walker) {
+ }
+ 
+ inline void ParserContext::allocateOperand(int4 i,ParserWalkerChange &walker) {
++  if (walker.depth + 1 >= ParserWalker::maxdepth)
++    throw LowlevelError("Instruction has too many nested operands");
++  if (alloc == state.size()) {
++    state.emplace_back();
++    state.back().resolve.resize(state.front().resolve.size());
++  }
+   ConstructState *opstate = &state[alloc++];
+   opstate->parent = walker.point;
+   opstate->ct = (Constructor *)0;
+diff --git a/src/SleighInstruction.h b/src/SleighInstruction.h
+index a158fc1..89e34d4 100644
+--- a/src/SleighInstruction.h
++++ b/src/SleighInstruction.h
+@@ -146,7 +146,7 @@ private:
+ 	ghidra::ConstructState *point = nullptr;          // The current node being visited
+ 	const std::vector<ghidra::OpTpl *> *oparray = nullptr; // current array of ops being traversed
+ 	ghidra::int4 depth;                               // Depth of current node within the tree
+-	ghidra::int4 breadcrumb[64];                      // Path of operands from the root
++	ghidra::int4 breadcrumb[ghidra::ParserWalker::maxdepth];                      // Path of operands from the root
+ 	int maxsize;                              // Maximum number of directives for this point
+ 	int sectionnum;
+ 
+@@ -465,6 +465,8 @@ public:
+ 
+ 	void allocateOperand(ghidra::int4 i)
+ 	{
++		if(depth + 1 >= maxdepth)
++			throw ghidra::LowlevelError("Instruction has too many nested operands");
+ 		ghidra::ConstructState *opstate = new ghidra::ConstructState;
+ 		opstate->ct = nullptr;
+ 		opstate->parent = point;
