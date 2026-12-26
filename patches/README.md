@@ -118,6 +118,7 @@ done
 | `jsdec/reads.patch` | decompiling writes a guessed type for each imported function into the project | open |
 | `jsdec/names.patch` | the decompiler goes on calling a renamed function by the name out of the file | open |
 | `jsdec/stop.patch` | a decompilation cannot be stopped: the script never asks, so a large function runs to its end and everything else waits | open |
+| `jsdec/data-names.patch` | the decompiler shows data that somebody gave a name without a dot as a number | open |
 | `kvx/bundles.patch` | the instructions of the last bundle stay after its bytes change or another file is opened, damaged code prints a warning about the program for each bundle and is analyzed as code, a bundle at the end of the block that `pd` reads is cut | open |
 | `kvx/names.patch` | the source of `copyo` is a system register, `alignv`, `aligno`, `copyv` and `movefo` name the neighbour of their register, `sbf` is a store, `lor` a load, and loads and stores with a condition have no type | open |
 | `mc7/header.patch` | the time of a block is made from its days, so it is wrong. the sections start with the interface and local data, but the code comes first and local data is not in the file | open |
@@ -125,6 +126,24 @@ done
 | `svd/reader.patch` | registers without `displayName` or a size of their own are left out, which are most, registers of one name replace each other, addresses from 0x80000000 on are wrong, copies, clusters and derived peripherals are not read, a missing or damaged file is a success | open |
 | `zpu/names.patch` | instructions with a number lose their name, `DUP`, `DUPSTACKB` and `LOADSP` are shown as `IM` | open |
 | `jaguar-gpu/words.patch` | `movei` shows its low half twice and is 2 bytes long instead of 6, a negative number of `cmpq` is shown as a positive one, words behind the end are read | open |
+| `ghidra/descriptions.patch` | the build makes one `riscv.sla` out of the 32 and the 64-bit description of risc-v, and neither has the name that `riscv.ldefs` asks for. `ghidra.lang=RISCV:…` finds no file | open |
+| `ghidra/share-folder.patch` | the descriptions are looked for in the folder of the package manager, not in `share/rizin/ghidra` | open |
+| `ghidra/stop.patch` | ctrl-c does not stop a decompilation | open |
+| `ghidra/errors.patch` | `pdga` and `pdgsd` for a processor that ghidra does not have end the program, and so do a damaged description and missing memory. a failed `pdg` reports success | open |
+| `ghidra/raw-pcode.patch` | `pdgsd` prints a large constant as the name of an address space | open |
+| `ghidra/float-registers.patch` | emulated numbers have the precision of a `long double`, which is another one on each processor. writes to registers of 32 and 64 bits store the bytes of the next size too | open |
+| `ghidra/parts.patch` | records, commands and settings are c++ like the decompiler, so nothing of it can wait for its first use | open |
+| `ghidra/switch.patch` | `asm.cpu` with another processor of ghidra keeps the instructions of the first one and ends the program, and a value of an instruction comes from a pointer | open |
+| `ghidra/pointer-size.patch` | `pdgx` gives the size of a pointer of the computer, so its answer differs between 32 and 64 bits | open |
+| `ghidra/processors.patch` | `pdg` does not find the descriptions of risc-v, xtensa, loongarch, bpf, z80, 8080, mcs-96, cr16 and the motorola 6805 to 6809 and hc12 families without `ghidra.lang` | open |
+| `ghidra/vectors.patch` | a function at an address that the description names, as the reset vector, cannot be decompiled: `No function in Scope` | open |
+| `ghidra/stable-order.patch` | what compares as equal is sorted as the c++ library likes it, so names of variables differ between two builds of the same source | open |
+| `ghidra/largest-number.patch` | the largest double is printed as `1.79769313486232e+308`, which is infinity for a compiler | open |
+| `ghidra/temporaries.patch` | `aoj`, `pd` and `aa` with `asm.arch=ghidra` end the program at instructions that use a part of a temporary or one that nothing wrote: `xch` of 8051 and 8048, `elpm` of avr, `sxtah` of arm. where they do not end it, the instruction is invalid | open |
+| `ghidra/indirect-target.patch` | the target of an indirect jump is read with the operands of the outermost part of the instruction. on 80251 that ends the program | open |
+| `ghidra/conditional.patch` | `aes` runs an instruction although its condition is false: `addne` of arm adds in both cases | open |
+| `ghidra/long-operands.patch` | an instruction with more than 75 parts or 32 nested ones ends the program, as `vldmia` of arm with 21 registers, and `lookupswitch` of the java machine | open |
+| `ghidra/flow-targets.patch` | `aoj` of an instruction that skips the next one ends the program (`sk` of toy). a jump whose target is not known and an instruction without a next one, as `int3`, get a random address, and hexagon answers with another target the second time | open |
 
 ## other inputs
 
