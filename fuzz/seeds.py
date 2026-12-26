@@ -7,12 +7,16 @@ from tempfile import TemporaryDirectory
 from zlib import compress
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent.parent)]
+import caches
 import documents
 import formats
 import kinds
+import records
+import shapes
+import windows
 from sessions import ask
 
-LARGEST = 1 << 16
+LARGEST = 82000
 
 TEXTS = {
     'format': ['xxd a b c', 'z', '[4]w', '2xw', '{8}b', '*z', 'e', 'f F g G', 'B (flags)a', 'E (state)b', '? (point)c', ':x', '.', 'N1 N2 N4 N8',
@@ -72,7 +76,7 @@ def generate(fixtures, companions, output, rizin):
     with TemporaryDirectory() as made:
         made = Path(made)
         kinds.generate(made)
-        files = small(made, fixtures, companions)
+        files = {**small(made, fixtures, companions), **shapes.generate(), **records.generate(), **windows.generate(), **caches.generate()}
     write(output / 'bin', files)
     write(output / 'file', files)
     write(output / 'pdb', {name: data for name, data in files.items() if name.endswith('.pdb')})
