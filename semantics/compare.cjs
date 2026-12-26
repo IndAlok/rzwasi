@@ -1,0 +1,250 @@
+// compares what the package computes for single instructions with a processor or an emulator that is not part of rizin.
+//   node semantics/compare.cjs <package> <target> [tries=300000] [keep=8] [cases=60] [part=1/4] [only=<name>] [out=<folder>] [record=1]
+//   node semantics/compare.cjs <package> <target> replay=<folder> [only=<name>] [out=<folder>]
+// record keeps the answers of the other side in the folder, replay compares with them again without it. <package> can be a native rizin.
+const { spawn } = require('node:child_process');
+const { createHash } = require('node:crypto');
+const { mkdirSync, readdirSync, readFileSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { createInterface } = require('node:readline');
+const { gunzipSync, gzipSync } = require('node:zlib');
+const { open } = require('./engine.cjs');
+const { random, search } = require('./forms.cjs');
+const { targets, byteAt } = require('./targets.cjs');
+const { undefinedAfter, mayStop } = require('./undefined.cjs');
+
+const [folder, name, ...rest] = process.argv.slice(2);
+const target = targets[name];
+if (!target) throw Error('targets: ' + Object.keys(targets).join(' '));
+const options = { tries: 300000, keep: 8, cases: 60, part: '1/1', only: '', out: '', seed: 1, record: '', replay: '', ...Object.fromEntries(rest.map((word) => word.split('='))) };
+for (const key of ['tries', 'keep', 'cases', 'seed']) options[key] = Number(options[key]);
+const [part, parts] = options.part.split('/').map(Number);
+const hex = (value) => '0x' + value.toString(16);
+
+// the other side. it says first which registers it knows.
+async function reference() {
+  const [program, ...args] = (process.env.REFERENCE ?? `python3 ${join(__dirname, 'reference.py')} ${name}`).split(' ');
+  let child, lines, names;
+  async function start() {
+    child = spawn(program, args, { stdio: ['pipe', 'pipe', 'inherit'] });
+    child.stdin.on('error', () => {});
+    lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    names = (await lines.next()).value.split(' ');
+  }
+  await start();
+  return {
+    names: () => names,
+    async run(code, steps, cases) {
+      child.stdin.write(`${cases.length} ${code} ${steps}\n` + cases.map((values) => names.map((key) => (values[key] ?? 0n).toString(16)).join(' ') + '\n').join(''));
+      const answers = [];
+      for (const _ of cases) {
+        const { value: line, done } = await lines.next();
+        // an instruction can damage the program that tests it.
+        if (done) { await start(); return undefined; }
+        const [state, writes] = line.split('|');
+        const [status, ...numbers] = state.trim().split(' ');
+        answers.push({
+          status, values: Object.fromEntries(numbers.map((number, at) => [names[at], BigInt('0x' + number)])),
+          writes: new Map(writes.trim().split(' ').filter(Boolean).map((row) => { const [at, byte] = row.split(':'); return [BigInt('0x' + at), parseInt(byte, 16)]; })),
+        });
+      }
+      return answers;
+    },
+    stop: () => child.kill(),
+  };
+}
+
+// an answer as text: the status, the registers that changed and the bytes that were written.
+const packed = (values, answer) => answer.status + ' ' + Object.entries(answer.values).filter(([key, value]) => value !== values[key]).map(([key, value]) => `${key}=${value.toString(16)}`).join(' ')
+  + '|' + [...answer.writes].map(([at, byte]) => `${at.toString(16)}=${byte.toString(16)}`).join(' ');
+function unpacked(values, text) {
+  const rows = (part) => part.split(' ').filter(Boolean).map((row) => row.split('=').map((word, at) => at || part === writes ? BigInt('0x' + word) : word));
+  const [state, writes] = text.slice(text.indexOf(' ') + 1).split('|');
+  return { status: text.slice(0, text.indexOf(' ')), values: { ...values, ...Object.fromEntries(rows(state)) }, writes: new Map(writes ? rows(writes).map(([at, byte]) => [at, Number(byte)]) : []) };
+}
+
+const ones = (width) => (1n << BigInt(width)) - 1n;
+const numbers = [0n, 0n, 1n, 1n, 2n, 3n, 7n, 8n, 15n, 16n, 31n, 32n, 33n, 63n, 64n, 0x7fn, 0x80n, 0xffn, 0x7fffn, 0x8000n, 0xffffn, 0x7fffffffn, 0x80000000n, 0xffffffffn, 0x100000000n];
+const singles = [0n, 0x80000000n, 0x3f800000n, 0xbf800000n, 0x3fc00000n, 0x40490fdbn, 0x7f800000n, 0xff800000n, 0x7fc00000n, 0x7f7fffffn, 0x00800000n, 1n, 0x4f000000n, 0xcf000000n, 0x5f000000n, 0x3effffffn];
+const doubles = [0n, 1n << 63n, 0x3ff0000000000000n, 0xbff0000000000000n, 0x3ff8000000000000n, 0x400921fb54442d18n, 0x7ff0000000000000n, 0xfff0000000000000n, 0x7ff8000000000000n, 0x7fefffffffffffffn, 0x0010000000000000n, 1n, 0x41e0000000000000n, 0xc1e0000000000000n, 0x43e0000000000000n, 0x3fdfffffffffffffn];
+
+function valuesOf(chance, names, widths, memory) {
+  const bits = (width) => { let value = 0n; for (let done = 0; done < width; done += 32) value = value << 32n | BigInt(chance.next()); return value & ones(width); };
+  // each case is mostly about data or mostly about places.
+  const places = memory ? 35 + chance.below(45) : chance.below(12) ? 0 : 20;
+  const values = {};
+  for (const key of names) {
+    const width = widths.get(key);
+    if (width < 8) { values[key] = bits(width); continue; }
+    if (/^(?:[fdsqv]|vs|xmm)\d+$/.test(key)) {
+      const kind = chance.below(4);
+      const list = kind === 1 ? singles : doubles;
+      const step = kind === 1 ? 32 : 64;
+      values[key] = 0n;
+      if (kind === 0) values[key] = bits(width);
+      else for (let done = 0; done < width; done += step) values[key] = values[key] << BigInt(step) | (chance.below(4) ? chance.pick(list) : bits(step));
+      values[key] &= ones(width);
+      continue;
+    }
+    if (chance.below(100) < places) {
+      const [start, length] = chance.pick(target.windows);
+      const near = start + BigInt(length >> 1) + BigInt(chance.below(256));
+      values[key] = near - (chance.below(3) ? near & 15n : 0n);
+      continue;
+    }
+    const kind = chance.below(memory ? 8 : 5);
+    if (kind === 0) values[key] = bits(width);
+    else if (kind === 1) values[key] = bits(1 + chance.below(width));
+    else if (kind === 2 || kind > 4) values[key] = BigInt(chance.below(kind > 5 ? 16 : 256));
+    else if (kind === 3) values[key] = chance.pick(numbers);
+    else values[key] = -chance.pick(numbers) - BigInt(chance.below(2));
+    values[key] &= ones(width);
+  }
+  return values;
+}
+
+async function main() {
+  const engine = await open(folder, target);
+  const kept = !options.replay ? [] : readdirSync(options.replay).filter((file) => file.startsWith(name + '-') && file.endsWith('.cases.gz')).map((file) => JSON.parse(gunzipSync(readFileSync(join(options.replay, file)))));
+  if (options.replay && !kept.length) throw Error(`no cases of ${name} in ${options.replay}`);
+  const other = options.replay ? { names: () => kept[0].names, stop() {} } : await reference();
+  const { pc } = engine;
+  const code = BigInt(target.code);
+  const known = new Set(engine.names.filter((key) => engine.widths.has(key)));
+  const names = other.names().filter((key) => known.has(key));
+  const lost = other.names().filter((key) => !known.has(key) && key !== pc);
+  if (lost.length) console.error('not in the machine:', lost.join(' '));
+  const windowAt = (at) => target.windows.find(([start, length]) => at >= start && at < start + BigInt(length));
+  for (const [start, length] of target.windows) {
+    for (let at = 0; at < length; at += 256) engine.write(start + BigInt(at), Buffer.from(Array.from({ length: 256 }, (_, place) => byteAt(start + BigInt(at + place)))).toString('hex'));
+  }
+  const started = Date.now();
+  const { forms: all, bare } = options.replay ? { forms: kept.flatMap(({ forms }) => forms), bare: [] } : search(engine, target, options);
+  console.error(`${all.length} forms, ${new Set(all.map((form) => form.name)).size} names in ${Math.round((Date.now() - started) / 1000)} s`);
+  all.sort((a, b) => a.key < b.key ? -1 : 1);
+  const forms = all.filter((form, at) => at % parts === part - 1 && (!options.only || new RegExp(`^(?:${options.only})$`).test(form.name)));
+
+  const fill = (values) => { values[pc] = code; target.derive?.(values); return values; };
+
+  // steps the engine and names what differs from the other side.
+  function differences(bytes, record, values, answer, steps) {
+    engine.setRegisters(values);
+    const events = engine.step();
+    // the empty instruction behind a branch.
+    if (steps > 1 && events.length) events.push(...engine.step());
+    const after = events.length ? engine.registers() : {};
+    const wrote = events.filter(({ type }) => type === 'mem_write').map(({ address }) => BigInt(address));
+    const raised = events.find(({ type }) => type === 'exception');
+    // the bytes around everything that one of the sides wrote.
+    const near = new Set([...wrote, ...answer?.writes.keys() ?? []].map((at) => at & ~15n).flatMap((at) => [at, at + 16n]).filter((at) => windowAt(at)));
+    const found = [];
+    const memory = new Map();
+    for (const row of near) {
+      const bytes = Buffer.from(engine.read(row, 16), 'hex');
+      const before = Buffer.from(Array.from({ length: 16 }, (_, at) => byteAt(row + BigInt(at))));
+      bytes.forEach((byte, at) => { if (byte !== before[at]) memory.set(row + BigInt(at), byte); });
+      if (!bytes.equals(before)) engine.write(row, before.toString('hex'));
+    }
+    if (!events.length || raised) return { stops: raised?.exception ?? 'nothing', found, after };
+    if (!answer) return { found, after };
+    if (answer.status !== 'ok') return { found: [answer.status], after };
+    const free = undefinedAfter(target, record, values, bytes);
+    for (const key of names) {
+      const mask = ones(engine.widths.get(key) ?? 64) & ~(free[key] ?? 0n);
+      if ((after[key] & mask) !== (answer.values[key] & mask)) found.push(key);
+    }
+    const next = after[pc];
+    if (next !== answer.values[pc]) found.push(pc);
+    if (!free.memory && [...new Set([...memory.keys(), ...answer.writes.keys()])].some((at) => memory.get(at) !== answer.writes.get(at))) found.push('memory');
+    return { found, after, memory };
+  }
+
+  // the cases of an instruction are the same each time.
+  const casesOf = (bytes, round, count, memory) => {
+    const chance = random(createHash('sha1').update(`${options.seed} ${bytes} ${round}`).digest().readUInt32LE());
+    return Array.from({ length: count }, () => fill(valuesOf(chance, names, engine.widths, memory)));
+  };
+  const recorded = [];
+  const results = [];
+  const shown = new Set();
+  for (const form of forms) {
+    const result = { name: form.name, key: form.key, samples: form.samples, right: 0, wrong: 0, stops: 0, skipped: {}, parts: {} };
+    results.push(result);
+    for (const bytes of form.samples) {
+      engine.write(code, bytes + '00'.repeat(8));
+      const record = engine.decode(code);
+      const text = JSON.stringify(record.rzil);
+      const old = form.cases?.[bytes];
+      if (!record?.size || !record.rzil) { result.gone = (result.gone ?? 0) + 1; continue; }
+      const memory = old ? old.memory : /"(?:loadw?|storew?)"/.test(text);
+      const steps = record.delay && target.arch === 'mips' && /"(?:jmp|goto)"/.test(text) ? 2 : 1;
+      const rounds = [];
+      if (options.record) recorded.push([form, bytes, { memory, count: options.cases, rounds }]);
+      let good = 0;
+      for (let round = 0; round < (old ? old.rounds.length : memory ? 6 : 2) && good < options.cases; round++) {
+        const cases = casesOf(bytes, round, old?.count ?? options.cases, memory);
+        const answers = old ? old.rounds[round]?.map((row, at) => unpacked(cases[at], row)) : await other.run(bytes, steps, cases);
+        rounds.push(answers?.map((answer, at) => packed(cases[at], answer)) ?? null);
+        if (!answers) { result.skipped.crash = (result.skipped.crash ?? 0) + 1; continue; }
+        for (const [at, answer] of answers.entries()) {
+          if (good >= options.cases) break;
+          if (answer.status === 'memory' || answer.status === 'invalid' || answer.status === 'system') { result.skipped[answer.status] = (result.skipped[answer.status] ?? 0) + 1; continue; }
+          good++;
+          let values = cases[at];
+          let { found, stops } = differences(bytes, record, values, answer, steps);
+          if (stops !== undefined) { if (answer.status === 'ok' && !(/"undefined"/.test(text) && mayStop(record, values))) { result.stops++; result.reason = stops; } else result.right++; continue; }
+          if (!found.length) { result.right++; continue; }
+          result.wrong++;
+          const first = !result.example;
+          for (const key of found) result.parts[key] = (result.parts[key] ?? 0) + 1;
+          if (!first) continue;
+          // the smallest values that still differ, once for each name and kind of fault.
+          let kept = answer;
+          const fault = `${form.name} ${found}`;
+          for (const key of shown.has(fault) || old ? [] : names) {
+            if (!values[key]) continue;
+            for (const value of [0n, 1n, values[key] & 255n]) {
+              if (value >= values[key]) continue;
+              const less = fill({ ...values, [key]: value });
+              const [again] = await other.run(bytes, steps, [less]) ?? [];
+              if (!again || again.status !== answer.status) continue;
+              const same = differences(bytes, record, less, again, steps);
+              if (same.stops !== undefined || !same.found.length) continue;
+              values = less; kept = again;
+              break;
+            }
+          }
+          shown.add(fault);
+          const last = differences(bytes, record, values, kept, steps);
+          const read = new Set(engine.events.filter(({ type }) => type === 'var_read').map((event) => event.name));
+          result.example = {
+            bytes, disasm: record.disasm, before: Object.fromEntries(names.filter((key) => values[key] && (!old || read.has(key) || last.found.includes(key))).map((key) => [key, hex(values[key])])),
+            differs: Object.fromEntries(last.found.map((key) => [key, key === 'memory' ? [...new Set([...last.memory.keys(), ...kept.writes.keys()])].map((at) => `${hex(at)}: ${last.memory.get(at)?.toString(16)} not ${kept.writes.get(at)?.toString(16)}`).join(', ')
+              : key in kept.values ? `${hex(last.after[key])} not ${hex(kept.values[key])}` : 'the processor stops'])),
+          };
+        }
+      }
+    }
+  }
+  other.stop();
+
+  const count = (test) => results.filter(test).length;
+  const summary = {
+    target: name, part: options.part, forms: results.length, names: new Set(results.map((row) => row.name)).size,
+    right: count((row) => !row.wrong && !row.stops && row.right), wrong: count((row) => row.wrong), stops: count((row) => !row.wrong && row.stops),
+    unproven: count((row) => !row.wrong && !row.stops && !row.right), ...options.replay && { gone: count((row) => row.gone) }, cases: results.reduce((sum, row) => sum + row.right + row.wrong + row.stops, 0), seconds: Math.round((Date.now() - started) / 1000),
+  };
+  console.log(JSON.stringify(summary));
+  if (options.out) {
+    mkdirSync(options.out, { recursive: true });
+    writeFileSync(join(options.out, `${name}-${part}.json`), JSON.stringify({ summary, bare: [...bare].sort(), results }, null, 1));
+    if (options.record) {
+      const rows = new Map(forms.map((form) => [form, { name: form.name, key: form.key, samples: form.samples, cases: {} }]));
+      for (const [form, bytes, cases] of recorded) rows.get(form).cases[bytes] = cases;
+      writeFileSync(join(options.out, `${name}-${part}.cases.gz`), gzipSync(JSON.stringify({ names: other.names(), forms: [...rows.values()] })));
+    }
+  }
+  process.exit(0);
+}
+
+main().catch((error) => { console.error(error); process.exit(1); });
