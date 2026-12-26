@@ -1,0 +1,38 @@
+diff --git a/librz/arch/isa/arm/arm_il64.c b/librz/arch/isa/arm/arm_il64.c
+index 95de59a..3ddd0d8 100644
+--- a/librz/arch/isa/arm/arm_il64.c
++++ b/librz/arch/isa/arm/arm_il64.c
+@@ -500,18 +500,21 @@ static RzILOpEffect *add_sub(cs_insn *insn) {
+ 		res = SUB(res, ITE(VARG("cf"), UN(bits, 0), UN(bits, 1)));
+ 		with_carry = true;
+ 	}
+-	RzILOpEffect *set = write_reg(REGID(0), res);
+-	bool update_flags = insn->detail->arm64.update_flags;
+-	if (update_flags) {
+-		return SEQ6(
+-			SETL("a", DUP(a)),
+-			SETL("b", DUP(b)),
+-			set,
+-			SETG("cf", (is_sub ? sub_carry : add_carry)(VARL("a"), VARL("b"), with_carry, bits)),
+-			SETG("vf", (is_sub ? sub_overflow : add_overflow)(VARL("a"), VARL("b"), REG(0))),
+-			update_flags_zn(REG(0)));
+-	}
+-	return set;
++	if (!insn->detail->arm64.update_flags) {
++		return write_reg(REGID(0), res);
++	}
++	RzILOpEffect *set_a = SETL("a", DUP(a));
++	RzILOpEffect *set_b = SETL("b", DUP(b));
++	// the zero register takes no result and write_reg frees it, but the flags depend on it
++	bool dropped = REGID(0) == ARM64_REG_XZR || REGID(0) == ARM64_REG_WZR;
++	RzILOpEffect *set = dropped ? SETL("res", res) : write_reg(REGID(0), res);
++	return SEQ6(
++		set_a,
++		set_b,
++		set,
++		SETG("cf", (is_sub ? sub_carry : add_carry)(VARL("a"), VARL("b"), with_carry, bits)),
++		SETG("vf", (is_sub ? sub_overflow : add_overflow)(VARL("a"), VARL("b"), dropped ? VARL("res") : REG(0))),
++		update_flags_zn(dropped ? VARL("res") : REG(0)));
+ }
+ 
+ /**
