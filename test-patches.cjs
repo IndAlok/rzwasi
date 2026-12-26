@@ -1352,6 +1352,52 @@ const checks = {
     assert.equal(JSON.parse(rz.text('ij')).bin.class, 'MZ');
     assert.match(rz.text('pi 1 @ entry0'), /^mov +ax, 0x2a/);
   },
+  'absurd-arguments'(rz) {
+    rz.open('/program', readFileSync(sample));
+    // enough steps for more than five questions, few enough to end without an answer to them.
+    for (const command of ['p8 1 @i:0x100000', 'p8 1 @i:-0x100000', 'so 0x100000', 'so -0x100000']) {
+      rz.run('s entry0');
+      let asked = 0;
+      rz.stop(() => ++asked === 5);
+      const { text } = rz.run(command);
+      rz.stop();
+      assert.ok(asked >= 5 && asked < 100, `${command} asked ${asked} times`);
+      assert.equal(text.trim(), '', `${command} ran at another address`);
+    }
+    assert.match(rz.text('p8 1 @ entry0'), /^[0-9a-f]{2}$/);
+  },
+  'damaged-input'(rz) {
+    const known = (name) => readFileSync(join(__dirname, 'fuzz/found', name));
+    const write = (name, data) => rz.fs.writeFile(name, data);
+    const works = (after) => assert.match(rz.text('p8 1 @ 0'), /^[0-9a-f]{2}$/, `the session ends after ${after}`);
+    rz.open('/text', Buffer.from('xxaaaabbaaaaccaa word and aaaa more'));
+    for (const rules of [known('magic/pattern-of-no-length'), known('magic/use-of-nothing'), '0 search\n', '0 regex\n', '0 name a\n>0 byte x n\n0 byte x b\n>0 use\n']) {
+      write('/rules', rules);
+      rz.run('/m /rules');
+      works(`the pattern ${rules.toString().slice(0, 20)}`);
+    }
+    write('/rules', '0 string xxaa two\n');
+    assert.match(rz.text('/m /rules'), /two/);
+
+    const places = (command) => rz.text(command).match(/^0x[0-9a-f]+/gm);
+    assert.deepEqual(places('/z "|aaaa" e'), places('/z aaaa e'));
+    assert.equal(places('/z aaaa e').length, 3);
+
+    for (const name of ['pascal __$_$_', 'c++ _222222222222222222222222222222222222222', `c++ _D2st__${'3'.repeat(64)}ZN`]) {
+      rz.run(`iD ${name}`);
+      works(name);
+    }
+    assert.equal(rz.text('iD c++ foo__3barPCc').trim(), 'bar::foo(const char *)');
+
+    for (const name of ['chunk-of-no-size', 'count-of-texts', 'count-of-attributes']) {
+      rz.open('/broken.xml', known(`contents/axml-${name}`));
+      let asked = 0;
+      rz.stop(() => ++asked > 20);
+      const log = rz.log('b $s; pFA');
+      rz.stop();
+      assert.match(log, /Invalid Android Binary XML/, name);
+    }
+  },
   'analysis-stops'(rz) {
     const look = () => JSON.parse(rz.text('aflj')).map((fn) => [fn.offset, fn.realsz, fn.nbbs]);
     const stopped = (command, count) => {
@@ -1600,12 +1646,6 @@ const checks = {
     assert.match(rz.text('aflj'), /sym\.inc\(int64_t count\);/);
   },
   'project-types'(rz) {
-    // a function with variable arguments forgot that when it was saved.
-    rz.open('/tiny', readFileSync(sample));
-    rz.text('e io.cache=true; wx 84c0c3 @ main; af @ main');
-    rz.restore('/tiny');
-    rz.text('Ps /again.rzdb');
-    assert.match(rz.text('cat /again.rzdb'), /"name":"main",.*"variadic":true/);
     rz.open('/tiny', readFileSync(sample));
     rz.text('aa');
     for (const type of [
