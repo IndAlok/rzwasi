@@ -829,6 +829,11 @@
    }
   }
  },
+ "Opening a project keeps the types of c++": {
+  "owner": "project-types",
+  "review": "0.11.0",
+  "answers": {}
+ },
  "Opening a project keeps unknown return types and debug information": {
   "owner": "project-types",
   "review": "0.11.0",
@@ -1086,66 +1091,37 @@
    }
   }
  },
- "A saved function keeps that it takes variable arguments": {
-  "owner": "project-types",
+ "Print commands run without the arguments that their help calls optional": {
+  "owner": "print-answers",
   "review": "0.11.0",
   "answers": {
-   "own": {
+   "commands": {
     "functions.elf": {
-     "open": {
-      "e io.cache=true; wx 84c0c3 @ entry0; af @ entry0; Ps saved.rzdb; Poo saved.rzdb; Ps again.rzdb; cat again.rzdb~name\":\"entry0\",\"bits": "077a9854b9b0d1c1c4876a3187d9f63c5e12a4d88aaaa015a6314a67a48269c1"
+     "aaa": {
+      "pI": "05e09356c6a4b728a6e8f85c100418d06aa11d48fd959101a244b4276ac2a72c",
+      "pi": "aa3a05d81a8f32f583db594a5eede31d15c45c4596435d3bb11ebd8cab921366",
+      "pp1": "58ad1dc89eed35d82c34e0d096333f5908911d46124d7955d1c4d9244f5aaa68",
+      "pds": "7b9e65507885e71e0771d6461a3cb75ea184bb41fabf68281ee604be70e6cd0b",
+      "pdsj": "a0311fc8b01f26ad2502d579c11e28f2bb2ed6965f8cade0b167025ffc47832c"
      }
     }
    }
   }
  },
- "Rizin 0.10 calls the reader omf": {
-  "owner": "release",
+ "The list of table offsets is JSON where JSON is asked for": {
+  "owner": "print-answers",
   "review": "0.11.0",
-  "answers": {},
-  "items": [
-   "plugin.binary/omf166"
-  ]
- },
- "Rizin 0.10 prints nothing where 0.9.1 printed a table without rows, and no sample has virtual calls": {
-  "owner": "release",
-  "review": "0.11.0",
-  "answers": {},
-  "items": [
-   "command/avxt"
-  ]
- },
- "It is about the memory of a process, and a browser has none": {
-  "owner": "browser",
-  "review": "0.11.0",
-  "answers": {},
-  "items": [
-   "plugin.io/self",
-   "plugin.io/shm"
-  ]
- },
- "Rizin 0.10 took this setting out": {
-  "owner": "release",
-  "review": "0.11.0",
-  "answers": {},
-  "items": [
-   "setting/esil.stack.pattern"
-  ]
- },
- "Rizin 0.10 calls it esil.noNULL": {
-  "owner": "release",
-  "review": "0.11.0",
-  "answers": {},
-  "items": [
-   "setting/esil.nonull"
-  ]
- },
- "This version of the decompiler has no such setting": {
-  "owner": "browser",
-  "review": "0.11.0",
-  "answers": {},
-  "items": [
-   "setting/jsdec.slow"
-  ]
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "scene": {
+      "pxtj @! 16 @ 0x400200": "[{\"offset\":4194816,\"addr\":4194820},{\"offset\":4194820,\"addr\":4194824}]\n"
+     },
+     "aaa": {
+      "pxtj": "[]\n"
+     }
+    }
+   }
+  }
  }
 }

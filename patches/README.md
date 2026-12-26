@@ -88,6 +88,11 @@ done
 | `temporary-target.patch` | `@a:` leaves `asm.bits` at the word size of the other processor. a raw x86-64 file is read with 32 bits after `pad b5 @a:lh5801` | open |
 | `analysis-stops.patch` | an analysis stopped with ctrl-c leaves half functions that no later analysis completes, and functions whose calls are never followed. the next one goes on with them now. a stopped emulation leaves emulated values in the registers, and the next analysis finds variables that are none | open |
 | `search-windows.patch` | a search lists all its windows of 4 kib before it reads the first one. a damaged header that claims a section of a terabyte takes all memory and ends the session | open |
+| `absurd-arguments.patch` | `@i:0x7fffffff` and `so 0x7fffffff` walk over that many instructions and ctrl-c does not end it. it does now, and the command that waited for the address does not run at another one |
+| `damaged-input.patch` | small damaged files and texts that end rizin or never let it go: patterns for `/m` without a text or a name, android xml with a part of no size or wrong counts, an omf record behind the end, a pdb name without a letter, `iD pascal __$_$_`, old c++ names with a wrong length, and an expression that can match nothing (`/z "\|aaaa" e`). they are refused or read to their end now. android xml ends at 256 mib of text | open |
+| `absurd-arguments.patch` | `p8 1 @i:0x7fffffff` and `so 0x7fffffff` go over every instruction up to that one, and ctrl-c does not end them | open |
+| `damaged-input.patch` | damaged input ends the program or never comes back: patterns of `/m` without a length or a name, android xml with parts of size 0 or wrong counts, omf records, pdb names without a valid letter, pascal and old c++ symbols, `/z` with an empty match | open |
+| `print-answers.patch` | `pi`, `pI`, `pds` and `pf.` refuse to run without the argument that their help calls optional, `pp1` without a number does too and prints three digits above 255, `ppd/` counts the whole pattern for each letter, so a value that is not there takes half a minute. `pFa`, `pFx`, `pFp`, `pF8`, `pFA`, `pxF`, `p6d`, `plF` and `Cs` fail without naming the size, the values or the setting that they need. `pxtj` prints text instead of json, `pxt` says nothing where no table is, and `gr` resets nothing | open |
 
 ## other inputs
 
