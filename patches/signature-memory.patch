@@ -16,41 +16,603 @@ index 70fcce6a..44aa8d8e 100644
  
  typedef struct rz_flirt_module_t {
 diff --git a/librz/sign/flirt.c b/librz/sign/flirt.c
-index aaa59d3a..5b54a0c5 100644
+index b613147a..e64f0f66 100644
 --- a/librz/sign/flirt.c
 +++ b/librz/sign/flirt.c
-@@ -631,6 +631,12 @@ err_exit:
+@@ -173,15 +173,24 @@ typedef struct idasig_v10_t {
+ 	ut16 unknown;
+ } idasig_v10_t;
+ 
++/// The first bytes of an analyzed function.
++typedef struct {
++	ut8 bytes[RZ_FLIRT_MAX_PRELUDE_SIZE];
++} Prelude;
++
+ typedef struct parse_status_t {
+-	RzBuffer *buffer;
++	const ut8 *data;
++	size_t size;
++	size_t at;
+ 	bool eof;
+-	bool error;
+ 	ut8 version;
+ 	ut32 depth; ///< nodes around the one that is being parsed
++	const RzVector /*<Prelude>*/ *preludes; ///< of all functions, sorted. only what can match one of them is kept, without them everything
++	RzVector /*<ut32>*/ fitting; ///< for each node around the parsed one, the preludes that fit it
++	RzFlirtFunction function; ///< the one that is being read
+ } ParseStatus;
+ 
+-#define is_status_err_or_eof(p) (p->eof || p->error)
++#define is_status_err_or_eof(p) ((p)->eof)
+ 
+ /* newer header only add fields, that's why we'll always read a v5 header first */
+ /*
+@@ -230,23 +239,12 @@ ut16 flirt_crc16(const ut8 *data_p, size_t length) {
+ 	return (ut16)(crc);
+ }
+ 
+-static ut8 read_byte(ParseStatus *b) {
+-	ut8 r = 0;
+-	int length;
+-
+-	if (b->eof || b->error) {
+-		return 0;
+-	}
+-	if ((length = rz_buf_read(b->buffer, &r, 1)) != 1) {
+-		if (length == -1) {
+-			b->error = true;
+-		}
+-		if (length == 0) {
+-			b->eof = true;
+-		}
++static inline ut8 read_byte(ParseStatus *b) {
++	if (b->at >= b->size) {
++		b->eof = true;
+ 		return 0;
+ 	}
+-	return r;
++	return b->data[b->at++];
+ }
+ 
+ static ut16 read_short(ParseStatus *b) {
+@@ -508,6 +506,10 @@ static int node_match_buffer(RzAnalysis *analysis, const RzFlirtNode *node, ut8
  	return false;
  }
  
-+/// Gives back the part of the name that is not used. A file can have 100,000 names.
-+static RzFlirtFunction *function_shrink(RZ_OWN RzFlirtFunction *function) {
-+	RzFlirtFunction *shrunk = realloc(function, offsetof(RzFlirtFunction, name) + strlen(function->name) + 1);
-+	return shrunk ? shrunk : function;
++static bool is_flirt_function(const RzAnalysisFunction *func) {
++	return func->name && rz_str_startswith(func->name, "flirt.");
++}
++
+ /**
+  * \brief Tries to find matching functions between the signature infos in root_node and the analyzed functions in analysis
+  *
+@@ -526,7 +528,7 @@ static bool node_match_functions(RzAnalysis *analysis, const RzFlirtNode *root_n
+ 
+ 	flb->push_fs(flb->f, "flirt");
+ 	rz_list_foreach (fcns, it_func, func) {
+-		if (func->name && !strncmp(func->name, "flirt.", strlen("flirt."))) {
++		if (is_flirt_function(func)) {
+ 			continue;
+ 		}
+ 
+@@ -566,10 +568,10 @@ static bool node_match_functions(RzAnalysis *analysis, const RzFlirtNode *root_n
+  * \return     On success returns true, otherwise false
+  */
+ static ut8 read_module_tail_bytes(RzFlirtModule *module, ParseStatus *b) {
+-	RzFlirtTailByte *tail_byte = NULL;
++	RzFlirtTailByte read = { 0 };
+ 	size_t number_of_tail_bytes = 0;
+-	RzList *tail_bytes = rz_list_newf((RzListFree)free);
+-	if (!tail_bytes) {
++	RzList *tail_bytes = module ? rz_list_newf((RzListFree)free) : NULL;
++	if (module && !tail_bytes) {
+ 		RZ_LOG_ERROR("FLIRT: failed to allocate tail bytes list.\n");
+ 		goto err_exit;
+ 	}
+@@ -594,44 +596,64 @@ static ut8 read_module_tail_bytes(RzFlirtModule *module, ParseStatus *b) {
+ 	}
+ 
+ 	for (size_t i = 0; i < number_of_tail_bytes; i++) {
+-		tail_byte = RZ_NEW0(RzFlirtTailByte);
+-		if (!tail_byte) {
+-			RZ_LOG_ERROR("FLIRT: failed to allocate memory for tail byte.\n");
+-			goto err_exit;
+-		}
+ 		if (b->version >= 9) {
+ 			/*/!\ XXX don't trust ./zipsig output because it will write a version 9 header, but keep the old version offsets*/
+-			tail_byte->offset = read_multiple_bytes(b);
++			read.offset = read_multiple_bytes(b);
+ 			if (is_status_err_or_eof(b)) {
+ 				RZ_LOG_ERROR("FLIRT: failed to read tail byte offset because EOF (version >= 9).\n");
+ 				goto err_exit;
+ 			}
+ 		} else {
+-			tail_byte->offset = read_max_2_bytes(b);
++			read.offset = read_max_2_bytes(b);
+ 			if (is_status_err_or_eof(b)) {
+ 				RZ_LOG_ERROR("FLIRT: failed to read tail byte offset because EOF.\n");
+ 				goto err_exit;
+ 			}
+ 		}
+-		tail_byte->value = read_byte(b);
++		read.value = read_byte(b);
+ 		if (is_status_err_or_eof(b)) {
+ 			RZ_LOG_ERROR("FLIRT: failed to read tail byte value because EOF.\n");
+ 			goto err_exit;
+ 		}
+-		rz_list_append(tail_bytes, tail_byte);
+-		sig_dbg("dbg: read tail byte: %04X: %02X\n", tail_byte->offset, tail_byte->value);
+-		tail_byte = NULL;
++		sig_dbg("dbg: read tail byte: %04X: %02X\n", read.offset, read.value);
++		if (!module) {
++			continue;
++		}
++		RzFlirtTailByte *tail_byte = rz_mem_dup(&read, sizeof(read));
++		if (!tail_byte || !rz_list_append(tail_bytes, tail_byte)) {
++			RZ_LOG_ERROR("FLIRT: failed to allocate memory for tail byte.\n");
++			free(tail_byte);
++			goto err_exit;
++		}
+ 	}
+ 
+-	module->tail_bytes = tail_bytes;
++	if (module) {
++		module->tail_bytes = tail_bytes;
++	}
+ 	return true;
+ 
+ err_exit:
+-	free(tail_byte);
+ 	rz_list_free(tail_bytes);
+ 	return false;
+ }
+ 
++/// Adds a copy of the function that was read, without the unused part of the name.
++static bool function_keep(RzList /*<RzFlirtFunction *>*/ *functions, const RzFlirtFunction *function) {
++	size_t size = offsetof(RzFlirtFunction, name) + strlen(function->name) + 1;
++	RzFlirtFunction *copy = malloc(size);
++	if (!copy || !rz_list_append(functions, memcpy(copy, function, size))) {
++		RZ_LOG_ERROR("FLIRT: failed to allocate RzFlirtFunction.\n");
++		free(copy);
++		return false;
++	}
++	return true;
++}
++
++static RzFlirtFunction *function_reset(ParseStatus *b) {
++	memset(&b->function, 0, offsetof(RzFlirtFunction, name) + 1);
++	return &b->function;
 +}
 +
  static ut8 read_module_referenced_functions(RzFlirtModule *module, ParseStatus *b) {
  	/* parses a module referenced functions */
  	/* returns false on parsing error */
-@@ -710,8 +716,8 @@ static ut8 read_module_referenced_functions(RzFlirtModule *module, ParseStatus *
- 		} else {
- 			ref_function->name[ref_function_name_length] = '\0';
+@@ -640,7 +662,9 @@ static ut8 read_module_referenced_functions(RzFlirtModule *module, ParseStatus *
+ 	ut32 ref_function_name_length;
+ 	RzFlirtFunction *ref_function = NULL;
+ 
+-	module->referenced_functions = rz_list_newf((RzListFree)free);
++	if (module) {
++		module->referenced_functions = rz_list_newf((RzListFree)free);
++	}
+ 
+ 	if (b->version == 8 || b->version == 9) {
+ 		// this counter was introduced in version 8 and kept in version 9
+@@ -662,11 +686,7 @@ static ut8 read_module_referenced_functions(RzFlirtModule *module, ParseStatus *
+ 	sig_dbg("dbg: n refs: %02X\n", number_of_referenced_functions);
+ 
+ 	for (i = 0; i < number_of_referenced_functions; i++) {
+-		ref_function = RZ_NEW0(RzFlirtFunction);
+-		if (!ref_function) {
+-			RZ_LOG_ERROR("FLIRT: failed to allocate RzFlirtFunction.\n");
+-			goto err_exit;
+-		}
++		ref_function = function_reset(b);
+ 		if (b->version >= 9) {
+ 			ref_function->offset = read_multiple_bytes(b);
+ 			if (is_status_err_or_eof(b)) {
+@@ -705,21 +725,17 @@ static ut8 read_module_referenced_functions(RzFlirtModule *module, ParseStatus *
+ 				goto err_exit;
+ 			}
  		}
+-		if (!ref_function->name[ref_function_name_length]) {
+-			// if the last byte of the name is 0, it means the offset is negative
+-			ref_function->negative_offset = true;
+-		} else {
+-			ref_function->name[ref_function_name_length] = '\0';
+-		}
 -		rz_list_append(module->referenced_functions, ref_function);
++		ref_function->name[ref_function_name_length] = '\0';
++		ref_function->negative_offset = true; // the byte behind the name is always 0
  		sig_dbg("dbg: (REF: %04X: %s)\n", ref_function->offset, ref_function->name);
-+		rz_list_append(module->referenced_functions, function_shrink(ref_function));
- 		ref_function = NULL;
+-		ref_function = NULL;
++		if (module && !function_keep(module->referenced_functions, ref_function)) {
++			goto err_exit;
++		}
  	}
  
-@@ -791,7 +797,7 @@ static ut8 read_module_public_functions(RzFlirtModule *module, ParseStatus *b, u
+ 	return true;
+ 
+ err_exit:
+-	free(ref_function);
+ 	return false;
+ }
+ 
+@@ -731,14 +747,12 @@ static ut8 read_module_public_functions(RzFlirtModule *module, ParseStatus *b, u
+ 	ut8 current_byte;
+ 	RzFlirtFunction *function = NULL;
+ 
+-	module->public_functions = rz_list_newf((RzListFree)free);
++	if (module) {
++		module->public_functions = rz_list_newf((RzListFree)free);
++	}
+ 
+ 	do {
+-		function = RZ_NEW0(RzFlirtFunction);
+-		if (!function) {
+-			RZ_LOG_ERROR("FLIRT: failed to allocate RzFlirtFunction.\n");
+-			goto err_exit;
+-		}
++		function = function_reset(b);
+ 		if (b->version >= 9) { // seems like version 9 introduced some larger offsets
+ 			offset += read_multiple_bytes(b); // offsets are dependent of the previous ones
+ 			if (is_status_err_or_eof(b)) {
+@@ -792,14 +806,14 @@ static ut8 read_module_public_functions(RzFlirtModule *module, ParseStatus *b, u
  
  		sig_dbg("dbg: %04X: %s \n", function->offset, function->name);
  		*flags = current_byte;
 -		rz_list_append(module->public_functions, function);
-+		rz_list_append(module->public_functions, function_shrink(function));
- 		function = NULL;
+-		function = NULL;
++		if (module && !function_keep(module->public_functions, function)) {
++			goto err_exit;
++		}
  	} while (*flags & IDASIG_PARSE_MORE_PUBLIC_NAMES);
  
+ 	return true;
+ 
+ err_exit:
+-	free(function);
+ 	return false;
+ }
+ 
+@@ -810,7 +824,9 @@ static ut8 parse_leaf(ParseStatus *b, RzFlirtNode *node) {
+ 	ut16 crc16;
+ 	RzFlirtModule *module = NULL;
+ 
+-	node->module_list = rz_list_newf((RzListFree)module_free);
++	if (node) {
++		node->module_list = rz_list_newf((RzListFree)module_free);
++	}
+ 	do { // loop for all modules having the same prefix
+ 
+ 		crc_length = read_byte(b);
+@@ -826,30 +842,33 @@ static ut8 parse_leaf(ParseStatus *b, RzFlirtNode *node) {
+ 		sig_dbg("dbg: crc_len: %02X crc16: %04X\n", crc_length, crc16);
+ 
+ 		do { // loop for all modules having the same crc
+-			module = RZ_NEW0(RzFlirtModule);
+-			if (!module) {
+-				RZ_LOG_ERROR("FLIRT: failed to allocate RzFlirtModule.\n");
+-				goto err_exit;
+-			}
+-
+-			module->crc_length = crc_length;
+-			module->crc16 = crc16;
++			ut32 length;
+ 
+ 			if (b->version >= 9) { // seems like version 9 introduced some larger length
+ 				/*/!\ XXX don't trust ./zipsig output because it will write a version 9 header, but keep the old version offsets*/
+-				module->length = read_multiple_bytes(b); // should be < 0x8000
++				length = read_multiple_bytes(b); // should be < 0x8000
+ 				if (is_status_err_or_eof(b)) {
+ 					RZ_LOG_ERROR("FLIRT: failed to read module length because EOF (version >= 9).\n");
+ 					goto err_exit;
+ 				}
+ 			} else {
+-				module->length = read_max_2_bytes(b); // should be < 0x8000
++				length = read_max_2_bytes(b); // should be < 0x8000
+ 				if (is_status_err_or_eof(b)) {
+ 					RZ_LOG_ERROR("FLIRT: failed to read module length because EOF.\n");
+ 					goto err_exit;
+ 				}
+ 			}
+-			sig_dbg("dbg: module_length: %04X\n", module->length);
++			sig_dbg("dbg: module_length: %04X\n", length);
++			if (node) {
++				module = RZ_NEW0(RzFlirtModule);
++				if (!module) {
++					RZ_LOG_ERROR("FLIRT: failed to allocate RzFlirtModule.\n");
++					goto err_exit;
++				}
++				module->crc_length = crc_length;
++				module->crc16 = crc16;
++				module->length = length;
++			}
+ 
+ 			if (!read_module_public_functions(module, b, &flags)) {
+ 				goto err_exit;
+@@ -866,8 +885,10 @@ static ut8 parse_leaf(ParseStatus *b, RzFlirtNode *node) {
+ 				}
+ 			}
+ 
+-			rz_list_append(node->module_list, module);
+-			module = NULL;
++			if (node) {
++				rz_list_append(node->module_list, module);
++				module = NULL;
++			}
+ 		} while (flags & IDASIG_PARSE_MORE_MODULES_WITH_SAME_CRC);
+ 	} while (flags & IDASIG_PARSE_MORE_MODULES); // same prefix but different crc
+ 
+@@ -917,16 +938,7 @@ static bool read_node_bytes(RzFlirtNode *node, ParseStatus *b) {
+ 	/* returns false on parsing error */
+ 	int i;
+ 	ut64 current_mask_bit = 0;
+-	if ((int)node->length < 0) {
+-		return false;
+-	}
+ 	current_mask_bit = 1ULL << (node->length - 1);
+-	if (!(node->pattern_bytes = malloc(node->length))) {
+-		return false;
+-	}
+-	if (!(node->pattern_mask = malloc(node->length))) {
+-		return false;
+-	}
+ 	for (i = 0; i < node->length; i++, current_mask_bit >>= 1) {
+ 		if (node->variant_mask & current_mask_bit) {
+ 			node->pattern_bytes[i] = 0;
+@@ -944,7 +956,65 @@ static bool read_node_bytes(RzFlirtNode *node, ParseStatus *b) {
+ 	return true;
+ }
+ 
+-static ut8 parse_tree(ParseStatus *b, RzFlirtNode *root_node) {
++/// A function can change its size while the signatures are applied, and what is behind its end counts as 0. So a 0 fits any byte.
++static bool node_fits(const RzFlirtNode *node, const Prelude *prelude, ut32 offset) {
++	for (ut32 i = 0; i < node->length && offset + i < sizeof(prelude->bytes); i++) {
++		if (node->pattern_mask[i] && node->pattern_bytes[i] && node->pattern_bytes[i] != prelude->bytes[offset + i]) {
++			return false;
++		}
++	}
++	return true;
++}
++
++static int prelude_cmp(const void *a, const void *b, void *user) {
++	return memcmp(a, b, sizeof(Prelude));
++}
++
++/// Adds the preludes that fit the node to b->fitting. Those of the node above it begin at \p from.
++static bool add_fitting(ParseStatus *b, const RzFlirtNode *node, ut32 offset, size_t from) {
++	const RzVector *preludes = b->preludes;
++	size_t i = from, end = rz_vector_len(&b->fitting);
++	if (!b->depth) {
++		// at the top all of them are asked, and the leading bytes find their place in the order.
++		size_t leading = 0;
++		while (leading < RZ_MIN(node->length, sizeof(Prelude)) && node->pattern_bytes[leading]) {
++			leading++;
++		}
++#define LEADING_CMP(x, prelude) memcmp(x, ((const Prelude *)(prelude))->bytes, leading)
++		rz_vector_lower_bound(preludes, node->pattern_bytes, i, LEADING_CMP);
++		rz_vector_upper_bound(preludes, node->pattern_bytes, end, LEADING_CMP);
++#undef LEADING_CMP
++	}
++	if (i < end && !rz_vector_reserve(&b->fitting, rz_vector_len(&b->fitting) + end - i)) {
++		return false;
++	}
++	for (; i < end; i++) {
++		ut32 index = b->depth ? *(ut32 *)rz_vector_index_ptr(&b->fitting, i) : i;
++		if (node_fits(node, rz_vector_index_ptr(preludes, index), offset)) {
++			rz_vector_push(&b->fitting, &index);
++		}
++	}
++	return true;
++}
++
++static RzFlirtNode *node_dup(const RzFlirtNode *node) {
++	RzFlirtNode *copy = rz_mem_dup(node, sizeof(*node));
++	if (!copy) {
++		return NULL;
++	}
++	copy->pattern_bytes = malloc(node->length);
++	copy->pattern_mask = malloc(node->length);
++	if (node->length && (!copy->pattern_bytes || !copy->pattern_mask)) {
++		rz_sign_flirt_node_free(copy);
++		return NULL;
++	}
++	memcpy(copy->pattern_bytes, node->pattern_bytes, node->length);
++	memcpy(copy->pattern_mask, node->pattern_mask, node->length);
++	return copy;
++}
++
++/// Without \p root_node the tree is only read. \p offset is the length of the patterns above it.
++static ut8 parse_tree(ParseStatus *b, RZ_NULLABLE RzFlirtNode *root_node, ut32 offset, size_t from) {
+ 	/* parse a signature pattern tree or sub-tree */
+ 	/* returns false on parsing error */
+ 	RzFlirtNode *node = NULL;
+@@ -957,22 +1027,23 @@ static ut8 parse_tree(ParseStatus *b, RzFlirtNode *root_node) {
+ 	if (tree_nodes == 0) { // if there's no tree nodes remaining, that means we are on the leaf
+ 		return parse_leaf(b, root_node);
+ 	}
+-	root_node->child_list = rz_list_newf((RzListFree)rz_sign_flirt_node_free);
++	if (root_node) {
++		root_node->child_list = rz_list_newf((RzListFree)rz_sign_flirt_node_free);
++	}
+ 
++	const size_t fitting = rz_vector_len(&b->fitting);
+ 	for (i = 0; i < tree_nodes; i++) {
+-		if (!(node = RZ_NEW0(RzFlirtNode))) {
+-			RZ_LOG_ERROR("FLIRT: failed to allocate child tree node.\n");
+-			goto err_exit;
+-		}
+-		if (!read_node_length(node, b) || node->length > 0x40) {
+-			RZ_LOG_ERROR("FLIRT: failed to read pattern mask length (length %u).\n", node->length);
++		ut8 bytes[0x40], mask[0x40];
++		RzFlirtNode read = { .pattern_bytes = bytes, .pattern_mask = mask };
++		if (!read_node_length(&read, b) || read.length > sizeof(bytes)) {
++			RZ_LOG_ERROR("FLIRT: failed to read pattern mask length (length %u).\n", read.length);
+ 			goto err_exit;
+ 		}
+-		if (!read_node_variant_mask(node, b)) {
++		if (!read_node_variant_mask(&read, b)) {
+ 			RZ_LOG_ERROR("FLIRT: failed to read variant mask.\n");
+ 			goto err_exit;
+ 		}
+-		if (!read_node_bytes(node, b)) {
++		if (!read_node_bytes(&read, b)) {
+ 			RZ_LOG_ERROR("FLIRT: failed to read pattern.\n");
+ 			goto err_exit;
+ 		}
+@@ -980,13 +1051,24 @@ static ut8 parse_tree(ParseStatus *b, RzFlirtNode *root_node) {
+ 			RZ_LOG_ERROR("FLIRT: the tree is nested too deeply.\n");
+ 			goto err_exit;
+ 		}
++		if (root_node) {
++			bool added = !b->preludes || add_fitting(b, &read, offset, from);
++			bool keep = !b->preludes || rz_vector_len(&b->fitting) > fitting;
++			if (!added || (keep && !(node = node_dup(&read)))) {
++				RZ_LOG_ERROR("FLIRT: failed to allocate child tree node.\n");
++				goto err_exit;
++			}
++		}
+ 		b->depth++;
+-		if (!parse_tree(b, node)) {
++		if (!parse_tree(b, node, offset + read.length, fitting)) {
+ 			goto err_exit; // parse child nodes
+ 		}
+ 		b->depth--;
+-		rz_list_append(root_node->child_list, node);
+-		node = NULL;
++		b->fitting.len = fitting;
++		if (node) {
++			rz_list_append(root_node->child_list, node);
++			node = NULL;
++		}
+ 	}
+ 	return true;
+ err_exit:
+@@ -1174,23 +1256,9 @@ exit:
+ 	return res;
+ }
+ 
+-/**
+- * \brief Parses the RzBuffer containing a FLIRT structure and returns an RzFlirtNode
+- *
+- * Parses the RzBuffer containing a FLIRT structure and returns an RzFlirtNode if expected_arch
+- * matches the id or RZ_FLIRT_SIG_ARCH_ANY is set.
+- *
+- * \param  flirt_buf     The buffer to read
+- * \param  expected_arch The expected arch to be used for the buffer
+- * \param  info          Pointer to a RzFlirtInfo that can be used to get info about the sig file
+- * \return               Parsed FLIRT node
+- */
+-RZ_API RZ_OWN RzFlirtNode *rz_sign_flirt_parse_compressed_pattern_from_buffer(RZ_NONNULL RzBuffer *flirt_buf, ut8 expected_arch, RZ_NULLABLE RzFlirtInfo *info) {
+-	rz_return_val_if_fail(flirt_buf && expected_arch <= RZ_FLIRT_SIG_ARCH_ANY, NULL);
+-
++static RzFlirtNode *parse_compressed_pattern(RzBuffer *flirt_buf, ut8 expected_arch, RzFlirtInfo *info, const RzVector /*<Prelude>*/ *preludes) {
+ 	ut8 *name = NULL;
+ 	ut8 *buf = NULL, *decompressed_buf = NULL;
+-	RzBuffer *rz_buf = NULL;
+ 	int size, decompressed_size;
+ 	RzFlirtNode *node = NULL;
+ 	RzFlirtNode *ret = NULL;
+@@ -1199,7 +1267,8 @@ RZ_API RZ_OWN RzFlirtNode *rz_sign_flirt_parse_compressed_pattern_from_buffer(RZ
+ 	idasig_v8_v9_t *v8_v9 = NULL;
+ 	idasig_v10_t *v10 = NULL;
+ 
+-	ParseStatus ps = { 0 };
++	ParseStatus ps = { .preludes = preludes };
++	rz_vector_init(&ps.fitting, sizeof(ut32), NULL, NULL);
+ 
+ 	if (!(ps.version = flirt_parse_version(flirt_buf))) {
+ 		goto exit;
+@@ -1293,19 +1362,15 @@ RZ_API RZ_OWN RzFlirtNode *rz_sign_flirt_parse_compressed_pattern_from_buffer(RZ
+ 		buf = decompressed_buf;
+ 		size = decompressed_size;
+ 	}
+-	rz_buf = rz_buf_new_with_pointers(buf, size, false);
+-	if (!rz_buf) {
+-		RZ_LOG_ERROR("FLIRT: failed to allocate new RzBuffer\n");
+-		goto exit;
+-	}
+-	ps.buffer = rz_buf;
++	ps.data = buf;
++	ps.size = size;
+ 
+ 	if (!(node = RZ_NEW0(RzFlirtNode))) {
+ 		RZ_LOG_ERROR("FLIRT: failed to allocate root RzFlirtNode\n");
+ 		goto exit;
+ 	}
+ 
+-	if (parse_tree(&ps, node)) {
++	if (parse_tree(&ps, node, 0, 0)) {
+ 		ret = node;
+ 	} else {
+ 		rz_sign_flirt_node_free(node);
+@@ -1322,7 +1387,7 @@ RZ_API RZ_OWN RzFlirtNode *rz_sign_flirt_parse_compressed_pattern_from_buffer(RZ
+ 
+ exit:
+ 	free(buf);
+-	rz_buf_free(rz_buf);
++	rz_vector_fini(&ps.fitting);
+ 	free(header);
+ 	free(v6_v7);
+ 	free(v8_v9);
+@@ -1331,6 +1396,45 @@ exit:
+ 	return ret;
+ }
+ 
++/**
++ * \brief Parses the RzBuffer containing a FLIRT structure and returns an RzFlirtNode
++ *
++ * Parses the RzBuffer containing a FLIRT structure and returns an RzFlirtNode if expected_arch
++ * matches the id or RZ_FLIRT_SIG_ARCH_ANY is set.
++ *
++ * \param  flirt_buf     The buffer to read
++ * \param  expected_arch The expected arch to be used for the buffer
++ * \param  info          Pointer to a RzFlirtInfo that can be used to get info about the sig file
++ * \return               Parsed FLIRT node
++ */
++RZ_API RZ_OWN RzFlirtNode *rz_sign_flirt_parse_compressed_pattern_from_buffer(RZ_NONNULL RzBuffer *flirt_buf, ut8 expected_arch, RZ_NULLABLE RzFlirtInfo *info) {
++	rz_return_val_if_fail(flirt_buf && expected_arch <= RZ_FLIRT_SIG_ARCH_ANY, NULL);
++	return parse_compressed_pattern(flirt_buf, expected_arch, info, NULL);
++}
++
++/// Returns NULL when a function can't be read.
++static RzVector /*<Prelude>*/ *read_preludes(RzAnalysis *analysis) {
++	RzVector *preludes = rz_vector_new(sizeof(Prelude), NULL, NULL);
++	if (!preludes) {
++		return NULL;
++	}
++	RzIOBind *iob = rz_analysis_get_io_bind(analysis);
++	RzListIter *it;
++	RzAnalysisFunction *func;
++	rz_list_foreach (rz_analysis_function_list(analysis), it, func) {
++		if (is_flirt_function(func)) {
++			continue;
++		}
++		Prelude prelude = { 0 };
++		if (!iob->read_at(iob->io, func->addr, prelude.bytes, sizeof(prelude.bytes)) || !rz_vector_push(preludes, &prelude)) {
++			rz_vector_free(preludes);
++			return NULL;
++		}
++	}
++	rz_vector_sort(preludes, prelude_cmp, false, NULL);
++	return preludes;
++}
++
+ /**
+  * \brief Parses the FLIRT file and applies the signatures
+  *
+@@ -1371,7 +1475,9 @@ RZ_API bool rz_sign_flirt_apply(RZ_NONNULL RzAnalysis *analysis, RZ_NONNULL cons
+ 	if (!strcmp(extension, ".pat")) {
+ 		node = rz_sign_flirt_parse_string_pattern_from_buffer(flirt_buf, RZ_FLIRT_NODE_OPTIMIZE_NONE, NULL);
+ 	} else {
+-		node = rz_sign_flirt_parse_compressed_pattern_from_buffer(flirt_buf, expected_arch, NULL);
++		RzVector *preludes = read_preludes(analysis);
++		node = parse_compressed_pattern(flirt_buf, expected_arch, NULL, preludes);
++		rz_vector_free(preludes);
+ 	}
+ 
+ 	rz_buf_free(flirt_buf);
 diff --git a/librz/sign/pat.c b/librz/sign/pat.c
 index acff5104..4a5e1aa8 100644
 --- a/librz/sign/pat.c

@@ -30,7 +30,8 @@ SKIPPED = {
     'the help, which is compared entry by entry': r'[?]',
     'time, chance, addresses, process numbers or how the program was built':
         r'%[$]|(ad|ar[aA]|clippy|date|fortune|inittime|pt[.]|sleep|time|ver[jq]?|wr)$',
-    'gadgets, payloads, overflow patterns and key search are out of scope': r'/[CJR]|g|ppd|wD',
+    'leaves what it emulates in the memory of the native release, the scenes have each form': r'/[CJR]',
+    'payloads and overflow patterns are out of scope': r'g|ppd|wD',
     'ends the pinned native release': r'(abll|cu|fl=|pb)$',
     'opens or closes files': r'o([+acnoux]?$|[cdno]|b(?![.l])|p)',
     'takes another file': r'(F[cds]|afco|arp[go]|cfj?|diff|idpx|k[do]|tos?|w(af|ff|u|xf)|yfa?)$',

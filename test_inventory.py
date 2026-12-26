@@ -116,6 +116,20 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(subject('plugins', 'demangler c++ long names', {}), 'plugin.demangler/c++')
         self.assertEqual(subject('plugins', 'parser x86.pseudo 32 little', {}), 'plugin.parser/x86.pseudo')
 
+    def test_a_linked_plugin_speaks_for_its_commands(self):
+        found = comparisons(lines(cell('plugins', 'open', 'core rz-svd svd registers', name='random.bin'),
+                                  cell('plugins', 'open', 'core jsdec pddA', name='functions.elf'),
+                                  cell('plugins', 'changed', 'core jsdec jsdec.asm', name='functions.elf'),
+                                  cell('plugins', 'open', 'processor zpu 32 little', name='random.bin'),
+                                  cell('plugins', 'open', 'binary mc7 a block', name='random.bin')),
+                            {'random.bin': '1', 'functions.elf': '1'}, 'id')
+        self.assertEqual(found.keys(), {'plugin.core/rz-svd', 'command/svd', 'plugin.core/jsdec', 'command/pddA', 'setting/jsdec.asm',
+                                        'architecture/zpu', 'plugin.binary/mc7'})
+        says = {key: classify(key, {}, {}, checks) for key, checks in found.items()}
+        self.assertEqual({status for status, _ in says.values()}, {'verified'})
+        self.assertEqual(says['setting/jsdec.asm'][1], 'The first value and a changed one match native')
+        self.assertEqual(says['plugin.binary/mc7'][1], 'Matches native in 1 of the samples: binary mc7 a block')
+
     def test_each_item_has_an_owner(self):
         reason, entry = next(item for item in REGISTER.items() if item[1]['owner'] == 'signatures')
         rows = {'a': dict(status='verified'), 'b': dict(status='unverified'), 'c': dict(status='unsupported'),
