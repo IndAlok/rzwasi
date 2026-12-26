@@ -29,7 +29,7 @@ PIPES = ['|', '| x', '||', '> ', '>', '>>', '> /', '>? x', 'H> x', '>zz x', '!',
 # programs of this machine, processes, other hosts and people are no business of a native build here.
 APART = ('host files, environment, shell or network', 'live process control', 'full screen views', 'prompts, editors, the history and background tasks',
          'leaves the program or repeats its last output')
-ELSEWHERE = re.compile('|'.join(f'(?:{SKIPPED[why]})' for why in APART))
+ELSEWHERE = re.compile('|'.join([*(f'(?:{SKIPPED[why]})' for why in APART), 'ood']))
 CHANGING = re.compile(SKIPPED['time, chance, addresses, process numbers or how the program was built'])
 SAMPLE = 'functions.elf'
 ALIVE = ['?e still here', 's entry0', 'pd 2', 'aflj~{}']
@@ -74,7 +74,8 @@ def commands(rizin, seed):
 
 
 def orders(rizin, seed, count, length):
-    records = {name: record for name, record in ask(rizin).items() if not ELSEWHERE.match(name)}
+    # what follows a random answer would be random too.
+    records = {name: record for name, record in ask(rizin).items() if not ELSEWHERE.match(name) and not CHANGING.match(name)}
     names = list(records)
     for number in range(int(count)):
         rng = random.Random(f'{seed} {number}')
