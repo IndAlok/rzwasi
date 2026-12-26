@@ -190,6 +190,7 @@ Module.callMain(['-q', '-c', 'afl', '/work/binary']);
 | `close_session` | 1 | 1, or 0 for an unknown handle | Frees the core and every text it returned. The handle is stale afterwards, and calls with it fail. |
 | `get_last_error` | 1 | text of the session | Why the last call failed. It is also set when a command logged an error and still reports success, such as a refused `e`. |
 | `open_file` | 1 | 1 or 0 | Opens a path of MEMFS and detects its format. It resets the core. |
+| `open_with` | 2 | 1 or 0 | Opens a file as the official program does with these options, one in each line, the letter and then the value: `aarm`, `ebin.strings=false`, `n`. It knows `a b B e E f F I k m M n s u x X z`. A value that Rizin does not take is refused with the name of its option. |
 | `open_raw` | 2 | 1 or 0 | Opens a path as raw data with architecture, bits, byte order and base. It resets the core. Use `open_raw64` for a base above 2^53. |
 | `map_raw` | 2 | 1 or 0 | Maps a slice of the raw file. A slice with offset zero resizes the first mapping. Use `map_raw64` for addresses above 2^53. |
 | `set_write_mode` | 1 | 1 or 0 | Opens the file for writing, or for reading again. |
@@ -298,6 +299,7 @@ python3 fixtures.py samples --manifest samples.json
 python3 verify_runtime.py dist --native-data "$native_bin/../share/rizin"
 node smoke.cjs dist samples/tiny "$native_bin/../share/rizin" "$native_bin/rzweb-native-session"
 node test-tools.cjs dist samples/tiny "$native_bin"
+node test-start.cjs dist "$native_bin/rizin" samples/{tiny,debug-pie,pe64.exe,raw.bin}
 python3 compare.py "$native_bin/rizin" dist samples/* > matrix.jsonl
 python3 commands.py "$native_bin/rizin" dist samples/{functions.elf,tiny,pe64.exe} > commands.jsonl
 python3 matrix.py matrix.jsonl commands.jsonl --manifest samples.json --baseline baseline.json --tables .
@@ -340,7 +342,7 @@ commands whose effect only shows in a prepared session have one in `scenes.py`: 
 | `unavailable` | neither prints anything, or only that there is nothing to show |
 | `different` | anything else. the row names the first difference, and the run fails |
 
-each reason in `expected.json` has an `owner`, which is the patch behind it, the `browser` or the pinned `release`, and a `review`, the Rizin version to look at it again. `matrix.py --baseline` names the reasons that are due and the ones that no report needs any more. `matrix.py --tables` writes `differences.csv` with the place and both values of every accepted difference. add an entry with `owner`, `review` and `answers` before you record its answers with `--accept`.
+each reason in `expected.json` has an `owner`, which is the patch behind it, the `browser` or the pinned `release`, and a `review`, the Rizin version to look at it again. `matrix.py --baseline` names the reasons that are due and the ones that no report needs any more. `matrix.py --tables` writes `differences.csv` with the place and both values of every accepted difference. add an entry with `owner`, `review` and `answers` before you record its answers with `--accept`. answers under the sample `*` hold for every sample that has none of its own.
 
 `matrix.py` fails if a report that has data in `baseline.json` is missing or empty, if the browser runs a debugger command that it refused, or if a function has no listing or graph. digests of compiled samples count only if the same tools made them. after a wanted change, write the file again with `--write-baseline baseline.json`. `--accept 'the reason' 'pattern'` records the new answers of the stock package on the files that need no compiler.
 
