@@ -64,6 +64,10 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(classify('command/agf', {}, {}, forms)[1], 'Matches native in 2 of the samples: agf, agf json')
         self.assertEqual(classify('command/aflj', {}, {}, [check('equal'), check('expected', fixture='flow.wasm', reason='Ends elsewhere')])[1],
                          'Differs on purpose. Ends elsewhere (flow.wasm)')
+        self.assertEqual(classify('setting/scr.interactive', {'flags': 'readonly'}, {}, [check('equal'), check('expected', reason='Nobody presses a key')])[1],
+                         'The declaration differs from native. Differs on purpose. Nobody presses a key (tiny)')
+        self.assertEqual(classify('plugin.io/debug', {}, {'license': 'LGPL3'}, []),
+                         ('unsupported', 'It attaches to a program that runs, which a browser cannot do'))
         self.assertEqual(classify('setting/asm.arch', {}, {}, [check('equal'), check('equal', stage='changed')])[1],
                          'The first value and a changed one match native')
         self.assertEqual(classify('setting/asm.arch', {}, {}, [check('equal')])[1], 'The first value matches native')

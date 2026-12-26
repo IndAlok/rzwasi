@@ -413,8 +413,11 @@ class ProjectTests(unittest.TestCase):
 
     def test_a_command_that_ends_the_official_program_is_named(self):
         engines = SimpleNamespace(native=[], rizin='rizin')
-        engines.split = lambda _, sample, commands: [Answer(None, b'')] * next((at for at, cmd in enumerate(commands) if cmd in ('aflj', 'afvlj')), len(commands))
+        until = lambda commands, *fatal: [Answer(None, b'')] * next((at for at, cmd in enumerate(commands) if cmd in fatal), len(commands))
+        engines.split = lambda _, sample, commands: until(commands, 'aflj', 'afvlj')
+        engines.adapted = lambda sample, commands, *options: until(commands, 'aflj', *['tfj'] * (options == ('--resume', 'a')))
         self.assertEqual(Engines.fatal(engines, 'templates', ['Poo a'], ['aflj', 'tj', 'afvlj', 'fl']), ['aflj', 'afvlj'])
+        self.assertEqual(Engines.fatal(engines, 'templates', ['Poo a'], ['fl', 'tfj', 'aflj'], '--resume', 'a'), ['aflj', 'tfj'])
         with self.assertRaisesRegex(ValueError, "stopped at 'aflj'"):
             Engines.fatal(engines, 'templates', ['aflj'], ['tj'])
 

@@ -139,19 +139,22 @@ def classify(key, wasm, native, checks):
         return 'unsupported', HOST
     if kind == 'command' and CONNECTIONS.fullmatch(name):
         return 'unsupported', NETWORK
+    if (kind, name) == ('plugin.io', 'debug'):
+        return 'unsupported', 'It attaches to a program that runs, which a browser cannot do'
     if kind == 'architecture' and name in OUTSIDE:
         return 'unsupported', 'It starts an assembler of the computer, which a browser cannot do'
     if refusal := next((check['reason'] for check in by['unavailable'] if 'reason' in check), None):
         return 'unsupported', refusal
     if native is None:
         return 'unverified', 'No corresponding declaration in the native reference'
-    if native != wasm:
-        return 'partial', 'The declaration differs from native'
+    differs = ['The declaration differs from native'] if native != wasm else []
     if by['expected']:
         reasons = defaultdict(list)
         for check in by['expected']:
             reasons[check['reason']].append(check['fixture'])
-        return 'partial', 'Differs on purpose. ' + '. '.join(f'{reason} ({listed(names)})' for reason, names in reasons.items())
+        return 'partial', '. '.join([*differs, 'Differs on purpose'] + [f'{reason} ({listed(names)})' for reason, names in reasons.items()])
+    if differs:
+        return 'partial', differs[0]
     if by['equal'] and kind == 'setting':
         changed = any('changed' in check['stage'] for check in by['equal'])
         return 'verified', 'The first value' + (' and a changed one match' if changed else ' matches') + ' native'

@@ -1764,6 +1764,36 @@ const checks = {
     assert.equal(rz.text('tsc node'), list);
     rz.text('o--');
   },
+  'heap-dumps'(rz) {
+    // the memory of glibc 2.31: the arena at 0x10000, its heap at 0x20000 with two chunks that wait for a thread, and the heap of a thread at 0x30000.
+    const bytes = (size, words) => {
+      const memory = Buffer.alloc(size);
+      for (const [at, ...values] of words) values.forEach((value, i) => memory.writeBigUInt64LE(BigInt(value), at + 8 * i));
+      return memory;
+    };
+    const state = (at, top, next) => [
+      [96, top], ...Array.from({ length: 127 }, (_, bin) => [112 + 16 * bin, at + 96 + 16 * bin, at + 96 + 16 * bin]), [2160, next, 0, 1, 0x1000, 0x1000]];
+    const files = {
+      arena: [0x10000, bytes(2200, state(0x10000, 0x202f0, 0x30020))],
+      '[heap]': [0x20000, bytes(0x1000, [[8, 0x291], [16, 2 * 0x10000], [152, 0x202a0], [0x298, 0x31, 0x202d0, 0x20010], [0x2c8, 0x31, 0, 0x20010], [0x2f8, 0xd11]])],
+      thread: [0x30000, bytes(0x1000, [[0, 0x30020, 0, 0x1000, 0x1000], ...state(0x30020, 0x30ba0, 0x10000).map(([at, ...values]) => [at + 32, ...values]),
+        [0x8c8, 0x295], [0xb58, 0x55], [0xba8, 0x455]])],
+    };
+    rz.open('/tiny', readFileSync(sample));
+    rz.text('e dbg.glibc.tcache=true');
+    for (const [name, [address, memory]] of Object.entries(files)) {
+      const file = `/${name.replace(/\W/g, '')}.bin`;
+      rz.fs.writeFile(file, Uint8Array.from(memory));
+      rz.text(`on ${file} ${address}; omn ${name} @ ${address}`);
+    }
+    // a runtime without a debugger printed nothing.
+    const waiting = rz.text('dmhgt');
+    assert.match(waiting, /Items: ?2/);
+    for (const chunk of ['0x20290', '0x202c0']) assert.ok(waiting.includes(chunk), waiting);
+    // it looked for the first chunk where a 32-bit heap has it.
+    const chunks = rz.text('dmhg 0x30020');
+    assert.ok(chunks.includes('0x30b50') && !/corrupted/i.test(chunks), chunks);
+  },
   unavailable(rz) {
     rz.open('/tiny', readFileSync(sample));
     for (const command of ['V', 'VV', 'Vp', 'Vpp', 'Vv', 'Ve', 'v', 'e scr.interactive=true; VV']) {
