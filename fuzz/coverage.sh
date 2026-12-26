@@ -7,11 +7,11 @@ tool() { command -v "$1-$version" || command -v "$1"; }
 COVERAGE=1 bash "$here/build.sh" covered > "$output/build-coverage.log" 2>&1 || { tail -60 "$output/build-coverage.log"; exit 1; }
 program=$(realpath covered/bin/fuzz)
 for reader; do
-    work=$(mktemp -d); cp "$seeds/sample" "$work/"
+    work=$(mktemp -d); cp "$seeds"/{sample,modules.yar} "$work/"
     # a program that ends too early writes no counts, so its inputs run again one by one. each has a folder of its own for the files that a reader writes.
     (cd "$work" && find "$output/$reader/corpus" "$seeds/$reader" -type f -print0 |
         TARGET=$reader LLVM_PROFILE_FILE="$work/%4m.profraw" xargs -0 -n 100 -P "$(nproc)" bash -c \
-            'own=$(mktemp -d -p .) && cp sample "$own" && cd "$own" && timeout 600 "$0" "$@" || for input; do timeout 30 "$0" "$input"; done; true' "$program" > "$output/$reader/coverage.log" 2>&1)
+            'own=$(mktemp -d -p .) && cp sample modules.yar "$own" && cd "$own" && timeout 600 "$0" "$@" || for input; do timeout 30 "$0" "$input"; done; true' "$program" > "$output/$reader/coverage.log" 2>&1)
     "$(tool llvm-profdata)" merge -sparse "$work"/*.profraw -o "$work/all.profdata"
     "$(tool llvm-cov)" report "$program" -instr-profile="$work/all.profdata" -show-functions=false > "$output/$reader/coverage.txt"
     rm -rf "$work"

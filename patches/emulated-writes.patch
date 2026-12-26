@@ -73,21 +73,22 @@ index 9cb12d0..4c2206d 100644
  	rz_config_set_i(core->config, "dbg.follow", dbg_follow);
  	if (stack_set) {
 diff --git a/librz/core/gadget.c b/librz/core/gadget.c
-index e0fec96..57ed460 100644
+index e0fec96..e791986 100644
 --- a/librz/core/gadget.c
 +++ b/librz/core/gadget.c
-@@ -873,6 +873,9 @@ static bool analyze_gadget(RzCore *core, const RzCoreAsmHit *hit, RzGadgetInfo *
+@@ -873,6 +873,7 @@ static bool analyze_gadget(RzCore *core, const RzCoreAsmHit *hit, RzGadgetInfo *
  	int ret = true;
  
  	const ut64 old_addr = core->offset;
-+	const bool cache = rz_config_get_b(core->config, "io.cache");
-+	const size_t writes = rz_pvector_len(&core->io->cache);
 +	RzPVector vec = { 0 };
  	rz_core_seek(core, hit->addr, true);
  	rz_core_analysis_il_reinit(core);
  	RzAnalysisILVM *il_vm = rz_analysis_get_il_vm(core->analysis);
-@@ -884,8 +887,9 @@ static bool analyze_gadget(RzCore *core, const RzCoreAsmHit *hit, RzGadgetInfo *
- 	rz_config_set(core->config, "io.cache", "true");
+@@ -881,11 +882,11 @@ static bool analyze_gadget(RzCore *core, const RzCoreAsmHit *hit, RzGadgetInfo *
+ 		goto cleanup;
+ 	}
+ 
+-	rz_config_set(core->config, "io.cache", "true");
  	rz_core_il_step(core, 1);
  
 -	RzPVector vec = { 0 };
@@ -98,15 +99,26 @@ index e0fec96..57ed460 100644
  	if (!vm) {
  		ret = false;
  		goto cleanup;
-@@ -905,6 +909,8 @@ static bool analyze_gadget(RzCore *core, const RzCoreAsmHit *hit, RzGadgetInfo *
- cleanup:
- 	rz_pvector_fini(&vec);
- 	rz_analysis_il_vm_cleanup(core->analysis);
+@@ -1686,6 +1687,10 @@ static RzGadgetInfo *perform_gadget_analysis(const RzGadgetType type, RzCore *co
+ 	if (!gadget_info) {
+ 		return NULL;
+ 	}
++	// an instruction reads what the ones before it wrote, the next gadget does not.
++	const bool cache = rz_config_get_b(core->config, "io.cache");
++	const size_t writes = rz_pvector_len(&core->io->cache);
++	rz_config_set_b(core->config, "io.cache", true);
+ 	ut32 gadget_size = 0;
+ 	rz_pvector_foreach (hitlist, iter) {
+ 		hit = *iter;
+@@ -1694,6 +1699,8 @@ static RzGadgetInfo *perform_gadget_analysis(const RzGadgetType type, RzCore *co
+ 		}
+ 		gadget_size += hit->len;
+ 	}
 +	rz_io_cache_undo(core->io, writes);
 +	rz_config_set_b(core->config, "io.cache", cache);
- 	rz_core_seek(core, old_addr, true);
- 	return ret;
- }
+ 	gadget_info->size = gadget_size;
+ 	ht_up_insert(ht_gadget_semantics, addr_start, gadget_info);
+ 	return gadget_info;
 diff --git a/librz/include/rz_io.h b/librz/include/rz_io.h
 index a34a95a..686509b 100644
 --- a/librz/include/rz_io.h

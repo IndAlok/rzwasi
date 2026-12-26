@@ -127,6 +127,36 @@ static void file(const uint8_t *data, size_t size, char *text) {
 	}
 }
 
+// a file that a linked plugin reads. what it adds goes away again.
+static void with_plugin(const char *path, const uint8_t *data, size_t size, const char *command) {
+	if (runs++ % 500 == 0) {
+		restart();
+	}
+	if (write_input(path, data, size)) {
+		ask(command);
+		ask("f-*");
+		ask("CC-*");
+	}
+}
+
+static void svd(const uint8_t *data, size_t size, char *text) {
+	with_plugin("input.svd", data, size, "svd input.svd");
+}
+
+static void rules(const uint8_t *data, size_t size, char *text) {
+	with_plugin("input.yar", data, size, "yaral input.yar");
+}
+
+// what the modules of yara read in a program.
+static void modules(const uint8_t *data, size_t size, char *text) {
+	if (write_input("input", data, size)) {
+		deadline = time(NULL) + 8;
+		if (rzweb_open_file(session, "input", 0, 1)) {
+			ask("yaral modules.yar");
+		}
+	}
+}
+
 static void pdb(const uint8_t *data, size_t size, char *text) {
 	RzBuffer *buf = rz_buf_new_with_bytes(data, size);
 	RzPdb *parsed = rz_bin_pdb_parse_from_buf(buf);
@@ -443,6 +473,9 @@ static const struct {
 } targets[] = {
 	{ "bin", bin, false, true },
 	{ "file", file, true, true },
+	{ "svd", svd, true, false },
+	{ "rules", rules, true, false },
+	{ "modules", modules, true, true },
 	{ "pdb", pdb, true, true },
 	{ "project", project, true, false },
 	{ "signature", signature, false, true },
