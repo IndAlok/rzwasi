@@ -1,0 +1,163 @@
+diff --git a/librz/arch/isa/ppc/ppc_il_ops.c b/librz/arch/isa/ppc/ppc_il_ops.c
+index 4f3f8a8..10cf66c 100644
+--- a/librz/arch/isa/ppc/ppc_il_ops.c
++++ b/librz/arch/isa/ppc/ppc_il_ops.c
+@@ -554,11 +554,17 @@ static RzILOpEffect *add_sub_op(RZ_BORROW csh handle, RZ_BORROW cs_insn *insn, b
+ 	case PPC_INS_ADD:
+ 	case PPC_INS_ADDC:
+ 	case PPC_INS_SUBF:
+-	case PPC_INS_SUBFC:
+ 		a = add ? VARG(rA) : ADD(LOGNOT(VARG(rA)), UA(1));
+ 		b = VARG(rB);
+ 		res = ADD(VARL("a"), VARL("b"));
+ 		break;
++	case PPC_INS_SUBFC:
++		// ~rA + 1 alone would lose the carry when rA is 0
++		a = LOGNOT(VARG(rA));
++		b = VARG(rB);
++		c = UA(1);
++		res = ADD(VARL("a"), ADD(VARL("b"), VARL("c")));
++		break;
+ 	case PPC_INS_ADDE:
+ 	case PPC_INS_SUBFE:
+ 		a = add ? VARG(rA) : LOGNOT(VARG(rA));
+@@ -971,6 +977,7 @@ static RzILOpEffect *div_mul_op(RZ_BORROW csh handle, RZ_BORROW cs_insn *insn, c
+ 	RzILOpPure *op0;
+ 	RzILOpPure *op1;
+ 	RzILOpPure *prod;
++	RzILOpBool *undefined = NULL; // Condition for a result which the CPU does not define.
+ 
+ 	// How to read instruction IDs:
+ 	// Letter			Meaning
+@@ -1022,13 +1029,18 @@ static RzILOpEffect *div_mul_op(RZ_BORROW csh handle, RZ_BORROW cs_insn *insn, c
+ 		break;
+ 	case PPC_INS_DIVWU:
+ 	case PPC_INS_DIVDU:
++		undefined = IS_ZERO(DUP(op1));
+ 		prod = DIV(op0, op1);
+ 		break;
+ 	case PPC_INS_DIVW:
+-	case PPC_INS_DIVD:
++	case PPC_INS_DIVD: {
++		// The operands have twice their size here.
++		const ut32 half = id == PPC_INS_DIVD ? 64 : 32;
++		undefined = OR(IS_ZERO(DUP(op1)), AND(EQ(DUP(op1), SN(2 * half, -1)), EQ(UNSIGNED(half, DUP(op0)), SHIFTL0(UN(half, 1), U8(half - 1)))));
+ 		prod = SDIV(op0, op1);
+ 		break;
+ 	}
++	}
+ 
+ 	// Get high word/double word of product.
+ 	if (id == PPC_INS_MULHW || id == PPC_INS_MULHWU) {
+@@ -1038,7 +1050,8 @@ static RzILOpEffect *div_mul_op(RZ_BORROW csh handle, RZ_BORROW cs_insn *insn, c
+ 	}
+ 
+ 	RzILOpEffect *cr0 = set_cr0 ? ppc_cmp_set_cr(VARG(rT), UA(0), true, "cr0", mode) : EMPTY();
+-	return SEQ2(SETG(rT, CAST(PPC_ARCH_BITS, IL_FALSE, prod)), cr0);
++	RzILOpEffect *effect = SEQ2(SETG(rT, CAST(PPC_ARCH_BITS, IL_FALSE, prod)), cr0);
++	return undefined ? BRANCH(undefined, GOTO("undefined"), effect) : effect;
+ }
+ 
+ /**
+@@ -1748,7 +1761,7 @@ static RzILOpEffect *shift_and_rotate(RZ_BORROW csh handle, RZ_BORROW cs_insn *i
+ 		} else {
+ 			n = UA(sH);
+ 		}
+-		n = LOGAND(UA(0x3f), n);
++		n = LOGAND(UA(0x7f), n);
+ 		if (id == PPC_INS_SRD) {
+ 			into_rA = SHIFTR0(VARG(rS), n);
+ 		} else if (id == PPC_INS_SRWI) {
+@@ -1763,21 +1776,20 @@ static RzILOpEffect *shift_and_rotate(RZ_BORROW csh handle, RZ_BORROW cs_insn *i
+ 	case PPC_INS_SRAD:
+ 	case PPC_INS_SRADI:
+ 		if (id == PPC_INS_SRAD) {
+-			n = CAST(6, IL_FALSE, LOGAND(VARG(rB), UA(0x3f)));
++			n = UNSIGNED(8, LOGAND(VARG(rB), UA(0x7f)));
+ 		} else {
+ 			n = U8(sH);
+ 		}
+ 		into_rA = SHIFTRA(VARG(rS), n);
+ 		// Set ca to 1 if RS is negative and 1s were shifted out.
+-		ca_val = ITE(AND(MSB(VARG(rS)),
+-				     NON_ZERO(MOD(VARG(rS), EXTZ(SHIFTL0(UA(1), DUP(n)))))), // (RS % (1 << n)) != 0
+-			IL_TRUE,
+-			IL_FALSE);
++		ca_val = AND(MSB(VARG(rS)), NON_ZERO(LOGAND(VARG(rS), LOGNOT(SHIFTL0(UA(-1), DUP(n))))));
+ 		set_ca = SETG("ca", ca_val);
+ 		break;
+ 	case PPC_INS_SLW:
+ 	case PPC_INS_SRW:
+-		into_rA = (id == PPC_INS_SLW) ? SHIFTL0(UNSIGNED(32, VARG(rS)), VARG(rB)) : SHIFTR0(UNSIGNED(32, VARG(rS)), VARG(rB));
++		// only 6 bits of the count are used
++		n = LOGAND(UA(0x3f), VARG(rB));
++		into_rA = (id == PPC_INS_SLW) ? SHIFTL0(UNSIGNED(32, VARG(rS)), n) : SHIFTR0(UNSIGNED(32, VARG(rS)), n);
+ 		if (IN_64BIT_MODE) {
+ 			into_rA = APPEND(U32(0), into_rA);
+ 		}
+@@ -1788,10 +1800,7 @@ static RzILOpEffect *shift_and_rotate(RZ_BORROW csh handle, RZ_BORROW cs_insn *i
+ 		into_rA = EXTS(SHIFTRA(UNSIGNED(32, VARG(rS)), n));
+ 
+ 		// Set ca to 1 if RS is negative and 1s were shifted out.
+-		ca_val = ITE(AND(MSB(SIGNED(32, VARG(rS))), // (RS < 0) &&
+-				     NON_ZERO(MOD(UNSIGNED(32, VARG(rS)), UNSIGNED(32, SHIFTL0(UA(1), DUP(n)))))), // (RS % (1 << n)) != 0
+-			IL_TRUE,
+-			IL_FALSE);
++		ca_val = AND(MSB(UNSIGNED(32, VARG(rS))), NON_ZERO(LOGAND(UNSIGNED(32, VARG(rS)), LOGNOT(SHIFTL0(U32(-1), DUP(n))))));
+ 		set_ca = SETG("ca", ca_val);
+ 		break;
+ #if CS_NEXT_VERSION < 6
+@@ -1829,6 +1838,38 @@ static RzILOpEffect *shift_and_rotate(RZ_BORROW csh handle, RZ_BORROW cs_insn *i
+ 	return SEQ5(set_mask, set_ca, SETL("result", into_rA), SETG(rA, old_res), update_cr0);
+ }
+ 
++/**
++ * \brief tw, twi, td and tdi: a trap if one of the conditions in TO is true.
++ */
++static RzILOpEffect *trap_op(RZ_BORROW csh handle, ut32 word, const cs_mode mode) {
++	const ut32 opcode = word >> 26;
++	const bool imm = opcode != 31;
++	const ut32 bits = (imm ? opcode == 2 : ((word >> 1) & 0x3ff) == 68) ? 64 : 32;
++	const ut32 to = (word >> 21) & 0x1f;
++	if (to == 0x1f) {
++		return GOTO("trap");
++	}
++	RzILOpEffect *a = SETL("a", UNSIGNED(bits, VARG(cs_reg_name(handle, PPC_REG_R0 + ((word >> 16) & 0x1f)))));
++	RzILOpEffect *b = SETL("b", imm ? SN(bits, (st16)word) : UNSIGNED(bits, VARG(cs_reg_name(handle, PPC_REG_R0 + ((word >> 11) & 0x1f)))));
++	RzILOpBool *traps = IL_FALSE;
++	if (to & 0x10) {
++		traps = OR(traps, SLT(VARL("a"), VARL("b")));
++	}
++	if (to & 0x8) {
++		traps = OR(traps, SGT(VARL("a"), VARL("b")));
++	}
++	if (to & 0x4) {
++		traps = OR(traps, EQ(VARL("a"), VARL("b")));
++	}
++	if (to & 0x2) {
++		traps = OR(traps, ULT(VARL("a"), VARL("b")));
++	}
++	if (to & 0x1) {
++		traps = OR(traps, UGT(VARL("a"), VARL("b")));
++	}
++	return SEQ3(a, b, BRANCH(traps, GOTO("trap"), NOP()));
++}
++
+ static RzILOpEffect *sys(RZ_BORROW csh handle, RZ_BORROW cs_insn *insn, const cs_mode mode) {
+ 	rz_return_val_if_fail(handle && insn, EMPTY());
+ 	ut32 id = insn->id;
+@@ -1837,12 +1878,13 @@ static RzILOpEffect *sys(RZ_BORROW csh handle, RZ_BORROW cs_insn *insn, const cs
+ 	default:
+ 		NOT_IMPLEMENTED;
+ 	case PPC_INS_SC:
++		return GOTO("syscall");
+ 	case PPC_INS_TRAP:
+ 	case PPC_INS_TW:
+ 	case PPC_INS_TD:
+ 	case PPC_INS_TWI:
+ 	case PPC_INS_TDI:
+-		return NOP();
++		return trap_op(handle, rz_read_at_ble32(insn->bytes, 0, mode & CS_MODE_BIG_ENDIAN), mode);
+ 	}
+ }
+ 
