@@ -22,6 +22,9 @@ PLUGINS = {'Llj': 'language', 'LCj': 'crypto', 'Lcj': 'core', 'Ldj': 'debugger',
 LISTS = ['?*j', 'elJ', 'Laj', 'Laq', *PLUGINS]
 STATUSES = ('verified', 'partial', 'unverified', 'unsupported', 'regression')
 HOST = 'Host programs and native plug-ins cannot run in this build'
+PROGRAMS = re.compile(r'!!?|#!|\.[.-]|L-?|agw|ee|pkill|toe|which|ye')
+NETWORK = 'There are no network connections in this build'
+CONNECTIONS = re.compile(r'R.*|idpdj?|wfs')
 
 
 def declarations(reports):
@@ -132,8 +135,10 @@ def classify(key, wasm, native, checks):
         return 'regression', 'Native and browser results differ: ' + listed(check['command'] for check in by['different'])
     if wasm is None:
         return 'unsupported', 'Absent from the compiled browser profile'
-    if kind in ('plugin.debugger', 'plugin.language') or name in ('!', '!!', 'L', 'L-') and kind == 'command':
+    if kind in ('plugin.debugger', 'plugin.language') or kind == 'command' and PROGRAMS.fullmatch(name):
         return 'unsupported', HOST
+    if kind == 'command' and CONNECTIONS.fullmatch(name):
+        return 'unsupported', NETWORK
     if kind == 'architecture' and name in OUTSIDE:
         return 'unsupported', 'It starts an assembler of the computer, which a browser cannot do'
     if refusal := next((check['reason'] for check in by['unavailable'] if 'reason' in check), None):

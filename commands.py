@@ -212,9 +212,11 @@ REFUSALS = ('Live debugging is not available in this build.', 'Visual mode requi
 
 def refused(records, engines, sample, recorded):
     """debugger and full screen commands that the browser engine turns down. they do not run natively."""
-    kinds = '|'.join([SKIPPED['live process control'], SKIPPED['full screen views']])
+    kinds = '|'.join([SKIPPED['live process control'], SKIPPED['full screen views'], 'ood'])
     names = [name for name in records if re.match(kinds, name)]
-    pairs = [(calls(name, records[name])[:1] or [name], name) for name in names]
+    # these want a file, and the examples name none.
+    asked = {'dd': ['dd words'], 'dml': ['dml words']}
+    pairs = [(asked.get(name) or calls(name, records[name])[:1] or [name], name) for name in names]
     steps = [step for (line,), _ in pairs for step in (line, '@error')]
     answers = engines.browser(sample, steps)
     if len(answers) != len(steps):

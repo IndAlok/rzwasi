@@ -351,11 +351,12 @@ class RuntimePackageTest(unittest.TestCase):
         self.assertEqual(len(listed), len(set(listed)))
         reference = (ROOT / 'patches/reference').read_text().split()
         self.assertEqual(listed[:len(reference)], reference)
+        listed += (ROOT / 'patches/jsdec').read_text().split()
         for name in listed:
             self.assertTrue((ROOT / 'patches' / name).is_file(), name)
         notes = (ROOT / 'patches/README.md').read_text()
         for path in (ROOT / 'patches').iterdir():
-            if path.is_file() and path.name not in ('README.md', 'series', 'reference'):
+            if path.is_file() and path.name not in ('README.md', 'series', 'reference', 'jsdec'):
                 self.assertIn(f'`{path.name}`', notes)
                 if path.name.endswith('.patch'):
                     self.assertIn(path.name, listed)
