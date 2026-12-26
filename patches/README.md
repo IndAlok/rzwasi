@@ -26,7 +26,7 @@ done
 | patch | without it | upstream |
 |---|---|---|
 | `callable-index.patch` | a saved project keeps one argument per function type, and loading it drops every type that needs more | open |
-| `flag-size.patch` | flag tables print garbage, because 64-bit sizes were read as 32-bit values. `fx` shows the address and an error in place of the bytes | open |
+| `flag-size.patch` | flag tables print garbage, because 64-bit sizes were read as 32-bit values | open |
 | `report-text.patch` | the same fault in block, map, mark, search and entropy tables. `/a1` read freed text. `tec` printed half of an enum whose text is about 30 letters long | open |
 | `purity-depth.patch` | a call chain a few thousand functions deep overflows the stack, and `aflj` follows the calls of every function again: 4,000 in a circle took 14 s | open |
 | `security.patch` | a note without a last entry hides the files a core dump had mapped, the names in program databases from before 2005 are read wrongly, `cp` loses its target when the source is missing or a folder, and `mv` needs a host program | fixed by the commits listed in the file |
@@ -116,11 +116,6 @@ done
 | `jsdec/ppc.patch` | conditional branches written `bt eq` or `bf 4*cr7+lt` stay assembly and their conditions are lost | open |
 | `jsdec/reads.patch` | decompiling writes a guessed type for each imported function into the project | open |
 | `jsdec/names.patch` | the decompiler goes on calling a renamed function by the name out of the file | open |
-| `mc7/header.patch` | the time of a block is made from its days, so it is wrong. the sections start with the interface and local data, but the code comes first and local data is not in the file | open |
-| `mc7/jumps.patch` | jumps count bytes and not words, so they lead into the middle of instructions. `JU` goes on behind itself, `BLD` ends a function, `BE`, `BEU` and `BEC` are no returns | open |
-| `svd/reader.patch` | registers without `displayName` or a size of their own are left out, which are most, registers of one name replace each other, addresses from 0x80000000 on are wrong, copies, clusters and derived peripherals are not read, a missing or damaged file is a success | open |
-| `zpu/names.patch` | instructions with a number lose their name, `DUP`, `DUPSTACKB` and `LOADSP` are shown as `IM` | open |
-| `jaguar-gpu/words.patch` | `movei` shows its low half twice and is 2 bytes long instead of 6, a negative number of `cmpq` is shown as a positive one, words behind the end are read | open |
 
 ## other inputs
 

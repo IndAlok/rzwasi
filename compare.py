@@ -388,16 +388,6 @@ def schedule(name, functions):
     return steps + [Step('again', cmd, cmd) for cmd in ('aaa', 'aflj', 'ihj')]
 
 
-PLUGINS = 'The package has plugins that the official program does not have'
-
-
-def named(engines, steps, official, driver):
-    """recorded answers for the lists that name a linked plugin: they are those of the native reference with the same plugins."""
-    names = [plugin['name'].encode() for plugin in engines.plugins]
-    return {step[:2]: (written([mine.text]), PLUGINS) for step, theirs, mine in zip(steps, official, driver)
-            if theirs.text != mine.text and any(name in mine.text for name in names)}
-
-
 def reports(engines, sample, recorded):
     """the packaged program, a browser session and the native adapter, each against the official program."""
     listing = engines.official(sample, [cmd for stage in STAGES for cmd in (stage, 'aflj')])[1::2]
@@ -415,11 +405,9 @@ def reports(engines, sample, recorded):
     if sample.name in ('zero.elf', 'stopped.core'):
         recorded = recorded | accepted(engines, in_place(engines, sample))
     official = engines.official(sample, commands)
-    adapter = engines.adapter(sample, commands)
-    listed = named(engines, steps, official, adapter)
-    recorded = recorded | listed
     yield from rows('matrix', steps, moved(official), engines.program(sample, commands), recorded)
-    yield from rows('adapter', steps, official, adapter, listed)
+    adapter = engines.adapter(sample, commands)
+    yield from rows('adapter', steps, official, adapter)
     browser = engines.browser(sample, commands)
     yield from rows('session', steps, [Answer(status, text) for (status, _), (_, text) in zip(adapter, official)], browser, recorded)
     yield from facts(engines, sample, recorded)
@@ -1012,7 +1000,6 @@ def extensions(engines, sample, recorded):
         groups += filter(None, (plugins.assembled(*each, listing) for each, listing in zip(chosen, listings)))
         yield from standards(engines, sample, recorded)
         yield from sources(engines, sample, recorded)
-        yield from linked(engines, sample, recorded)
     for cases in map(list, groups):
         steps = [Step('open', f'{case.family} {case.name} {case.about}', case.command) for case in cases]
         commands = [step.command for step in steps]
@@ -1047,29 +1034,6 @@ def sources(engines, sample, recorded):
         if asked.status == 0 or not said.text or after != listed:
             row.update(status='different', first=[url, 'refused with a message', asked.status, said.text.decode(errors='replace')])
         yield row
-
-
-def linked(engines, sample, recorded):
-    """the plug-ins of the package that the official program does not have, against the same ones in the native reference."""
-    if not engines.plugins:
-        return
-    official = engines.official(sample, ['Laq'])[0].text.decode().split()
-    listed = [answer.text.decode() for answer in engines.adapter(sample, ['Laj', 'Laq'])]
-    catalog = dict(Laj=listed[0], Laq=listed[1])
-    catalog.update((f'Lacj {name}', '[]') for name in listed[1].split())
-    own = {name: about for name, about in architecture_records(catalog) if name not in official}
-    block = Path(engines.folder.name, 'step7.mc7')
-    block.write_bytes(plugins.BLOCK)
-    files = {name: Path(engines.folder.name, name) for name in plugins.devices()}
-    for name, data in plugins.devices().items():
-        files[name].write_bytes(data)
-    given = {name: str(path) for name, path in files.items()}
-    groups = [(sample, cases) for cases in plugins.linked(own)]
-    groups += [(block, [plugins.Case('bin', 'mc7', 'an organization block', command) for command in plugins.OPENED])]
-    for program, cases in groups:
-        steps = [Step('open', f'{case.family} {case.name} {case.about}', case.command) for case in cases]
-        commands = [step.command for step in steps]
-        yield from rows('plugins', steps, engines.adapter(program, commands), engines.browser(program, commands, files=given), recorded)
 
 
 def standards(engines, sample, recorded):

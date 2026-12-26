@@ -90,10 +90,6 @@ the package has the plugins of Rizin's catalog that can run in a browser, linked
 | plugin | what it adds | license | compared with the same plugin in the native reference |
 |---|---|---|---|
 | jsdec, commit f10b8c1 | the decompiler `pdd` | BSD-3-Clause, quickjs-ng MIT | 86 of 88 samples with functions are equal. two WebAssembly samples differ, because their functions have other bounds or operands here |
-| jaguar-gpu, rizin-extras b758e6b | the processor `jaguar-gpu` of the Atari Jaguar | LGPL-3.0-only | equal in `pi pd pdj aoj af afbj pdfj agf`, on random bytes and on code, with both byte orders |
-| mc7, rz-libmc7 111b189 | the processor `mc7` and block files of Siemens S7-300 and S7-400 | LGPL-3.0-only | equal in `pi pd pdj aoj af afbj pdfj agf`, on random bytes and on code, with both byte orders. a block as an open file is equal in the lists of `i` and after `aa` |
-| svd, rizin-extras b758e6b with yxml | `svd <file>` gives the registers of a microcontroller their names, from its CMSIS-SVD file | LGPL-3.0-only, yxml MIT | equal flags, comments and errors for a whole file and ten damaged ones |
-| zpu, rizin-extras b758e6b | the processor `zpu` | LGPL-3.0-only | equal in `pi pd pdj aoj af afbj pdfj agf`, on random bytes and on code, with both byte orders |
 
 `build_plugins.py` fetches each commit, applies `patches/plugins/<name>/`, runs what a plugin generates on this computer, and compiles it with the flags of rizin's own core. `rz_lib` opens the linked plugins where it looks for the ones on disk, so `-N` and `L` treat them alike.
 
@@ -104,6 +100,13 @@ the package has the plugins of Rizin's catalog that can run in a browser, linked
 The signature database of the official release, 76 files with 49.8 MB, belongs to the package. `aaa`, `Fa` and `Fl` use it as the native programs do. The files lie in `data/`, each under its SHA-256, and are read when Rizin opens them, so an engine starts without them. `manifest.json` maps their names to digest and size under `later`. The commit is `SIGDB_PIN` in `build.sh`.
 
 In Node the module reads `data/` beside its script. Everywhere else, and where the digest has to be checked, give the module the function `readLater(digest, name, bytes)`. It returns the file as a `Uint8Array` before it ends, for example from a synchronous request in a worker. When it throws, Rizin reports the file and goes on without it. On the site, a folder of `engine/` finds the files in `engine/data/`, which all engines share.
+
+An analysis of a small program takes longer with signatures, natively and here. Median of five `aaa` without and with them:
+
+| Sample | Native | Memory | Package in Node | Memory | From opening to the end in Chromium |
+|---|---|---|---|---|---|
+| `tiny` (ELF x86-64) | 0.05 s, 1.10 s | 13 MB, 246 MB | 0.46 s, 1.08 s | 246 MB, 343 MB | 0.40 s, 0.97 s |
+| `pe64.exe` | 0.16 s, 2.71 s | 18 MB, 177 MB | 0.55 s, 2.07 s | 249 MB, 324 MB | 0.71 s, 2.13 s |
 
 `package_data.py` makes a pack of your own files. RzWeb and its MCP server apply the pack to a project on request. The license of the files is yours to check and to name.
 
@@ -234,7 +237,7 @@ when the newest state fails, the newest passing one between it and the present o
 | 1 | the newest state doesn't pass, read the report. `COMMIT` may still have moved to an older one |
 | 2 | nothing was tried, for example without network |
 
-it needs what a build and the comparison need, and 4.7 gb below `.follow`. one state takes 20 to 35 minutes on a machine of github, that depends on the machine. the workflow `Follow Rizin dev` runs the same command by hand on github and keeps the report and the new commit as an artifact, apply it with `git am`. with `--rows <rzweb>/mcp/test/commands.json` the report names the commands that the tests of rzweb do not type yet, the workflow does that too.
+it needs what a build and the comparison need, and 4.7 gb below `.follow`. one state takes 20 to 35 minutes on a machine of github, that depends on the machine. the workflow `Follow Rizin dev` runs the same command by hand on github and keeps the report and the new commit as an artifact, apply it with `git am`.
 
 ## When something fails
 

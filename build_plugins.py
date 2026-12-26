@@ -61,8 +61,7 @@ def git(folder, *args):
 
 
 def cached(source):
-    # several plugins can come from one repository.
-    return CACHE / f"{Path(source['url']).stem}-{source['commit'][:12]}"
+    return CACHE / f"{source['name']}-{source['commit'][:12]}"
 
 
 def fetch():
@@ -86,10 +85,7 @@ def prepare(plugin, top):
     for source, folder in repositories(plugin, top):
         shutil.rmtree(folder, ignore_errors=True)
         folder.parent.mkdir(parents=True, exist_ok=True)
-        part = source.get('part')
-        git(ROOT, 'clone', '--quiet', *['--sparse'] * bool(part), str(cached(source)), str(folder))
-        if part:
-            git(folder, 'sparse-checkout', 'set', part)
+        git(ROOT, 'clone', '--quiet', str(cached(source)), str(folder))
         if git(folder, 'rev-parse', 'HEAD') != source['commit']:
             raise SystemExit(f"The source of {source['name']} is not {source['commit']}. Remove {cached(source)} to get it again.")
     for patch in plugin.get('patches', []):

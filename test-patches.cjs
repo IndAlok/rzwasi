@@ -556,11 +556,6 @@ function decompile(rz, arch, big, pieces) {
   assert.deepEqual(wrong, []);
 }
 
-// the example of rz-libmc7, an organization block of a step 7 controller.
-const step7 = Buffer.from(`70700101010800010000008e00000000034a1228373002e16c8c2c71001c000600140024c10049300000d080c10049b10000f080c2005400c3006c004c005382
-3003000d4b806500010000140000000205020502050205020502050505050505050e052001002200000000000000000000000000000000000000000000000000
-000010004de50000000000000000`.replace(/\n/g, ''), 'hex');
-
 const checks = {
   'callable-index'(rz) {
     rz.open('/tiny', readFileSync(sample));
@@ -573,7 +568,6 @@ const checks = {
   'flag-size'(rz) {
     rz.open('/tiny', readFileSync(sample));
     assert.match(rz.text('f wide 0x1234 @ 0x10; flt~wide'), /^0x0*10 +4660 .*\bwide +wide\s*$/);
-    assert.match(rz.text('f part 3 @ main+1; fx part'), /^0x0*401116\n- offset -.*\n0x0*401116 +48 ?89 ?e5 +H\.\.\s*$/);
   },
   'report-text'(rz) {
     rz.open('/tiny', readFileSync(sample));
@@ -2848,59 +2842,6 @@ const checks = {
     for (const { name, commands } of manifest.plugins) {
       for (const command of commands) assert.ok(names.includes(command), `${name}: ${command}`);
     }
-  },
-  'mc7/header'(rz) {
-    rz.open('/block', step7);
-    assert.match(rz.text('iHj'), /"2022\/09\/06 15:19:45\.960"/);
-    const parts = JSON.parse(rz.text('iSj')).map(({ name, paddr, size }) => [name, paddr, size]);
-    assert.deepEqual(parts, [['code', 36, 36], ['interface', 72, 28], ['segment', 100, 6]]);
-    assert.equal(rz.text('pi 1 @ 70').trim(), 'BE');
-  },
-  'mc7/jumps'(rz) {
-    // a display number, a jump over an end, a jump with a condition, an end with a condition, two ends.
-    rz.raw('/code', Buffer.from('1001700b00036500fff80004050065001002' + '6501', 'hex'), 'mc7', 32, '0', 1);
-    assert.equal(rz.text('pi 1 @ 2'), 'JU 0x8\n');
-    rz.text('af @ 0');
-    const blocks = JSON.parse(rz.text('afbj @ 0')).map(({ addr }) => addr);
-    for (const start of [0, 8, 12, 16]) assert.ok(blocks.includes(start), `${start} of ${blocks}`);
-    assert.ok(!blocks.includes(6), `${blocks}`);
-  },
-  'zpu/names'(rz) {
-    rz.raw('/code', Buffer.from('1521505270717385', 'hex'), 'zpu', 32, '0', 1);
-    assert.equal(rz.text('pi 8'), 'ADDTOP 5\nEMULATE 1\nPOP\nSTORESP 2\nDUP\nDUPSTACKB\nLOADSP 3\nIM 5\n');
-  },
-  'jaguar-gpu/words'(rz) {
-    rz.raw('/code', Buffer.from('9802567812347fe3fc24d7e0', 'hex'), 'jaguar-gpu', 32, '0', 1);
-    assert.equal(rz.text('pi 4'), 'movei   0x12345678, r2\ncmpq    -0x1, r3\nunpack  r4\njmp     0x0000000A\n');
-  },
-  'svd/reader'(rz) {
-    const registers = () => JSON.parse(rz.text('flj')).map(({ name, offset, size }) => [name, offset, size]);
-    const file = (inside) => `<device><size>32</size><peripherals>${inside}</peripherals></device>`;
-    const timer = `<peripheral><name>TIM1</name><baseAddress>0x80000000</baseAddress><registers>
-      <register><name>MODE</name><description>Output\n        mode</description><addressOffset>4</addressOffset></register>
-      <register><name>MODE_IN</name><description>Input mode</description><addressOffset>4</addressOffset><size>0x10</size></register>
-      <cluster><name>CH[%s]</name><dim>2</dim><dimIncrement>8</dimIncrement><addressOffset>0x10</addressOffset>
-        <register><name>COUNT</name><addressOffset>0</addressOffset></register></cluster>
-    </registers></peripheral>`;
-    const refused = (text, reason) => {
-      if (text) rz.fs.writeFile('/device.svd', text);
-      const before = registers();
-      assert.throws(() => rz.text(text ? 'svd /device.svd' : 'svd /nothing.svd'), reason);
-      assert.deepEqual(registers(), before);
-    };
-    rz.raw('/code', Buffer.alloc(16), 'arm', 32, '0', 1);
-    rz.fs.writeFile('/device.svd', file(`${timer}<peripheral derivedFrom="TIM1"><name>TIM2</name><baseAddress>0x80000400</baseAddress></peripheral>`));
-    rz.text('svd /device.svd');
-    const [first, second] = [0x80000000, 0x80000400].map((base, at) => [['MODE', 4, 4], ['MODE_IN', 4, 2], ['CH0.COUNT', 0x10, 4], ['CH1.COUNT', 0x18, 4]]
-      .map(([name, offset, size]) => [`TIM${at + 1}.${name}`, base + offset, size]));
-    assert.deepEqual(registers().sort(), [...first, ...second].sort());
-    assert.equal(rz.text('CC. @ TIM1.MODE').trim(), 'Output mode; Input mode');
-    refused('', /cannot read \/nothing\.svd/);
-    refused('<html></html>', /describes no registers/);
-    refused(file(timer).slice(0, 300), /ends before its last element is closed/);
-    refused('<device><a></b>', /line 1: .*not valid XML/);
-    refused(file(timer.replace('0x80000000', 'here')), /"here" is not a number for baseAddress/);
-    refused(file(timer.replace('<dim>2<', '<dim>5000000<')), /more than 1000000 registers/);
   },
   'jsdec/x86'(rz) { decompile(rz, 'x86', 0, x86); },
   'jsdec/ppc'(rz) { decompile(rz, 'ppc', 1, powerpc); },
