@@ -88,6 +88,7 @@ done
 | `temporary-target.patch` | `@a:` leaves `asm.bits` at the word size of the other processor. a raw x86-64 file is read with 32 bits after `pad b5 @a:lh5801` | open |
 | `analysis-stops.patch` | an analysis stopped with ctrl-c leaves half functions that no later analysis completes, and functions whose calls are never followed. the next one goes on with them now. a stopped emulation leaves emulated values in the registers, and the next analysis finds variables that are none | open |
 | `search-windows.patch` | a search lists all its windows of 4 kib before it reads the first one. a damaged header that claims a section of a terabyte takes all memory and ends the session | open |
+| `analysis-commands.patch` | `aessu` and `aessue` refuse every argument, `afbe` refuses every block that exists, `aef` and `aafe` run only calls and returns and free the emulator that the next command uses, `aesb` reports a step back without a trace, `arF <register>` prints the value and reports a failure, the color of `afbc` is shown nowhere, and `aad` makes functions where a reference stands, in the middle of others, and none where it points to. `afj` takes the number of entries for their size, adds none of the blocks they point to and warns about a failed assertion. `avD` ends rizin when a constructor called after `new` is no function | open |
 
 ## other inputs
 
