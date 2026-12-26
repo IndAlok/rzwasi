@@ -1,0 +1,52 @@
+// what the makers of the processors leave open. such bits are not compared.
+const pick = (...names) => Object.fromEntries(names.map((name) => [name, 1n]));
+const whole = -1n;
+
+function undefinedOnX86({ mnemonic: name, opex: { operands = [] } = {} }, values) {
+  const width = operands[0]?.nbits;
+  if (/^(?:and|or|xor|test)$/.test(name)) return pick('af');
+  if (/^i?mul$/.test(name)) return pick('sf', 'zf', 'af', 'pf');
+  if (/^i?div$/.test(name)) return pick('cf', 'pf', 'af', 'zf', 'sf', 'of');
+  if (/^(?:s[ah][lr]|sh[lr]d|ro[lr]|rc[lr])$/.test(name)) {
+    const last = operands[operands.length - 1];
+    const by = last.type === 'imm' ? BigInt(String(last.value)) : operands.length === 1 ? 1n : (values.rcx ?? values.ecx);
+    const count = Number(by & (width === 64 ? 63n : 31n));
+    if (!count) return {};
+    const open = /^s/.test(name) ? ['af'] : [];
+    if (count > 1) open.push('of');
+    if (/^s[ah][lr]$/.test(name) && name !== 'sar' && count >= width) open.push('cf');
+    const free = pick(...open);
+    // more places than the operand has.
+    if (/d$/.test(name) && count > width) return { ...pick('cf', 'pf', 'af', 'zf', 'sf', 'of'), ...holder(operands[0], values), memory: whole };
+    return free;
+  }
+  if (/^bs[fr]$/.test(name)) return pick('cf', 'of', 'sf', 'af', 'pf');
+  if (/^bt[crs]?$/.test(name)) return pick('of', 'sf', 'af', 'pf');
+  if (/^aa[md]$/.test(name)) return pick('cf', 'of', 'af');
+  if (/^aa[as]$/.test(name)) return pick('of', 'sf', 'zf', 'pf');
+  if (/^da[as]$/.test(name)) return pick('of');
+  return {};
+}
+
+// the whole register that an operand is part of.
+function holder({ type, value }, values) {
+  if (type !== 'reg') return {};
+  const letters = String(value).replace(/^[er]/, '').replace(/[bwdlh]$/, '').replace(/x$/, '');
+  return Object.fromEntries(Object.keys(values).filter((name) => name.replace(/^[er]/, '').replace(/x$/, '') === letters).map((name) => [name, whole]));
+}
+
+function undefinedAfter(target, record, values) {
+  if (target.arch === 'x86') return undefinedOnX86(record, values);
+  // the flags for exceptions of floating point numbers are not kept, instructions that read them have no model.
+  if (target.arch === 'mips') return { fcsr: ~0xfe800003n };
+  return {};
+}
+
+// a division that has no result for the maker: the machine is right when it stops.
+function mayStop(record, values) {
+  if (!/div|mod|rem/.test(record.mnemonic)) return false;
+  const signs = Object.values(values).some((value) => /^f+$/.test(value.toString(16)) && value > 1n);
+  return signs || Object.values(values).includes(0n);
+}
+
+module.exports = { undefinedAfter, mayStop };

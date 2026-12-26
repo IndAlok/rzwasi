@@ -61,3 +61,7 @@ dos-last-page.patch
 temporary-target.patch
 analysis-stops.patch
 search-windows.patch
+signed-remainder.patch
+results-mips.patch
+results-x86.patch
+results-ppc.patch
