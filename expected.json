@@ -678,6 +678,13 @@
       "e io.cache=true; aaa; wc": "0 \u00000 \u00000 "
      }
     }
+   },
+   "commands": {
+    "functions.elf": {
+     "scene": {
+      "aat sym.half => pd 3 @ sym.half": "\u0000/ sym.half();\n|           0x004002a0      mov   edi, 0x401358                        ; both ; pair.first\n|           0x004002a5      mov   eax, dword [rdi+pair.second]\n\\           0x004002a8      ret\n"
+     }
+    }
    }
   }
  },
@@ -905,14 +912,6 @@
    "pdb.symstore": "/home/web_user/.local/share/rizin/pdb"
   }
  },
- "The signature packs are not part of the package, so the native side runs without them": {
-  "owner": "browser",
-  "review": "0.11.0",
-  "answers": {},
-  "settings": {
-   "flirt.sigdb.load.system": "true"
-  }
- },
  "There is no host program that opens links": {
   "owner": "browser",
   "review": "0.11.0",
@@ -1099,14 +1098,6 @@
    "plugin.binary/omf166"
   ]
  },
- "Rizin 0.10 prints nothing where 0.9.1 printed a table without rows, and no sample has virtual calls": {
-  "owner": "release",
-  "review": "0.11.0",
-  "answers": {},
-  "items": [
-   "command/avxt"
-  ]
- },
  "It is about the memory of a process, and a browser has none": {
   "owner": "browser",
   "review": "0.11.0",
@@ -1168,6 +1159,232 @@
      },
      "aaa": {
       "pxtj": "[]\n"
+     }
+    }
+   }
+  }
+ },
+ "Strings of an ELF file are where they are in the file": {
+  "owner": "string-offsets",
+  "review": "0.11.0",
+  "answers": {}
+ },
+ "A file that its first reader refuses goes to the next one": {
+  "owner": "refused-files",
+  "review": "0.11.0",
+  "answers": {
+   "kinds": {
+    "modem.bin": {
+     "without -F": {
+      "iej": "[{\"vaddr\":32768,\"paddr\":256,\"baddr\":32768,\"laddr\":0,\"hvaddr\":32792,\"haddr\":24,\"type\":\"program\"}]\n",
+      "iSSj": "[{\"name\":\"LOAD0\",\"size\":32,\"vsize\":32,\"perm\":\"-r--\",\"paddr\":256,\"vaddr\":32768,\"align\":4096},{\"name\":\"ehdr\",\"size\":52,\"vsize\":52,\"perm\":\"-rw-\",\"paddr\":0,\"vaddr\":32768}]\n"
+     }
+    }
+   }
+  }
+ },
+ "The json of flag spaces and local flags is a valid list": {
+  "owner": "search-answers",
+  "review": "0.11.0",
+  "answers": {
+   "reports": {
+    "*": {
+     "open": {
+      "fsslj": "[{\"ordinal\":0,\"name\":\"*\",\"selected\":true}]\n"
+     }
+    },
+    "answer.luac": {
+     "open": {
+      "fsslj": "[{\"ordinal\":0,\"name\":\"*\",\"selected\":false},{\"ordinal\":1,\"name\":\"*\",\"selected\":true}]\n"
+     }
+    },
+    "classes": {
+     "open": {
+      "fsslj": "[{\"ordinal\":0,\"name\":\"*\",\"selected\":false},{\"ordinal\":1,\"name\":\"*\",\"selected\":true}]\n"
+     }
+    },
+    "libexample.so": {
+     "open": {
+      "fsslj": "[{\"ordinal\":0,\"name\":\"*\",\"selected\":false},{\"ordinal\":1,\"name\":\"symbols\",\"selected\":false},{\"ordinal\":2,\"name\":\"*\",\"selected\":true}]\n"
+     }
+    },
+    "libmaths.so": {
+     "open": {
+      "fsslj": "[{\"ordinal\":0,\"name\":\"*\",\"selected\":false},{\"ordinal\":1,\"name\":\"symbols\",\"selected\":false},{\"ordinal\":2,\"name\":\"*\",\"selected\":true}]\n"
+     }
+    }
+   },
+   "commands": {
+    "functions.elf": {
+     "aaa": {
+      "f.l*j": "[{\"entry0\":[{\"foo\":4194816}]}]\n",
+      "fsslj": "[{\"ordinal\":0,\"name\":\"foo\",\"selected\":true}]\n"
+     }
+    }
+   }
+  }
+ },
+ "A flag zone starts at the address that was given": {
+  "owner": "search-answers",
+  "review": "0.11.0",
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "scene": {
+      "fz one @ main => fzl": "\u00000x00400200  0x00400200  one\n"
+     },
+     "aaa": {
+      "fzl": "0x00400200  0x00400200  foo\n"
+     }
+    }
+   }
+  }
+ },
+ "Every hit of a text searched in parts keeps its own flag": {
+  "owner": "search-answers",
+  "review": "0.11.0",
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "aaa": {
+      "/+ foo": "0x00400337 1 hit.bytes.0\n0x00400334 1 hit.bytes.1\n0x0040033d 1 hit.bytes.2\n0x00400334 1 hit.bytes.3\n0x0040033d 1 hit.bytes.4\n"
+     }
+    }
+   }
+  }
+ },
+ "Searches that print nothing in the pinned release answer": {
+  "owner": "search-answers",
+  "review": "0.11.0",
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "aaa": {
+      "/+j foo": "116aad58e82c17bae21fea7c8b8fe2cbb26adc31734e859bd6407a6e700f0587",
+      "/+q foo": "0x00400337\n0x00400334\n0x0040033d\n0x00400334\n0x0040033d\n",
+      "/+t foo": "d07c553bd315d0dcc7e7c75fe47f0e4d424b561daad4586026bcef5c9c4cede4",
+      "/afj cpu": "05513fb770e9fdfd866a933121ca460bdb588604b625956d8cf6f31d3abfee0a",
+      "/al": "14947d0ae53a8c1fe30ec2202cddf4c39f9078320857a392ec26d4b1d748f65f",
+      "/alj": "fdb126b63de278226ad7a3f8b17e55ad3040643cd7ff1b0e70b73c936266ad72",
+      "/amj mov": "35dc77a749f3c192694c845d2ea10d08b7a5a6d8f9772d93cbd1b6433159d610",
+      "/atj mov": "35dc77a749f3c192694c845d2ea10d08b7a5a6d8f9772d93cbd1b6433159d610",
+      "/p 0x10": "45efcc81531164118bbb7f4dd0239b4b0d7a538f84761f32720ed90d4b496459",
+      "/pj 0x10": "3558515073eefd15e9b7b65e432fdc135091dffd6042a6fad3d0b2e9a8be748a",
+      "/pq 0x10": "6b22c0670ab5eee5458426224c1ba9596e02d616062e6e49222630a84ce4dfa7",
+      "/pt 0x10": "67535fb857109ddede65dede8a9901653a414741304d00f43132a2cb435f81b6"
+     }
+    }
+   }
+  }
+ },
+ "A search for paths takes names as addresses": {
+  "owner": "search-answers",
+  "review": "0.11.0",
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "aaa": {
+      "/g entry0 entry0": "pdb @@= 0x00400200 \n",
+      "/gg entry0 entry0": "pdb @@= 0x00400200 \n",
+      "/ggj entry0 entry0": "[[4194816]]\n",
+      "/gj entry0 entry0": "[[4194816]]\n"
+     }
+    }
+   }
+  }
+ },
+ "A pdb file that was loaded reports success": {
+  "owner": "pdb-load-status",
+  "review": "0.11.0",
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "scene": {
+      "idp point.pdb => ts": "0\n\u0000__sigset_t\n__div_t\n__siginfo_t\n_fd_set\ntimeval\nlconv\nsigaction\nstd__type_info\n__ldiv_t\npoint\n__lldiv_t\ntm\n__imaxdiv_t\nsockaddr\ntimespec\n",
+      "idpj point.pdb => fl~pdb": "0\n\n\u00000x00401000 0 pdb.point.main\n0x00401010 0 pdb.point.area\n0x00401020 0 pdb.point.origin\n"
+     }
+    }
+   }
+  }
+ },
+ "Data that points to code makes a function there, not where the reference stands": {
+  "owner": "analysis-commands",
+  "review": "0.11.0",
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "aaa": {
+      "aad": "f92cf9c0832750f8146edbc50c73e8dce245ddd823a9839b3a03988b303add2a"
+     },
+     "scene": {
+      "aad => afl": "\u00000x00400200    4 65           entry0\n0x00400250    7 43           sym.choose\n0x00400280    4 14           sym.length\n0x00400290    3 7    -> 8    sym.early\n0x004002a0    1 5            sym.half\n"
+     }
+    }
+   }
+  }
+ },
+ "A function is emulated with every instruction and not only with its calls": {
+  "owner": "analysis-commands",
+  "review": "0.11.0",
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "aaa": {
+      "aafe": "0b1736ffe9cc6066fac0feb72aff67b4a8a39ca6da9bf4ebcb856e0cfae5c6a5",
+      "aef": "e6e1500b47e208aaae60888bc7a4a91f7e9c2ed9e3a30583605b5b4c6fae3414",
+      "aef 4": "6028121108218ba0321dc93e64762132d7683047d9da162e2781ba898e9980d1"
+     }
+    }
+   }
+  }
+ },
+ "A step back without recorded steps is an error": {
+  "owner": "analysis-commands",
+  "review": "0.11.0",
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "aaa": {
+      "aesb": "2\u0000"
+     }
+    }
+   }
+  }
+ },
+ "A block that exists gets another case": {
+  "owner": "analysis-commands",
+  "review": "0.11.0",
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "aaa": {
+      "afbe entry0 entry0": "0\u0000"
+     }
+    }
+   }
+  }
+ },
+ "A register of the FPU is shown without a failure": {
+  "owner": "analysis-commands",
+  "review": "0.11.0",
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "scene": {
+      "arF st0": "0\n0.0\n"
+     }
+    }
+   }
+  }
+ },
+ "A saved register state has the size of its registers after a hint changes the word size": {
+  "owner": "command-crashes",
+  "review": "0.11.0",
+  "answers": {
+   "commands": {
+    "functions.elf": {
+     "aaa": {
+      "araj": "0d393f15f77c0a5dfd2fae69aedbbf982767eac7f61cec6e3e7f11c24803f4c9"
      }
     }
    }
