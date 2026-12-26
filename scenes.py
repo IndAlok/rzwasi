@@ -138,7 +138,6 @@ SCENES = [
         fz one @ main => fzl
         fz-* => fzl
         ft one main => ftl
-        ftlj
         ftn one
     '''),
     ('functions.elf', '''
@@ -709,11 +708,7 @@ SILENT = {
     'Only empties the output buffer': 'flush',
     'Shows the registers and the stack of a running process': 'pCD',
     'Searches for keys, which is out of scope': '/cm /cmq',
-    'Passes to aoml, which rizin no longer has': '/al /alj',
     'Rizin stores the number of the tab and never reads it': '%0 %1',
-    'Rizin builds the json list and never prints it': '/afj /amj /atj',
-    'Rizin only knows this search without a letter behind it and refuses the others': '/+j /+q /+t',
-    'Writes what it finds to the error output': '/p /pj /pq /pt',
     'Asks for statistics of the emulator, which rizin never keeps': 'aek aek-',
     'Only frees the emulator, and the next command that needs one makes it again': 'aei-',
     'Only a shared object adds interrupts, which a browser cannot load': 'aeli aelir',
