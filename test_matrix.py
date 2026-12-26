@@ -10,11 +10,12 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from commands import BYTES, GIVEN, LATE, MARKS, SETUP, SKIP, SKIPPED, calls, compare, leftover, plan
-from compare import JSDEC, REGISTER, SETTINGS, STAGES, Answer, Engines, Step, compare_projects, complete, debug, digest, expected, facts, frames, hollow, judge
+from commands import BYTES, GIVEN, LATE, MARKS, SETUP, SKIP, SKIPPED, byte_lines, calls, compare, leftover, plan
+from compare import ended, JSDEC, REGISTER, SETTINGS, STAGES, Answer, Engines, Step, compare_projects, complete, debug, digest, expected, facts, frames, hollow, judge
 from compare import as_released, as_saved, opened, renamed, rows, run, schedule, settings, settle, through_project, untyped, widened, with_members, without_data, written
 from fixtures import FACTS, MADE_BY, NAMES, STARTED
 from package_runtime import data_section
+from kinds import REFUSED
 from matrix import accept, answered, cause, changes, count, gaps, load, owners, resolve, side_by_side, stale, strays, summary, write_differences, write_tables
 
 HERE = Path(__file__).resolve().parent
@@ -110,6 +111,9 @@ class JudgeTests(unittest.TestCase):
         # a command that ends in another way is never on purpose.
         native, known = [Answer(2, b'one')], {('aa', 'afl'): ('two', 'ends elsewhere')}
         self.assertEqual((row(b'two', known)['status'], row(b'two', {})['answer']), ('different', None))
+        # only a report that asks for it records the other status with the answer.
+        ends = [ended(Answer(2, b'one'), Answer(0, b'')), ended(Answer(0, b'x'), Answer(None, b'x')), ended(Answer(2, b''), None)]
+        self.assertEqual(ends, [(Answer(None, b'2\none'), Answer(None, b'0\n')), (Answer(0, b'x'), Answer(None, b'x')), (Answer(2, b''), None)])
 
 
 class StopTests(unittest.TestCase):
@@ -429,6 +433,11 @@ class ProjectTests(unittest.TestCase):
             self.assertEqual(settle(leftover(named, marked, before, before), 'inc manual_name', 'named')['status'], status)
             self.assertEqual(leftover(named, marked, named, named)['status'], 'different')
 
+    def test_written_bytes_are_an_answer_without_the_program_around_them(self):
+        answers = [leftover(*map(byte_lines, [(SAVED, code + '3930'), (SAVED, code + '9090'), *[(SAVED, code + '0000')] * 2]))['answer']
+                   for code in ('5548', '31c0')]
+        self.assertEqual(answers, ['-2: 39\n-3: 30\n+2: 90\n+3: 90'] * 2)
+
     def test_a_native_program_with_the_patches_has_the_marks_too(self):
         text = SAVED.replace('"main",', '"main","manual_name":true,')
         plain, marked = (SAVED, '90'), (text, '90')
@@ -715,10 +724,12 @@ class CommittedTests(unittest.TestCase):
             self.assertTrue(reason and not reason.endswith('.'))
             self.assertLessEqual(set(entry['owner'].split(', ')), patches | {'browser', 'release'}, reason)
             self.assertRegex(entry['review'], r'^\d+\.\d+\.\d+$')
-            for samples in entry['answers'].values():
+            for suite, samples in entry['answers'].items():
                 for name, stages in samples.items():
-                    # the facts of a compiled sample follow from its source.
-                    self.assertTrue(MADE_BY[name] == () or stages.keys() <= {'native', 'package'})
+                    # the facts of a compiled sample follow from its source, the names of commands from none. what has an answer for all samples depends on no compiler.
+                    shared = {stage: answers.keys() for stage, answers in samples.get('*', {}).items()}
+                    self.assertTrue(suite == 'completion' or name == '*' or (MADE_BY | dict.fromkeys(REFUSED, ())).get(name) == () or stages.keys() <= {'native', 'package'}
+                                    or all(answers.keys() <= shared.get(stage, set()) for stage, answers in stages.items()), name)
                     self.assertTrue(all(answers and all(isinstance(text, str) for text in answers.values()) for answers in stages.values()))
 
 
