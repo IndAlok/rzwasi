@@ -1057,9 +1057,11 @@ def tally(counts):
 
 
 def expected(suite, sample, jsdec=False):
-    """the recorded answers for a sample, by stage and command. the package with the decompiler has some of its own."""
-    return {(stage, cmd): (answer, reason) for name in [suite, *[suite + ' with jsdec'] * jsdec] for reason, entry in REGISTER.items()
-            for stage, answers in entry['answers'].get(name, {}).get(sample.name, {}).items() for cmd, answer in answers.items()}
+    """the recorded answers for a sample, by stage and command. the ones under * hold for every sample without its own. the package
+    with the decompiler has some of its own."""
+    return {(stage, cmd): (answer, reason) for name in [suite, *[suite + ' with jsdec'] * jsdec] for owner in ('*', sample.name)
+            for reason, entry in REGISTER.items()
+            for stage, answers in entry['answers'].get(name, {}).get(owner, {}).items() for cmd, answer in answers.items()}
 
 
 def read_here(engines, sample):
