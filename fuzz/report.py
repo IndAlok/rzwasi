@@ -37,15 +37,23 @@ def main(build, seeds, output, *readers):
         log = (output / reader / 'log').read_text('utf8', 'replace')
         state = re.findall(r'^#(\d+): cov: (\d+) ft: (\d+) corp: (\d+)', log, re.M)
         print(f'{reader}: {"%s inputs, %s edges, %s features, %s kept" % state[-1] if state else "no input ran: " + log[-600:]}')
-        faults = sorted((path for path in (output / reader / 'faults').iterdir() if not path.name.startswith('history-')), key=lambda path: path.stat().st_size)
+        faults = sorted((path for path in (output / reader / 'faults').iterdir() if not path.name.startswith(('history-', 'report.'))), key=lambda path: path.stat().st_size)
         groups = {}
         with ThreadPoolExecutor(os.cpu_count()) as pool:
-            for fault, (place, text) in zip(faults, pool.map(lambda fault: again(build, seeds, reader, fault), faults[:LIMIT])):
-                groups.setdefault(place, []).append((fault, text))
-        for number, (place, found) in enumerate(sorted(groups.items(), key=lambda group: -len(group[1]))):
-            print(f'  {len(found)} {place}\n      {found[0][0].name}, {found[0][0].stat().st_size} bytes')
+            for fault, (where, text) in zip(faults, pool.map(lambda fault: again(build, seeds, reader, fault), faults[:LIMIT])):
+                groups.setdefault(where, []).append((fault, text))
+        for number, (where, found) in enumerate(sorted(groups.items(), key=lambda group: -len(group[1]))):
+            print(f'  {len(found)} {where}\n      {found[0][0].name}, {found[0][0].stat().st_size} bytes')
             (output / reader / f'place-{number}.txt').write_text(found[0][1])
             shutil.copy(found[0][0], output / reader / f'place-{number}.input')
+        # some faults need the inputs before them, these show in the report of their own process only.
+        behind = {}
+        for text in [path.read_text('utf8', 'replace') for path in (output / reader / 'faults').glob('report.*')]:
+            if (where := place(text)) and where not in groups:
+                behind.setdefault(where, []).append(text)
+        for number, (where, texts) in enumerate(sorted(behind.items(), key=lambda group: -len(group[1]))):
+            print(f'  {len(texts)} {where}, only behind other inputs')
+            (output / reader / f'behind-{number}.txt').write_text(texts[0])
         shutil.rmtree(output / reader / 'faults')
 
 
