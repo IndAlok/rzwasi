@@ -91,9 +91,13 @@ the package has the plugins of Rizin's catalog that can run in a browser, linked
 |---|---|---|---|
 | jsdec, commit f10b8c1 | the decompiler `pdd` | BSD-3-Clause, quickjs-ng MIT | 86 of 88 samples with functions are equal. two WebAssembly samples differ, because their functions have other bounds or operands here |
 | jaguar-gpu, rizin-extras b758e6b | the processor `jaguar-gpu` of the Atari Jaguar | LGPL-3.0-only | equal in `pi pd pdj aoj af afbj pdfj agf`, on random bytes and on code, with both byte orders |
+| kvx, rizin-extras b758e6b | the processor `kvx` of Kalray, long instruction words | LGPL-3.0-only, its instruction table GPL-2.0-or-later | equal in `pi pd pdj aoj af afbj pdfj agf`, on random bytes and on code, with 32 and 64 bits. big endian is refused alike |
 | mc7, rz-libmc7 111b189 | the processor `mc7` and block files of Siemens S7-300 and S7-400 | LGPL-3.0-only | equal in `pi pd pdj aoj af afbj pdfj agf`, on random bytes and on code, with both byte orders. a block as an open file is equal in the lists of `i` and after `aa` |
-| svd, rizin-extras b758e6b with yxml | `svd <file>` gives the registers of a microcontroller their names, from its CMSIS-SVD file | LGPL-3.0-only, yxml MIT | equal flags, comments and errors for a whole file and ten damaged ones |
+| svd, rizin-extras b758e6b with yxml | `svd <file>` gives the registers of a microcontroller their names, from its CMSIS-SVD file | LGPL-3.0-only, yxml MIT | equal flags, comments and errors for a whole file and eleven unusual or damaged ones |
+| yara, rz-libyara a4c4ead with yara a7f351a and openssl 3.5.10 | `yaral` and `yarad` search a file with rules, `yaraM` lists the matches, `yaras`, `yaram` and `yarac` make a rule out of the open file | LGPL-3.0-only, yara BSD-3-Clause, openssl Apache-2.0 | equal matches, flags, values of the modules `pe`, `elf`, `macho`, `dex`, `dotnet`, `hash`, `math` and `string`, made rules and errors on twelve files |
 | zpu, rizin-extras b758e6b | the processor `zpu` | LGPL-3.0-only | equal in `pi pd pdj aoj af afbj pdfj agf`, on random bytes and on code, with both byte orders |
+
+two plugins of the catalog cannot run in a browser: rz-frida attaches to running programs (`plugin/rizin` opens a device of Frida), and rz-silhouette asks a server over a connection of its own (`src/sil_client.c`). their commands say so.
 
 `build_plugins.py` fetches each commit, applies `patches/plugins/<name>/`, runs what a plugin generates on this computer, and compiles it with the flags of rizin's own core. `rz_lib` opens the linked plugins where it looks for the ones on disk, so `-N` and `L` treat them alike.
 

@@ -3,6 +3,7 @@ from collections import namedtuple
 import gzip
 import hashlib
 import io
+import json
 import re
 import zipfile
 import zlib
@@ -266,6 +267,7 @@ CODE = {
     'mc7': '1001700b00036500fff800040500650010026501',
     'zpu': '1521505270717385',
     'jaguar-gpu': '9802567812347fe3fc24d7e0',
+    'kvx': '009e00e00c0204b8158d040041010088400009710800009800f0037f0000d00f42000df54c000f27fdffff170c0204b80c020438842004810400053e0000d00f',
 }
 # an organization block of a step 7 controller, the example of rz-libmc7.
 BLOCK = bytes.fromhex('''
@@ -325,6 +327,59 @@ def devices():
         'many.svd': head + '<register><name>A%s</name><dim>2000000</dim><dimIncrement>4</dimIncrement><addressOffset>4</addressOffset></register>' + tail,
         'twice.svd': head + register('A') + '<register><name>A</name><addressOffset>8</addressOffset></register>' + tail,
     }.items()}
+
+
+# what each module of yara says about a file.
+VALUES = {
+    'pe': ['pe.machine', 'pe.timestamp', 'pe.entry_point', 'pe.number_of_sections', 'pe.sections[0].name', 'pe.sections[1].raw_data_size', 'pe.number_of_imports',
+           'pe.number_of_imported_functions', 'pe.number_of_exports', 'pe.number_of_resources', 'pe.number_of_signatures', 'pe.imphash()', 'pe.calculate_checksum()',
+           'pe.rich_signature.length', 'pe.rich_signature.clear_data', 'pe.overlay.size', 'pe.pdb_path', 'pe.version_info["ProductName"]', 'pe.is_dll()'],
+    'elf': ['elf.type', 'elf.machine', 'elf.entry_point', 'elf.number_of_sections', 'elf.sections[1].name', 'elf.number_of_segments', 'elf.segments[1].virtual_address',
+            'elf.symtab_entries', 'elf.dynsym_entries', 'elf.symtab[2].name', 'elf.dynamic_section_entries', 'elf.telfhash()', 'elf.import_md5()'],
+    'macho': ['macho.cputype', 'macho.filetype', 'macho.ncmds', 'macho.entry_point', 'macho.number_of_segments', 'macho.segments[1].segname', 'macho.segments[1].nsects'],
+    'dex': ['dex.number_of_strings', 'dex.number_of_classes', 'dex.header.checksum', 'dex.header.signature', 'dex.string_ids[1].value'],
+    'dotnet': ['dotnet.is_dotnet', 'dotnet.version', 'dotnet.number_of_streams', 'dotnet.number_of_classes'],
+    'hash': [f'hash.{name}(0, filesize)' for name in ('md5', 'sha1', 'sha256', 'crc32', 'checksum32')] + ['hash.md5("text")', 'hash.sha1(filesize, 1)'],
+    'math': [*(f'math.{name}(0, filesize)' for name in ('entropy', 'mean', 'serial_correlation', 'monte_carlo_pi', 'mode')), 'math.deviation(0, filesize, 127.5)',
+             'math.count(0x00, 0, filesize)', 'math.percentage(0x00)'],
+    'string': ['string.to_int("0x1f")', 'string.length("text")'],
+}
+# the kinds of strings and conditions of yara.
+RULES = r'''
+rule text { meta: author = "me" level = 3 strings: $a = "ELF" $b = "main" nocase wide ascii $c = "libc" fullword $d = "this program" nocase xor(0-255) condition: any of them }
+rule coded { strings: $a = "This program cannot" base64 base64wide $b = "printf" private condition: any of them }
+rule bytes : one two { strings: $a = { 48 8? [1-4] ( 00 | FF ) } $b = { 4D 5A ~00 } $c = { 55 [2-] C3 } condition: #a > 2 or $b at 0 or #c in (0..filesize) > 0 }
+rule expression { strings: $a = /[a-z_]{6,12}\.(so|dll|c)/ $b = /\x00[A-Z]\w+\x00/s $c = /^.{3}$/ wide condition: 1 of them }
+private rule hidden { condition: uint16be(0) == 0x4d5a or uint32(0) == 0x464c457f }
+rule both { condition: hidden and filesize > 100 and for any i in (1..4) : (uint8(i) != 0) }
+'''
+WRONG = {'word.yar': 'rule a { condition: nothing }', 'open.yar': 'rule a { strings: $a = "x condition: $a }', 'twice.yar': 'rule a { condition: true } rule a { condition: true }',
+         'unused.yar': 'rule a { strings: $a = "x" condition: true }', 'module.yar': 'import "cuckoo"\nrule a { condition: true }', 'include.yar': 'include "none.yar"',
+         'circle.yar': 'include "circle.yar"', 'slow.yar': 'rule a { strings: $a = /.*x/ $b = { 00 } condition: any of them }', 'empty.yar': ''}
+
+
+def rules():
+    """rule files by name."""
+    values = {f'{module}.yar': f'import "{module}"\nimport "console"\n' + ''.join(f'rule value_{at} {{ condition: console.log({json.dumps(value + " ")}, {value}) }}\n'
+                                                                               for at, value in enumerate(values)) for module, values in VALUES.items()}
+    return {name: text.encode() for name, text in {'rules.yar': RULES, **values, **WRONG}.items()}
+
+
+# files that yara has a module for, and one without a format.
+SEARCHED = ['pe32.exe', 'pe64.exe', 'imports.exe', 'arm64.exe', 'tiny', 'elf32', 'libexample.so', 'parts.elf', 'linked.macho', 'macarmv7.o', 'answer.dex', 'random.bin']
+
+
+def searches():
+    """what yara finds in a file and what it refuses, then rules that are made of the file."""
+    found = ['yaraM', 'yaraMj', 'yaraMq', 'yaraMt', 'f-*', 'fs *']
+    for name in SEARCHED:
+        yield name, [Case('core', 'yara', 'rules', command) for command in ('yaral rules.yar', *found, 'e yara.fastmode=true', 'yaral rules.yar', *found)]
+        yield name, [Case('core', 'yara', module, command) for module in VALUES for command in (f'yaral {module}.yar', 'yaraMq', 'f-*')]
+        yield name, [Case('core', 'yara', 'made of a file', command) for command in (
+            'yarac', 'e yara.date.format=day', 'yarasas text 8 @ 0', 'yarasab bytes 16 @ 0x40', 's entry0', 'yarasam masked 24', 'yarasau whole 24', 'yarasas far 8 @ 0x7fffffff0000',
+            'yaras', 'yarasj', 'yarasq', 'yarast', 'yarama author me', 'yarama level 3', 'yarama md5', 'yaram', 'yaramj', 'yaramt', 'yarac made', 'yaramr author',
+            'yarasr yara.rule.str.text', 'yarac again', 'yaraM')]
+    yield 'random.bin', [Case('core', 'yara', 'mistakes', command) for name in [*WRONG, 'nothing.yar'] for command in (f'yaral {name}', 'yaraMj', 'f-*')]
 
 
 def linked(catalog):
