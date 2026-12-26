@@ -1923,30 +1923,6 @@ index 5c032e6..2ddb722 100644
  		}
  	}
  
-diff --git a/librz/debug/dsession.c b/librz/debug/dsession.c
-index 836d7c7..bf74889 100644
---- a/librz/debug/dsession.c
-+++ b/librz/debug/dsession.c
-@@ -176,6 +176,10 @@ static RzDebugCheckpoint *_get_checkpoint_before(RzDebugSession *session, ut32 c
- RZ_API void rz_debug_session_restore_reg_mem(RzDebug *dbg, ut32 cnum) {
- 	// Set checkpoint for initial registers and memory
- 	dbg->session->cur_chkpt = _get_checkpoint_before(dbg->session, cnum);
-+	if (!dbg->session->cur_chkpt) {
-+		RZ_LOG_ERROR("debug: The trace session has no checkpoint to go back to.\n");
-+		return;
-+	}
- 
- 	// Restore registers
- 	_restore_registers(dbg, cnum);
-@@ -329,7 +333,7 @@ static void serialize_checkpoints(Sdb *db, RzVector /*<RzDebugCheckpoint>*/ *che
- 		pj_ka(j, "registers");
- 		for (i = 0; i < RZ_REG_TYPE_LAST; i++) {
- 			RzRegArena *arena = chkpt->arena[i];
--			if (arena->bytes) {
-+			if (arena && arena->bytes) {
- 				pj_o(j);
- 				pj_kn(j, "arena", i);
- 				char *ebytes = sdb_encode((const void *)arena->bytes, arena->size);
 diff --git a/librz/debug/p/native/bt/windows-all.c b/librz/debug/p/native/bt/windows-all.c
 index 2294af6..ba82a1b 100644
 --- a/librz/debug/p/native/bt/windows-all.c
