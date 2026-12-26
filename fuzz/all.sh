@@ -11,7 +11,7 @@ python3 fuzz/seeds.py "$RZWEB_FIXTURES" "$RZWEB_CONTAINERS" seeds fuzzed/bin/riz
 alone() { sudo unshare -n sudo -u "$USER" "PATH=$PATH" bash "$@"; }
 known=0; alone fuzz/found.sh fuzzed seeds "$OUT/found.log" | tee "$OUT/found.txt" || known=1
 for reader in "$@"; do
-    if [ -d "${KEPT:-}/$reader" ]; then mkdir -p "$OUT/$reader"; cp -r "$KEPT/$reader" "$OUT/$reader/corpus"; fi
+    if [ -n "${KEPT:-}" ] && [ -d "$KEPT/$reader" ]; then mkdir -p "$OUT/$reader"; cp -r "$KEPT/$reader" "$OUT/$reader/corpus"; fi
 done
 if [ $# -gt 0 ]; then alone fuzz/run.sh fuzzed seeds "$OUT" "$seconds" "$@"; fi
 if [ -n "${COVER:-}" ]; then bash fuzz/coverage.sh seeds "$OUT" "$@" | tee "$OUT/coverage.txt"; fi
