@@ -77,7 +77,7 @@ node smoke.cjs dist "$sample"
 rm "$sample"
 ```
 
-to compare your own files with the [native reference](#native-reference), build the [session adapter](#native-session-adapter) and run `python3 compare.py /path/to/native/bin/rizin dist sample1 sample2`. it prints one JSON line for each report, then the counts of each file and every difference. a difference or an engine that stops makes it fail. a program with debug information is best compared where its sources are missing: native shows their lines, a package cannot see them. the output says when that happened.
+to compare your own files with the [native reference](#native-reference), build the [session adapter](#native-session-adapter) and run `python3 compare.py /path/to/native/bin/rizin dist sample1 sample2`. it prints one JSON line for each report, then the counts of each file and every difference. a difference or an engine that stops makes it fail.
 
 The session opens at the CLI entry point. Files without architecture metadata start with the Linux reference default of x86-64. Check the target settings for raw inputs.
 
@@ -190,6 +190,7 @@ Module.callMain(['-q', '-c', 'afl', '/work/binary']);
 | `close_session` | 1 | 1, or 0 for an unknown handle | Frees the core and every text it returned. The handle is stale afterwards, and calls with it fail. |
 | `get_last_error` | 1 | text of the session | Why the last call failed. It is also set when a command logged an error and still reports success, such as a refused `e`. |
 | `open_file` | 1 | 1 or 0 | Opens a path of MEMFS and detects its format. It resets the core. |
+| `open_with` | 2 | 1 or 0 | Opens a file as the official program does with these options, one in each line, the letter and then the value: `aarm`, `ebin.strings=false`, `n`. It knows `a b B e E f F I k m M n s u x X z`. A value that Rizin does not take is refused with the name of its option. |
 | `open_raw` | 2 | 1 or 0 | Opens a path as raw data with architecture, bits, byte order and base. It resets the core. Use `open_raw64` for a base above 2^53. |
 | `map_raw` | 2 | 1 or 0 | Maps a slice of the raw file. A slice with offset zero resizes the first mapping. Use `map_raw64` for addresses above 2^53. |
 | `set_write_mode` | 1 | 1 or 0 | Opens the file for writing, or for reading again. |
@@ -298,6 +299,7 @@ python3 fixtures.py samples --manifest samples.json
 python3 verify_runtime.py dist --native-data "$native_bin/../share/rizin"
 node smoke.cjs dist samples/tiny "$native_bin/../share/rizin" "$native_bin/rzweb-native-session"
 node test-tools.cjs dist samples/tiny "$native_bin"
+node test-start.cjs dist "$native_bin/rizin" samples/{tiny,debug-pie,pe64.exe,raw.bin}
 python3 compare.py "$native_bin/rizin" dist samples/* > matrix.jsonl
 python3 commands.py "$native_bin/rizin" dist samples/{functions.elf,tiny,pe64.exe} > commands.jsonl
 python3 matrix.py matrix.jsonl commands.jsonl --manifest samples.json --baseline baseline.json --tables .
@@ -420,11 +422,7 @@ Build the matching native session adapter first. Use the optional jsdec adapter 
 python3 verify_runtime.py dist --native-data "$native_bin/../share/rizin" --check-sources
 ```
 
-the report directory has the fixtures, a log of each part, the rows of `compare.py` and `commands.py`, a CSV table for each suite and an inventory bound to the SHA-256 of the runtime manifest. it ends with an error when an item is less than in the last release: gone, no longer verified or no longer partial. `changes.txt` and `changes` in the inventory list every difference. a loss that is meant, like a command that a new Rizin renamed, needs its key under `items` of a reason in `expected.json`, and a name there that is no longer needed is an error too.
-
-`released.json` has the state of the last release of each variant. after a release, write it with `python3 released.py reports/inventory.json jsdec-reports/inventory.json`. it begins with the last packages of Rizin 0.9.1. set `RZWEB_PREVIOUS_INVENTORY` to another inventory to compare with that one.
-
-`python3 verify_runtime.py dist package.zip --inventory reports/inventory.json` puts the inventory into the package as `inventory.bin`, packed with gzip, about 200 KB. it is refused when it is about another manifest or has a regression. RzWeb and its servers read it from there. a package without it works, and they say that it has none.
+the report directory has the fixtures, a log of each part, the rows of `compare.py` and `commands.py`, a CSV table for each suite and an inventory bound to the SHA-256 of the runtime manifest. set `RZWEB_PREVIOUS_INVENTORY` to an earlier report to fail on anything that is no longer verified.
 
 the package with the decompiler is compared with the official program too. an answer that names the plug-in or its settings has to be the one of the jsdec adapter. four lists also name the user and folders of the browser, so they are in `expected.json` under `commands with jsdec`.
 

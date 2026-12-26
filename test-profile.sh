@@ -46,6 +46,7 @@ smoke=$!
 RZWEB_TOOL_EVIDENCE="$reports/tools.json" part tools \
     node "$port/test-tools.cjs" "$RZWEB_WASM_DIR" "$RZWEB_TEST_ELF" "$(dirname "$RZWEB_NATIVE")" || failed=1
 wait "$smoke" || failed=1
+part start node "$port/test-start.cjs" "$RZWEB_WASM_DIR" "$RZWEB_NATIVE" "$RZWEB_FIXTURES"/{tiny,debug-pie,pe64.exe,raw.bin} > "$reports/start.txt" || failed=1
 part patches node "$port/test-patches.cjs" "$RZWEB_WASM_DIR" "$RZWEB_TEST_ELF" > "$reports/patches.txt" || failed=1
 compare() {
     python3 "$port/compare.py" "$@" "$RZWEB_NATIVE" "$RZWEB_WASM_DIR" "$RZWEB_FIXTURES"/*
@@ -78,6 +79,10 @@ if [[ -n ${RZWEB_WITHOUT_DATA:-} ]]; then
 fi
 part coverage python3 "$port/matrix.py" "$reports/matrix.jsonl" "$reports/commands.jsonl" \
     --manifest "$reports/fixtures.json" --baseline "$port/baseline.json" --tables "$reports" "${options[@]}" || failed=1
+options=()
+if [[ -n ${RZWEB_PREVIOUS_INVENTORY:-} ]]; then
+    options+=(--previous "$RZWEB_PREVIOUS_INVENTORY")
+fi
 part inventory python3 "$port/inventory.py" "$RZWEB_NATIVE" "$RZWEB_WASM_DIR" "$RZWEB_FIXTURES" "$reports" \
-    "$reports/inventory.json" ${RZWEB_PREVIOUS_INVENTORY:+--previous "$RZWEB_PREVIOUS_INVENTORY"} > "$reports/changes.txt" || failed=1
+    "$reports/inventory.json" "${options[@]}" || failed=1
 exit "$failed"
