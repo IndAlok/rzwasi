@@ -1,0 +1,625 @@
+diff --git a/src/yara_common.h b/src/yara_common.h
+index 944417f..55f452f 100644
+--- a/src/yara_common.h
++++ b/src/yara_common.h
+@@ -4,6 +4,7 @@
+ 
+ #ifndef RZ_YARA_COMMON_H
+ #define RZ_YARA_COMMON_H
++#include <errno.h>
+ #include <yara.h>
+ #include <rz_yara.h>
+ 
+@@ -36,7 +37,7 @@
+ #define YARA_KEYWORD_TRUE         "true"
+ #define YARA_KEYWORD_FALSE        "false"
+ 
+-#define yara_stricmp(s, c) rz_str_ncasecmp(s, c, strlen(c))
++#define yara_stricmp(s, c) rz_str_casecmp(s, c)
+ 
+ static inline bool is_keyword_hash(const char *key) {
+ 	return !yara_stricmp(key, YARA_KEYWORD_HASH_MD5) ||
+@@ -59,4 +60,22 @@ static inline bool is_keyword_boolean(const char *key) {
+ 		!yara_stricmp(key, YARA_KEYWORD_FALSE);
+ }
+ 
++/**
++ * \return true for the numbers that yara takes as metadata: digits or 0x and hexadecimal digits, up to 63 bits.
++ */
++static inline bool is_value_numeric(const char *value, st64 *number) {
++	const char *digits = *value == '-' ? value + 1 : value;
++	bool hex = rz_str_startswith(digits, "0x");
++	digits += hex ? 2 : 0;
++	size_t len = strspn(digits, hex ? "0123456789abcdefABCDEF" : "0123456789");
++	if (!len || digits[len]) {
++		return false;
++	}
++	errno = 0;
++	*number = strtoll(digits, NULL, hex ? 16 : 10) * (*value == '-' ? -1 : 1);
++	return !errno;
++}
++
++bool yara_is_valid_name(const char *what, const char *name);
++
+ #endif /* RZ_YARA_COMMON_H */
+diff --git a/src/yara_generator.c b/src/yara_generator.c
+index ec496d1..094740c 100644
+--- a/src/yara_generator.c
++++ b/src/yara_generator.c
+@@ -31,9 +31,33 @@
+ typedef struct yara_cb_data_t {
+ 	RzStrBuf *sb;
+ 	RzCore *core;
+-	const char *date_format;
++	ut32 strings;
+ } YaraCbData;
+ 
++/**
++ * Yara knows only these escapes, everything else is written as \xdd.
++ */
++static void add_text(RzStrBuf *sb, const ut8 *text, size_t len, size_t step) {
++	rz_strbuf_append(sb, "\"");
++	for (size_t i = 0; i < len; i += step) {
++		switch (text[i]) {
++		case '"': rz_strbuf_append(sb, "\\\""); break;
++		case '\\': rz_strbuf_append(sb, "\\\\"); break;
++		case '\t': rz_strbuf_append(sb, "\\t"); break;
++		case '\n': rz_strbuf_append(sb, "\\n"); break;
++		case '\r': rz_strbuf_append(sb, "\\r"); break;
++		default: rz_strbuf_appendf(sb, IS_PRINTABLE(text[i]) ? "%c" : "\\x%02x", text[i]); break;
++		}
++	}
++	rz_strbuf_append(sb, "\"");
++}
++
++static void add_metadata_text(YaraCbData *cd, const char *key, const char *value) {
++	rz_strbuf_appendf(cd->sb, "\t\t%s = ", key);
++	add_text(cd->sb, (const ut8 *)value, strlen(value), 1);
++	rz_strbuf_append(cd->sb, "\n");
++}
++
+ RZ_API RZ_OWN RzYaraMeta *rz_yara_metadata_new() {
+ 	return ht_ss_new(HT_STR_DUP, HT_STR_DUP);
+ }
+@@ -54,7 +78,11 @@ static inline void add_metadata_file_hash(YaraCbData *cd, const char *key) {
+ 		algo = YARA_KEYWORD_HASH_SHA256;
+ 	}
+ 
+-	RzPVector *hashes = rz_bin_file_compute_hashes(cd->core->bin, bf, limit);
++	RzPVector *hashes = bf->o ? rz_bin_file_compute_hashes(cd->core->bin, bf, limit) : NULL;
++	if (!hashes) {
++		YARA_WARN("cannot calculate %s of the file (it has no format that rizin knows, or it is larger than bin.hashlimit)\n", key);
++		return;
++	}
+ 	RzBinFileHash *h = NULL;
+ 	void **it = NULL;
+ 	rz_pvector_foreach (hashes, it) {
+@@ -62,12 +90,7 @@ static inline void add_metadata_file_hash(YaraCbData *cd, const char *key) {
+ 		if (yara_stricmp(algo, h->type)) {
+ 			continue;
+ 		}
+-		if (!strncmp(h->type, YARA_KEYWORD_HASH_ENTROPY, strlen(YARA_KEYWORD_HASH_ENTROPY))) {
+-			// entropy and entropy_fract are floats
+-			rz_strbuf_appendf(cd->sb, "\t\t%s = %s\n", key, h->hex);
+-		} else {
+-			rz_strbuf_appendf(cd->sb, "\t\t%s = \"%s\"\n", key, h->hex);
+-		}
++		add_metadata_text(cd, key, h->hex);
+ 		break;
+ 	}
+ 	rz_pvector_free(hashes);
+@@ -82,14 +105,18 @@ static inline void add_metadata_timestamp(YaraCbData *cd, const char *key) {
+ 	char buffer[0x100];
+ 	time_t timer = time(NULL);
+ 	struct tm *tm_info = localtime(&timer);
+-	strftime(buffer, sizeof(buffer), fmt, tm_info);
+-	rz_strbuf_appendf(cd->sb, "\t\t%s = \"%s\"\n", key, buffer);
++	if (!tm_info || !strftime(buffer, sizeof(buffer), fmt, tm_info)) {
++		YARA_WARN("date format is invalid.\n");
++		return;
++	}
++	add_metadata_text(cd, key, buffer);
+ }
+ 
+ static inline bool is_value_boolean_or_numeric(const char *value) {
++	st64 number;
+ 	return !strcmp(value, YARA_KEYWORD_TRUE) ||
+ 		!strcmp(value, YARA_KEYWORD_FALSE) ||
+-		rz_is_valid_input_num_value(NULL, value);
++		is_value_numeric(value, &number);
+ }
+ 
+ static bool add_metadata(YaraCbData *cd, const char *k, const char *v) {
+@@ -100,15 +127,33 @@ static bool add_metadata(YaraCbData *cd, const char *k, const char *v) {
+ 	} else if (RZ_STR_ISEMPTY(v) && is_keyword_date(k)) {
+ 		add_metadata_timestamp(cd, k);
+ 	} else {
+-		char *ek = rz_str_escape_utf8_for_json(v, -1);
+-		rz_strbuf_appendf(cd->sb, "\t\t%s = \"%s\"\n", k, ek);
+-		free(ek);
++		add_metadata_text(cd, k, v);
++	}
++	return true;
++}
++
++/**
++ * \return true for text of two bytes for each character. \p len loses its last zeros then.
++ */
++static bool is_wide(const ut8 *buffer, int *len) {
++	int end = *len & ~1;
++	while (end > 0 && !buffer[end - 1] && !buffer[end - 2]) {
++		end -= 2;
++	}
++	for (int i = 0; i < end; i += 2) {
++		if (!buffer[i] || buffer[i + 1]) {
++			return false;
++		}
++	}
++	if (end < 2) {
++		return false;
+ 	}
++	*len = end;
+ 	return true;
+ }
+ 
+ static bool flag_foreach_add_string(RzFlagItem *fi, YaraCbData *cd) {
+-	ut8 buffer[0x1000] = { 0 };
++	ut8 buffer[0x1000];
+ 	const char *name = fi->name + strlen(RZ_YARA_FLAG_PREFIX_STRING);
+ 	if (RZ_STR_ISEMPTY(name)) {
+ 		YARA_WARN("invalid flag name: %s (skipping)\n", fi->name);
+@@ -120,14 +165,21 @@ static bool flag_foreach_add_string(RzFlagItem *fi, YaraCbData *cd) {
+ 		YARA_WARN("cannot read yara string %s (skipping)\n", fi->name);
+ 		return true;
+ 	}
+-	buffer[RZ_MIN(fi->size, sizeof(buffer) - 1)] = 0;
++	int len = read;
++	bool wide = is_wide(buffer, &len);
++	while (!wide && len > 0 && !buffer[len - 1]) {
++		len--;
++	}
++	if (len < 1) {
++		YARA_WARN("yara string %s has only zeros (skipping)\n", fi->name);
++		return true;
++	}
+ 
+ 	rz_strbuf_appendf(cd->sb, "\t\t// string offset: 0x%" PFMT64x ", size: 0x%x\n", fi->offset, read);
+-
+-	char *ek = rz_str_escape_utf8_for_json((char *)buffer, -1);
+-	rz_strbuf_appendf(cd->sb, "\t\t$%s = \"%s\"\n\n", name, ek);
+-	free(ek);
+-
++	rz_strbuf_appendf(cd->sb, "\t\t$%s = ", name);
++	add_text(cd->sb, buffer, len, wide ? 2 : 1);
++	rz_strbuf_append(cd->sb, wide ? " wide\n\n" : "\n\n");
++	cd->strings++;
+ 	return true;
+ }
+ 
+@@ -153,6 +205,7 @@ static bool flag_foreach_add_bytes(RzFlagItem *fi, YaraCbData *cd) {
+ 		rz_strbuf_appendf(cd->sb, "%02X ", buffer[i]);
+ 	}
+ 	rz_strbuf_append(cd->sb, "\n\t\t}\n\n");
++	cd->strings++;
+ 	return true;
+ }
+ 
+@@ -172,13 +225,19 @@ static bool flag_foreach_add_masked_asm(RzFlagItem *fi, YaraCbData *cd) {
+ 		YARA_WARN("cannot read yara string %s (skipping)\n", fi->name);
+ 		return true;
+ 	}
++	rz_core_seek_arch_bits(cd->core, fi->offset);
+ 	mask = rz_analysis_mask(cd->core->analysis, read, buffer, fi->offset);
++	if (!mask) {
++		YARA_WARN("cannot mask yara string %s (skipping)\n", fi->name);
++		return true;
++	}
+ 
+ 	while (read > 0 && mask[read - 1] == 0) {
+ 		read--;
+ 	}
+ 	if (read < 1) {
+ 		YARA_WARN("all the bytes of yara string %s have been masked out (skipping)\n", fi->name);
++		free(mask);
+ 		return true;
+ 	}
+ 
+@@ -187,7 +246,8 @@ static bool flag_foreach_add_masked_asm(RzFlagItem *fi, YaraCbData *cd) {
+ 	rz_strbuf_appendf(cd->sb, "\t\t$%s = {\n", name);
+ 	for (pos = 0; pos < read;) {
+ 		rz_asm_op_init(&asmop);
+-		int opsize = rz_asm_disassemble(cd->core->rasm, &asmop, &buffer[pos], read - pos);
++		rz_asm_set_pc(cd->core->rasm, fi->offset + pos);
++		int opsize = RZ_MIN(rz_asm_disassemble(cd->core->rasm, &asmop, &buffer[pos], read - pos), read - pos);
+ 		if (opsize < 1) {
+ 			rz_asm_op_fini(&asmop);
+ 			break;
+@@ -202,7 +262,7 @@ static bool flag_foreach_add_masked_asm(RzFlagItem *fi, YaraCbData *cd) {
+ 			} else if ((mask[pos + i] & 0xF0) != 0xF0) {
+ 				rz_strbuf_appendf(cd->sb, "?%X ", buffer[pos + i] & 0xF);
+ 			} else {
+-				rz_strbuf_appendf(cd->sb, "%X? ", (buffer[pos + i] >> 8));
++				rz_strbuf_appendf(cd->sb, "%X? ", (buffer[pos + i] >> 4));
+ 			}
+ 		}
+ 		pos += opsize;
+@@ -222,11 +282,12 @@ static bool flag_foreach_add_masked_asm(RzFlagItem *fi, YaraCbData *cd) {
+ 			} else if ((mask[pos] & 0xF0) != 0xF0) {
+ 				rz_strbuf_appendf(cd->sb, "?%X ", buffer[pos] & 0xF);
+ 			} else {
+-				rz_strbuf_appendf(cd->sb, "%X? ", (buffer[pos] >> 8));
++				rz_strbuf_appendf(cd->sb, "%X? ", (buffer[pos] >> 4));
+ 			}
+ 		}
+ 	}
+ 	rz_strbuf_append(cd->sb, "\n\t\t}\n\n");
++	cd->strings++;
+ 	return true;
+ }
+ 
+@@ -246,12 +307,14 @@ static bool flag_foreach_add_unmasked_asm(RzFlagItem *fi, YaraCbData *cd) {
+ 		return true;
+ 	}
+ 
++	rz_core_seek_arch_bits(cd->core, fi->offset);
+ 	rz_strbuf_appendf(cd->sb, "\t\t// asm offset: 0x%" PFMT64x ", size: 0x%x\n", fi->offset, read);
+ 
+ 	rz_strbuf_appendf(cd->sb, "\t\t$%s = {\n", name);
+ 	for (pos = 0; pos < read;) {
+ 		rz_asm_op_init(&asmop);
+-		int opsize = rz_asm_disassemble(cd->core->rasm, &asmop, &buffer[pos], read - pos);
++		rz_asm_set_pc(cd->core->rasm, fi->offset + pos);
++		int opsize = RZ_MIN(rz_asm_disassemble(cd->core->rasm, &asmop, &buffer[pos], read - pos), read - pos);
+ 		if (opsize < 1) {
+ 			rz_asm_op_fini(&asmop);
+ 			break;
+@@ -274,12 +337,32 @@ static bool flag_foreach_add_unmasked_asm(RzFlagItem *fi, YaraCbData *cd) {
+ 		}
+ 	}
+ 	rz_strbuf_append(cd->sb, "\n\t\t}\n\n");
++	cd->strings++;
+ 	return true;
+ }
+ 
++static void rule_refused(bool is_warning, const char *file, int line, const RzYaraRule *rule, const char *message, void *user) {
++	if (!is_warning) {
++		YARA_ERROR("yara does not take the rule: %s\n", message);
++	}
++}
++
++static bool is_accepted(const char *rule) {
++	RzYaraCompiler *comp = rz_yara_compiler_new(rule_refused, NULL);
++	bool accepted = comp && rz_yara_compiler_parse_string(comp, rule);
++	rz_yara_compiler_free(comp);
++	return accepted;
++}
++
++/**
++ * \return a rule that yara accepts, or NULL and the reason is printed.
++ */
+ RZ_API char *rz_yara_create_rule_from_bytes(RZ_NONNULL RzCore *core, RZ_NULLABLE RzYaraMeta *metadata, RZ_NONNULL const char *name) {
+ 	rz_return_val_if_fail(core && metadata && name, NULL);
+-	YaraCbData cd;
++	if (!yara_is_valid_name("rule", name)) {
++		return NULL;
++	}
++	YaraCbData cd = { 0 };
+ 
+ 	RzStrBuf *sb = rz_strbuf_new("rule ");
+ 	if (!sb) {
+@@ -294,15 +377,22 @@ RZ_API char *rz_yara_create_rule_from_bytes(RZ_NONNULL RzCore *core, RZ_NULLABLE
+ 
+ 	rz_strbuf_append(sb, name);
+ 	if (RZ_STR_ISNOTEMPTY(tags)) {
+-		rz_strbuf_appendf(sb, ": %s", tags);
++		// yara separates them only with spaces.
++		char *list = rz_str_replace(rz_str_dup(tags), ",", " ", true);
++		rz_strbuf_appendf(sb, ": %s", rz_str_get(list));
++		free(list);
+ 	}
+ 	rz_strbuf_append(sb, "\n{\n");
+ 
+-	if (metadata && metadata->size > 0) {
+-		rz_strbuf_append(sb, "\tmeta:\n");
+-		ht_ss_foreach(metadata, (HtSSForeachCallback)add_metadata, &cd);
+-		rz_strbuf_append(sb, "\n");
++	RzStrBuf meta;
++	rz_strbuf_init(&meta);
++	cd.sb = &meta;
++	ht_ss_foreach(metadata, (HtSSForeachCallback)add_metadata, &cd);
++	if (!rz_strbuf_is_empty(&meta)) {
++		rz_strbuf_appendf(sb, "\tmeta:\n%s\n", rz_strbuf_get(&meta));
+ 	}
++	rz_strbuf_fini(&meta);
++	cd.sb = sb;
+ 
+ 	rz_strbuf_append(sb, "\tstrings:\n");
+ 
+@@ -311,6 +401,18 @@ RZ_API char *rz_yara_create_rule_from_bytes(RZ_NONNULL RzCore *core, RZ_NULLABLE
+ 	rz_flag_foreach_glob(core->flags, RZ_YARA_FLAG_SPACE_RULE_ASM_M, (RzFlagItemCb)flag_foreach_add_masked_asm, &cd);
+ 	rz_flag_foreach_glob(core->flags, RZ_YARA_FLAG_SPACE_RULE_ASM_U, (RzFlagItemCb)flag_foreach_add_unmasked_asm, &cd);
+ 
++	// the strings can lie in code of another processor than the place where the person is.
++	rz_core_seek_arch_bits(core, core->offset);
++	if (!cd.strings) {
++		YARA_ERROR("the rule has no strings, add one with yarasa\n");
++		rz_strbuf_free(sb);
++		return NULL;
++	}
++
+ 	rz_strbuf_append(sb, "\tcondition:\n\t\tall of them\n}\n");
+-	return rz_strbuf_drain(sb);
++	char *rule = rz_strbuf_drain(sb);
++	if (rule && !is_accepted(rule)) {
++		RZ_FREE(rule);
++	}
++	return rule;
+ }
+diff --git a/src/yara_plugin.c b/src/yara_plugin.c
+index 3998ed3..7c7149a 100644
+--- a/src/yara_plugin.c
++++ b/src/yara_plugin.c
+@@ -623,7 +623,10 @@ RZ_IPI RzCmdStatus yara_command_flag_remove_handler(RzCore *core, int argc, cons
+ 		YARA_ERROR("%s is not a yara rule flag (" RZ_YARA_FLAG_SPACE_RULE ".*)\n", argv[1]);
+ 		return RZ_CMD_STATUS_WRONG_ARGS;
+ 	}
+-	rz_flag_unset_name(core->flags, argv[1]);
++	if (!rz_flag_unset_name(core->flags, argv[1])) {
++		YARA_ERROR("there is no yara rule flag %s\n", argv[1]);
++		return RZ_CMD_STATUS_ERROR;
++	}
+ 	return RZ_CMD_STATUS_OK;
+ }
+ 
+@@ -632,43 +635,51 @@ RZ_IPI RzCmdStatus yara_command_flag_clean_handler(RzCore *core, int argc, const
+ 	return RZ_CMD_STATUS_OK;
+ }
+ 
+-static bool yara_is_valid_name(const char *name) {
+-	int len = strlen(name);
+-	if (len < 1) {
+-		YARA_ERROR("string name is empty.\n");
+-		return false;
+-	} else if (len > 128) {
+-		YARA_ERROR("string name is too lon (max 128 chars).\n");
++bool yara_is_valid_name(const char *what, const char *name) {
++	size_t len = strlen(name);
++	if (len < 1 || len > 128) {
++		YARA_ERROR("the name of a %s needs 1 to 128 characters.\n", what);
+ 		return false;
+ 	}
+-	for (int i = 0; i < len; ++i) {
+-		if (i > 0 && IS_DIGIT(name[i])) {
+-			continue;
+-		} else if (i > 0 && name[i] == '_') {
+-			continue;
+-		} else if (IS_UPPER(name[i]) || IS_LOWER(name[i])) {
++	for (size_t i = 0; i < len; ++i) {
++		if (IS_UPPER(name[i]) || IS_LOWER(name[i]) || (i > 0 && (IS_DIGIT(name[i]) || name[i] == '_'))) {
+ 			continue;
+ 		}
+-		YARA_ERROR("string name contains an invalid char at %d (%c).\n", i, name[i]);
+-		YARA_ERROR("accepted values are only A-Z, a-z, _ and the name must start with a letter\n");
++		YARA_ERROR("%s name contains an invalid char at %u (%c).\n", what, (ut32)i, name[i]);
++		YARA_ERROR("accepted values are only A-Z, a-z, 0-9, _ and the name must start with a letter\n");
+ 		return false;
+ 	}
+ 	return true;
+ }
+ 
+-RZ_IPI RzCmdStatus yara_command_flag_add_auto_handler(RzCore *core, int argc, const char **argv) {
++static RzCmdStatus yara_add_rule_flag(RzCore *core, const char *prefix, const char *name, ut64 n_bytes) {
++	static const char *prefixes[] = { RZ_YARA_FLAG_PREFIX_STRING, RZ_YARA_FLAG_PREFIX_BYTES, RZ_YARA_FLAG_PREFIX_ASM_M, RZ_YARA_FLAG_PREFIX_ASM_U };
+ 	char flagname[256];
+-	bool is_string = false;
+-	bool is_asm = false;
+-	const char *name = argv[1];
+-	ut64 n_bytes = 0;
+-	if (argc == 3) {
+-		n_bytes = rz_get_input_num_value(NULL, argv[2]);
++	if (!yara_is_valid_name("string", name)) {
++		return RZ_CMD_STATUS_WRONG_ARGS;
+ 	}
+-	if (!yara_is_valid_name(name)) {
++	if (n_bytes < 1 || n_bytes > 0x1000) {
++		YARA_ERROR("invalid number of bytes (expected n between 1 and 0x1000)\n");
+ 		return RZ_CMD_STATUS_WRONG_ARGS;
+ 	}
++	// a rule has each name once, whatever its kind.
++	for (size_t i = 0; i < RZ_ARRAY_SIZE(prefixes); ++i) {
++		rz_strf(flagname, "%s%s", prefixes[i], name);
++		if (rz_flag_get(core->flags, flagname)) {
++			YARA_ERROR("yara string, named '%s', already exists\n", flagname);
++			return RZ_CMD_STATUS_WRONG_ARGS;
++		}
++	}
++	rz_strf(flagname, "%s%s", prefix, name);
++	rz_flag_space_push(core->flags, RZ_YARA_FLAG_SPACE_RULE);
++	rz_flag_set(core->flags, flagname, core->offset, n_bytes);
++	rz_flag_space_pop(core->flags);
++	return RZ_CMD_STATUS_OK;
++}
+ 
++RZ_IPI RzCmdStatus yara_command_flag_add_auto_handler(RzCore *core, int argc, const char **argv) {
++	const char *prefix = RZ_YARA_FLAG_PREFIX_BYTES;
++	ut64 n_bytes = argc == 3 ? rz_num_math(core->num, argv[2]) : 0;
+ 	RzFlagItem *found = rz_flag_get_at(core->flags, core->offset, false);
+ 	if (found) {
+ 		RzList *tmp = NULL;
+@@ -677,43 +688,19 @@ RZ_IPI RzCmdStatus yara_command_flag_add_auto_handler(RzCore *core, int argc, co
+ 			return RZ_CMD_STATUS_ERROR;
+ 		} else if (rz_str_startswith(found->name, "str.")) {
+ 			n_bytes = n_bytes == 0 ? found->size : n_bytes;
+-			is_string = true;
++			prefix = RZ_YARA_FLAG_PREFIX_STRING;
+ 		} else if ((tmp = rz_analysis_get_functions_in(core->analysis, core->offset)) && rz_list_length(tmp) > 0) {
+-			is_asm = true;
++			prefix = RZ_YARA_FLAG_PREFIX_ASM_M;
+ 		}
+ 		rz_list_free(tmp);
+ 	}
+-
+-	if (n_bytes < 1 || n_bytes > 0x1000) {
+-		YARA_ERROR("invalid number of bytes (expected n between 1 and 0x1000)\n");
+-		return RZ_CMD_STATUS_WRONG_ARGS;
+-	}
+-
+-	if (is_string) {
+-		rz_strf(flagname, RZ_YARA_FLAG_PREFIX_STRING "%s", name);
+-	} else if (is_asm) {
+-		rz_strf(flagname, RZ_YARA_FLAG_PREFIX_ASM_M "%s", name);
+-	} else {
+-		rz_strf(flagname, RZ_YARA_FLAG_PREFIX_BYTES "%s", name);
+-	}
+-
+-	if (rz_flag_get(core->flags, flagname)) {
+-		YARA_ERROR("yara string, named '%s', already exists\n", flagname);
+-		return RZ_CMD_STATUS_WRONG_ARGS;
+-	}
+-
+-	rz_flag_space_push(core->flags, RZ_YARA_FLAG_SPACE_RULE);
+-	rz_flag_set(core->flags, flagname, core->offset, n_bytes);
+-	rz_flag_space_pop(core->flags);
+-	return RZ_CMD_STATUS_OK;
++	return yara_add_rule_flag(core, prefix, argv[1], n_bytes);
+ }
+ 
+ RZ_IPI RzCmdStatus yara_command_flag_add_string_handler(RzCore *core, int argc, const char **argv) {
+-	char flagname[256];
+-	const char *name = argv[1];
+ 	ut64 n_bytes = 0;
+ 	if (argc == 3) {
+-		n_bytes = rz_get_input_num_value(NULL, argv[2]);
++		n_bytes = rz_num_math(core->num, argv[2]);
+ 	} else {
+ 		RzFlagItem *found = rz_flag_get_at(core->flags, core->offset, false);
+ 		if (!found) {
+@@ -726,87 +713,19 @@ RZ_IPI RzCmdStatus yara_command_flag_add_string_handler(RzCore *core, int argc,
+ 			n_bytes = found->size;
+ 		}
+ 	}
+-	if (n_bytes < 1 || n_bytes > 0x1000) {
+-		YARA_ERROR("invalid number of bytes (expected n between 1 and 0x1000)\n");
+-		return RZ_CMD_STATUS_WRONG_ARGS;
+-	}
+-
+-	rz_strf(flagname, RZ_YARA_FLAG_PREFIX_STRING "%s", name);
+-	if (rz_flag_get(core->flags, flagname)) {
+-		YARA_ERROR("yara string, named '%s', already exists\n", flagname);
+-		return RZ_CMD_STATUS_WRONG_ARGS;
+-	}
+-
+-	rz_flag_space_push(core->flags, RZ_YARA_FLAG_SPACE_RULE);
+-	rz_flag_set(core->flags, flagname, core->offset, n_bytes);
+-	rz_flag_space_pop(core->flags);
+-	return RZ_CMD_STATUS_OK;
++	return yara_add_rule_flag(core, RZ_YARA_FLAG_PREFIX_STRING, argv[1], n_bytes);
+ }
+ 
+ RZ_IPI RzCmdStatus yara_command_flag_add_bytes_handler(RzCore *core, int argc, const char **argv) {
+-	char flagname[256];
+-	const char *name = argv[1];
+-	ut64 n_bytes = rz_get_input_num_value(NULL, argv[2]);
+-
+-	if (n_bytes < 1 || n_bytes > 0x1000) {
+-		YARA_ERROR("invalid number of bytes (expected n between 1 and 0x1000)\n");
+-		return RZ_CMD_STATUS_WRONG_ARGS;
+-	}
+-
+-	rz_strf(flagname, RZ_YARA_FLAG_PREFIX_BYTES "%s", name);
+-	if (rz_flag_get(core->flags, flagname)) {
+-		YARA_ERROR("yara string, named '%s', already exists\n", flagname);
+-		return RZ_CMD_STATUS_WRONG_ARGS;
+-	}
+-
+-	rz_flag_space_push(core->flags, RZ_YARA_FLAG_SPACE_RULE);
+-	rz_flag_set(core->flags, flagname, core->offset, n_bytes);
+-	rz_flag_space_pop(core->flags);
+-	return RZ_CMD_STATUS_OK;
++	return yara_add_rule_flag(core, RZ_YARA_FLAG_PREFIX_BYTES, argv[1], rz_num_math(core->num, argv[2]));
+ }
+ 
+ RZ_IPI RzCmdStatus yara_command_flag_add_masked_asm_handler(RzCore *core, int argc, const char **argv) {
+-	char flagname[256];
+-	const char *name = argv[1];
+-	ut64 n_bytes = rz_get_input_num_value(NULL, argv[2]);
+-
+-	if (n_bytes < 1 || n_bytes > 0x1000) {
+-		YARA_ERROR("invalid number of bytes (expected n between 1 and 0x1000)\n");
+-		return RZ_CMD_STATUS_WRONG_ARGS;
+-	}
+-
+-	rz_strf(flagname, RZ_YARA_FLAG_PREFIX_ASM_M "%s", name);
+-	if (rz_flag_get(core->flags, flagname)) {
+-		YARA_ERROR("yara string, named '%s', already exists\n", flagname);
+-		return RZ_CMD_STATUS_WRONG_ARGS;
+-	}
+-
+-	rz_flag_space_push(core->flags, RZ_YARA_FLAG_SPACE_RULE);
+-	rz_flag_set(core->flags, flagname, core->offset, n_bytes);
+-	rz_flag_space_pop(core->flags);
+-	return RZ_CMD_STATUS_OK;
++	return yara_add_rule_flag(core, RZ_YARA_FLAG_PREFIX_ASM_M, argv[1], rz_num_math(core->num, argv[2]));
+ }
+ 
+ RZ_IPI RzCmdStatus yara_command_flag_add_unmasked_asm_handler(RzCore *core, int argc, const char **argv) {
+-	char flagname[256];
+-	const char *name = argv[1];
+-	ut64 n_bytes = rz_get_input_num_value(NULL, argv[2]);
+-
+-	if (n_bytes < 1 || n_bytes > 0x1000) {
+-		YARA_ERROR("invalid number of bytes (expected n between 1 and 0x1000)\n");
+-		return RZ_CMD_STATUS_WRONG_ARGS;
+-	}
+-
+-	rz_strf(flagname, RZ_YARA_FLAG_PREFIX_ASM_U "%s", name);
+-	if (rz_flag_get(core->flags, flagname)) {
+-		YARA_ERROR("yara string, named '%s', already exists\n", flagname);
+-		return RZ_CMD_STATUS_WRONG_ARGS;
+-	}
+-
+-	rz_flag_space_push(core->flags, RZ_YARA_FLAG_SPACE_RULE);
+-	rz_flag_set(core->flags, flagname, core->offset, n_bytes);
+-	rz_flag_space_pop(core->flags);
+-	return RZ_CMD_STATUS_OK;
++	return yara_add_rule_flag(core, RZ_YARA_FLAG_PREFIX_ASM_U, argv[1], rz_num_math(core->num, argv[2]));
+ }
+ 
+ static bool yara_metadata_list_standard(void *c, const char *k, const char *v) {
+@@ -826,11 +745,11 @@ static bool yara_metadata_list_quiet(void *c, const char *k, const char *v) {
+ }
+ 
+ static bool yara_metadata_list_json(PJ *pj, const char *k, const char *v) {
++	st64 number;
+ 	if (!strcmp(v, YARA_KEYWORD_TRUE) || !strcmp(v, YARA_KEYWORD_FALSE)) {
+ 		pj_kb(pj, k, v[0] == 't');
+-	} else if (rz_is_valid_input_num_value(NULL, v)) {
+-		ut64 num = rz_get_input_num_value(NULL, v);
+-		pj_kn(pj, k, num);
++	} else if (is_value_numeric(v, &number)) {
++		pj_kN(pj, k, number);
+ 	} else {
+ 		pj_ks(pj, k, v);
+ 	}
+@@ -877,6 +796,9 @@ RZ_IPI RzCmdStatus yara_command_metadata_list_handler(RzCore *core, int argc, co
+ RZ_IPI RzCmdStatus yara_command_metadata_add_handler(RzCore *core, int argc, const char **argv) {
+ 	RzYaraMeta *yara_metadata = get_yara_metadata(core);
+ 
++	if (!yara_is_valid_name("metadata", argv[1])) {
++		return RZ_CMD_STATUS_WRONG_ARGS;
++	}
+ 	const char *value = NULL;
+ 	if (argc != 3) {
+ 		if (!is_keyword_hash(argv[1]) && !is_keyword_date(argv[1])) {
+@@ -897,7 +819,10 @@ RZ_IPI RzCmdStatus yara_command_metadata_add_handler(RzCore *core, int argc, con
+ RZ_IPI RzCmdStatus yara_command_metadata_remove_handler(RzCore *core, int argc, const char **argv) {
+ 	RzYaraMeta *yara_metadata = get_yara_metadata(core);
+ 
+-	ht_ss_delete(yara_metadata, argv[1]);
++	if (!ht_ss_delete(yara_metadata, argv[1])) {
++		YARA_ERROR("there is no metadata %s\n", argv[1]);
++		return RZ_CMD_STATUS_ERROR;
++	}
+ 	return RZ_CMD_STATUS_OK;
+ }
+ 

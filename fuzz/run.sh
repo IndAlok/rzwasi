@@ -7,7 +7,7 @@ one() {
     local out=$output/$1 work
     mkdir -p "$out/corpus" "$out/faults"
     work=$(mktemp -d)
-    cp "$seeds/sample" "$work/"
+    cp "$seeds"/{sample,modules.yar} "$work/"
     cd "$work"
     local length words
     # a project of a small program is longer than the program.
