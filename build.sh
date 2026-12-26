@@ -38,7 +38,7 @@ apply_patches() {
 }
 
 # full has every plugin of plugins/. stock is what the official program has, only to compare with.
-VARIANT=full
+VARIANT=stock
 NATIVE=
 DOWNLOAD=0
 while [[ $# -gt 0 ]]; do
@@ -348,7 +348,7 @@ python3 "${SCRIPT_DIR}/patches/edit_sources.py" --generated "$BUILD_DIR"
 # the headers that meson writes are there now, and the programs are not linked yet.
 if [ "$VARIANT" = full ]; then
     print_status "Building the plugins..."
-    CC=emcc CXX=em++ AR=emar python3 "${SCRIPT_DIR}/build_plugins.py" compile "$BUILD_DIR" "$BUILD_JOBS"
+    CC=emcc CXX=em++ AR=emar RANLIB=emranlib python3 "${SCRIPT_DIR}/build_plugins.py" compile "$BUILD_DIR" "$BUILD_JOBS"
     CC=emcc python3 "${SCRIPT_DIR}/build_plugins.py" offer "$BUILD_DIR" "$BUILD_JOBS"
 fi
 
