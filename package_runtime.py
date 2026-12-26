@@ -1,5 +1,5 @@
 """Add Rizin's installed data to each program. The classic glue mounts it before the first core starts."""
-from build_plugins import data as plugin_data, folders, inputs as plugin_inputs, modules, plugins
+from build_plugins import folders, inputs as plugin_inputs, modules, plugins
 from configparser import ConfigParser
 import hashlib
 import json
@@ -15,24 +15,23 @@ from plugin_kit import KIT, SOURCES as KIT_SOURCES, write_kit
 
 ROOT = Path(__file__).resolve().parent
 # gittip is the source commit that every program prints as part of its version.
-DATA = {"types", "syscall", "opcodes", "reg", "arch", "asm", "format", "flag", "cons", "magic", "fortunes", "hud", "sigdb", "ghidra", "plugins", "gittip"}
+DATA = {"types", "syscall", "opcodes", "reg", "arch", "asm", "format", "flag", "cons", "magic", "fortunes", "hud", "sigdb", "plugins", "gittip"}
 # what each program reads.
 TOOL_DATA = {
     "rizin": DATA,
     "rz-asm": DATA - {"cons", "format", "magic", "fortunes", "hud", "sigdb"},
     "rz-ax": {"gittip"},
-    "rz-bin": DATA - {"cons", "fortunes", "hud", "sigdb", "ghidra", "plugins"},
-    "rz-diff": DATA - {"cons", "fortunes", "hud"},
-    "rz-find": {"magic", "ghidra", "plugins", "gittip"},
+    "rz-bin": DATA - {"cons", "fortunes", "hud", "sigdb", "plugins"},
+    "rz-diff": DATA - {"cons", "fortunes", "hud", "plugins"},
+    "rz-find": {"magic", "plugins", "gittip"},
     "rz-hash": {"gittip"},
 }
 # these lie beside the programs under their digest and are read when rizin opens them. the module has the start of each, which names it in lists.
-LATER = re.compile(r'sigdb/|plugins/|ghidra/(?!.*\.ldefs$)')
+LATER = re.compile('sigdb/|plugins/')
 LATER_FOLDER = 'data'
 LATER_START = 384
 LICENSES = 'LICENSES.txt'
-LIBRARIES = ('compiler-rt', 'libcxx', 'libcxxabi', 'libunwind')
-LICENSE_NAME = re.compile(r'(copying|copyright|licen[cs]e|notice)(?!.*\.(sh|jinja2)$)', re.I)
+LICENSE_NAME = re.compile(r'(copying|copyright|licen[cs]e|notice|exceptions-client)(?!.*\.(sh|jinja2)$)', re.I)
 # the data travels in a section of the module: the names and sizes as json, then the files. a file for later has its digest and whole size too.
 DATA_SECTION = 'rizin-data'
 # emscripten reads preRun in both node and the browser worker.
@@ -217,7 +216,7 @@ def holders(*folders):
     """spdx texts are templates, so the names come from the tags in the sources."""
     return {'copyright holders named in its sources': '\n'.join(sorted({
         name.strip(' */') for folder in folders for path in folder.rglob('*')
-        if path.suffix in ('.c', '.h', '.cpp', '.inc', '.js') and path.is_file()
+        if path.suffix in ('.c', '.h', '.inc', '.js') and path.is_file()
         for name in re.findall(r'SPDX-FileCopyrightText:(.*)', path.read_text(errors='replace'))}))}
 
 
@@ -242,7 +241,7 @@ def license_text(source, names, plugins, emscripten):
             raise SystemExit(f'No license text found for {name}')
         add(name, {**files, **holders(folder)})
     add('emscripten', {name: (emscripten / name).read_text()
-                       for name in ('LICENSE', 'system/lib/libc/musl/COPYRIGHT', *(f'system/lib/{part}/LICENSE.TXT' for part in LIBRARIES))})
+                       for name in ('LICENSE', 'system/lib/libc/musl/COPYRIGHT', 'system/lib/compiler-rt/LICENSE.TXT')})
     rule = '=' * 80
     return 'Licenses of the software in this package.\n' + ''.join(
         f'\n{rule}\n' + '\n'.join(sorted(where)) + f'\n{rule}\n\n{text}\n' for text, where in texts.items())
@@ -292,7 +291,6 @@ def package(build, dist, variant):
         else:
             files[relative] = path.read_bytes()
     if variant == 'full':
-        files.update((name, path.read_bytes()) for name, path in plugin_data(build).items())
         files.update((name, path.read_bytes()) for name, path in modules(build).items())
     for required in ("types/types-atomic.sdb", "types/cc-x86-64.sdb"):
         if required not in files:
