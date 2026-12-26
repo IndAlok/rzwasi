@@ -79,6 +79,7 @@ FACTS = {
     **dict.fromkeys(('constant.wasm', 'flow.wasm', 'strings.wasm'), ('wasm', 32, 'LE', None, None)),
     'functions.elf': (*INTEL, 0x400200, ('main', 'choose', 'length', 'early', 'half')),
     'parts.elf': (*INTEL, 0x400200, ('main', 'split', 'other', 'exit', 'split.cold')),
+    'texts.elf': (*INTEL, 0x400200, ('main',)),
     'stopped.core': (*INTEL, None, ()),
     'dos.exe': ('x86', 16, 'LE', None, None),
     'windows16.exe': ('x86', 16, 'LE', None, None),
@@ -320,7 +321,7 @@ int main(int n, char **v) {
         build('cc', '-O2', '-fPIE', '-pie', '-g', '-fdebug-prefix-map=' + tmp + '=/fixture',
               'sample.c', '-o', dest / 'optimized')
         build('cc', '-shared', '-fPIC', '-O2', '-Wl,-soname,libexample.so.1', '-x', 'c', '-',
-              '-o', dest / 'libexample.so', source='''const char *greeting(void) { return "café, 東京"; }
+              '-o', dest / 'libexample.so', source='''const char *greeting(void) { return "café, 東京\\0goodbye"; }
               int square(int n) { return n * n; }
               '''.encode())
         build('cc', '-O0', '-fno-pie', '-no-pie', '-x', 'c', '-', '-o', dest / 'tables',
