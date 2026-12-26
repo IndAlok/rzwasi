@@ -127,7 +127,28 @@ static void file(const uint8_t *data, size_t size, char *text) {
 	}
 }
 
+// a cabinet writes files with names of its own.
+static void cabinet(const uint8_t *data, size_t size) {
+	if (!write_input("input.cab", data, size) || !rz_sys_mkdirp("unpacked")) {
+		return;
+	}
+	rz_bin_pdb_extract_in_folder("input.cab", "unpacked");
+	RzList *names = rz_sys_dir("unpacked");
+	RzListIter *it;
+	const char *name;
+	rz_list_foreach (names, it, name) {
+		char *path = rz_str_newf("unpacked/%s", name);
+		unlink(path);
+		free(path);
+	}
+	rz_list_free(names);
+}
+
 static void pdb(const uint8_t *data, size_t size, char *text) {
+	if (size > 4 && !memcmp(data, "MSCF", 4)) {
+		cabinet(data, size);
+		return;
+	}
 	RzBuffer *buf = rz_buf_new_with_bytes(data, size);
 	RzPdb *parsed = rz_bin_pdb_parse_from_buf(buf);
 	if (!parsed) {
@@ -254,12 +275,20 @@ static void demangle(const uint8_t *data, size_t size, char *text) {
 	free(rz_demangler_swift(text, RZ_DEMANGLER_FLAG_BASE));
 }
 
+static bool is_late(void *end) {
+	return rz_time_now_mono() > *(ut64 *)end;
+}
+
 static void regex(const uint8_t *data, size_t size, char *text) {
 	const char *subject = strchr(text, '\n') ? strchr(text, '\n') + 1 : "int main(void) { return 0; } aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 	char *pattern = rz_str_ndup(text, (int)strcspn(text, "\n"));
 	RzRegex *compiled = rz_regex_new(pattern, RZ_REGEX_EXTENDED, 0, NULL);
 	if (compiled) {
+		// a pattern may need hours, a search that is stopped must end all the same
+		ut64 end = rz_time_now_mono() + 2 * RZ_USEC_PER_SEC;
+		rz_regex_set_stop(is_late, &end);
 		rz_pvector_free(rz_regex_match_all(compiled, subject, strlen(subject), 0, 0));
+		rz_regex_set_stop(NULL, NULL);
 		rz_regex_free(compiled);
 	}
 	free(pattern);
