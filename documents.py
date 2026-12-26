@@ -1,5 +1,6 @@
 """files that the commands about certificates, keys, android layouts and symbol databases read. nothing here was ever in use."""
-from struct import pack
+from struct import pack, pack_into
+from zlib import compressobj
 
 from debug_files import database
 
@@ -61,6 +62,17 @@ def symbols():
     return database(bytes(range(16)), {'main': 0x1000, 'area': 0x1010, 'origin': 0x1020}, header)
 
 
+def cabinet(name, data):
+    """a cabinet with one file, packed as microsoft packs its debug files."""
+    packer = compressobj(wbits=-15)
+    block = b'CK' + packer.compress(data) + packer.flush()
+    file = pack('<IIHHHH', len(data), 0, 0, 0, 0, 0x20) + name.encode() + b'\0'
+    folder = pack('<IHH', 44 + len(file), 1, 1)
+    blocks = pack('<IHH', 0, len(block), len(data)) + block
+    size = 44 + len(file) + len(blocks)
+    return b'MSCF' + pack('<IIIIIBBHHHHH', 0, size, 0, 44, 0, 3, 1, 1, 1, 0, 0, 0) + folder + file + blocks
+
+
 def fat(intel, arm):
     """one mach-o file for two processors."""
     first, second = 0x1000, 0x1000 + (len(intel) + 0xfff & ~0xfff)
@@ -88,3 +100,102 @@ def sdb(**entries):
             table[spot] = mark, at
         body += b''.join(pack('<II', *row) for row in table)
     return pack('<256I', *heads) + body
+
+
+def program(parts, symbols=()):
+    """an elf for x86-64 whose code starts at 0x400200, with the sections (name, flags, address, bytes) and the symbols (name, type, address, size)."""
+    names = b'\0' + b''.join(name + b'\0' for name, *_ in symbols)
+    rows = bytes(24) + b''.join(pack('<IBBHQQ', names.index(b'\0' + name + b'\0') + 1, 16 | kind, 0,
+                                     next(number for number, (_, _, start, body) in enumerate(parts, 1) if start <= address < start + len(body)),
+                                     address, size) for name, kind, address, size in symbols)
+    titles = b'\0' + b''.join(name + b'\0' for name, *_ in parts) + (b'.symtab\0.strtab\0' if symbols else b'') + b'.shstrtab\0'
+    end = max(address + len(body) for _, _, address, body in parts) - 0x400000
+    image = bytearray(end) + titles
+    tables = [(b'.symtab', 2, rows, len(parts) + 2, 1, 24), (b'.strtab', 3, names, 0, 0, 0)] if symbols else []
+    places = []
+    for _, _, body, *_ in tables:
+        image += bytes(-len(image) % 8)
+        places.append(len(image))
+        image += body
+    image += bytes(-len(image) % 8)
+    count = len(parts) + len(tables) + 2
+    pack_into('<16sHHIQQQIHHHHHH', image, 0, b'\x7fELF\2\1\1', 2, 62, 1, 0x400200, 64, len(image), 0, 64, 56, 1, 64, count, count - 1)
+    pack_into('<IIQQQQQQ', image, 64, 1, 5, 0, 0x400000, 0x400000, end + len(titles), end + len(titles), 0x1000)
+    image += bytes(64)
+    for name, flags, address, body in parts:
+        image[address - 0x400000:address - 0x400000 + len(body)] = body
+        image += pack('<IIQQQQIIQQ', titles.index(name + b'\0'), 1, flags, address, address - 0x400000, len(body), 0, 0, 1, 0)
+    for (name, kind, body, link, first, width), place in zip(tables, places):
+        image += pack('<IIQQQQIIQQ', titles.index(name + b'\0'), kind, 0, 0, place, len(body), link, first, 1, width)
+    return bytes(image + pack('<IIQQQQIIQQ', titles.index(b'.shstrtab\0'), 3, 0, 0, end, len(titles), 0, 0, 1, 0))
+
+
+def recovered():
+    """a program without symbols. its functions stand in the table of a go program, and a stub of objective-c sends `length`."""
+    code = bytes.fromhex('488d05f9000000 bb0c000000 e80f000000 c3').ljust(32, b'\x90')
+    code += bytes.fromhex('31c0 c3').ljust(16, b'\x90') + bytes.fromhex('0f0b').ljust(16, b'\x90')
+    stub = bytes.fromhex('488b35') + pack('<i', 0x400380 - 0x400287) + bytes.fromhex('ff25') + pack('<i', 0x400388 - 0x40028d)
+    text = b'Hello, world' + bytes(4) + b'length\0'
+    pointers = pack('<QQ', 0x400310, 0)
+    names, functions = b'', b''
+    labels = [(0, 'main.main'), (32, 'main.(*Greeting).String'), (48, 'runtime.panicIndex')]
+    entries = 8 * len(labels) + 4
+    for at, name in labels:
+        functions += pack('<Ii', at, len(names)) + bytes(36)
+        names += name.encode() + b'\0'
+    table = b''.join(pack('<II', at, entries + 44 * number) for number, (at, _) in enumerate(labels)) + pack('<I', len(code)) + functions
+    names += bytes(-len(names) % 8)
+    head = bytes.fromhex('f1ffffff00000108') + pack('<8Q', len(labels), 1, 0x400200, 72, 72 + len(names), 80 + len(names), 88 + len(names), 96 + len(names))
+    lines = head + names + bytes(8) + b'main.go\0' + bytes(8) + table
+    return program([(b'.text', 6, 0x400200, code), (b'__TEXT.__objc_stubs', 6, 0x400280, stub), (b'.rodata', 2, 0x400300, text),
+                    (b'.data.rel.ro', 2, 0x400380, pointers), (b'.gopclntab', 2, 0x400400, lines)])
+
+
+def messages():
+    """a program that sends `greet` to the class `Greeter` through objc_msgSend."""
+    def lea(register, target, at):
+        return bytes.fromhex('48 8d' + register) + pack('<i', target - at - 7)
+    code = bytes.fromhex('55 4889e5') + lea('3d', 0x400380, 0x400204) + lea('35', 0x400300, 0x40020b)
+    code += b'\xe8' + pack('<i', 0x400240 - 0x400217) + bytes.fromhex('5d c3')
+    code = code.ljust(32, b'\x90') + bytes.fromhex('b801000000 c3').ljust(32, b'\x90') + bytes.fromhex('31c0 c3')
+    return program([(b'.text', 6, 0x400200, code), (b'.rodata', 2, 0x400300, b'greet\0'), (b'.data', 3, 0x400380, bytes(40))],
+                   [(b'main', 2, 0x400200, 25), (b'greeting', 2, 0x400220, 6), (b'objc_msgSend', 2, 0x400240, 3), (b'_OBJC_CLASS_$_Greeter', 1, 0x400380, 40)])
+
+
+def heap():
+    """three files with the memory of glibc 2.31: the main arena at 0x10000, its heap at 0x20000, and the arena and heap of a thread at 0x30000."""
+    def state(at, top, system, following, lists, fast=()):
+        words = [0, 0, *(dict(fast).get(size, 0) for size in range(0x20, 0xc0, 16)), top, 0]
+        for number in range(1, 128):
+            words += [lists.get(number, at + 96 + 16 * (number - 1))] * 2
+        binmap = [sum(1 << number % 32 for number in lists if number // 32 == word) for word in range(4)]
+        return pack('<275Q', *words, binmap[0] | binmap[1] << 32, binmap[2] | binmap[3] << 32, following, 0, 1, system, system)
+
+    def chunks(memory, base, at, rows):
+        """each row has the size, whether the chunk is in use, and the bytes behind its head."""
+        used, before = 1, 0
+        for size, busy, body in rows:
+            pack_into('<QQ', memory, at - base, 0 if used else before, size | used)
+            memory[at - base + 16:at - base + 16 + len(body)] = body
+            at, used, before = at + size, busy, size
+        return at
+
+    def waiting(counts, entries):
+        return pack('<64H64Q', *(counts.get(number, 0) for number in range(64)), *(entries.get(number, 0) for number in range(64)))
+
+    main, thread = 0x10000, 0x30020
+    unsorted, small, large = (main + 96 + 16 * (number - 1) for number in (1, 10, 68))
+    memory = bytearray(0x1000)
+    end = chunks(memory, 0x20000, 0x20000, [
+        (0x290, 1, waiting({1: 2}, {1: 0x202a0})), (0x30, 1, pack('<QQ', 0x202d0, 0x20010)), (0x30, 1, pack('<QQ', 0, 0x20010)),
+        (0x40, 1, pack('<Q', 0x20330)), (0x40, 1, bytes(8)), (0x90, 0, pack('<QQ', unsorted, unsorted)), (0x20, 1, b'one'),
+        (0xa0, 0, pack('<QQ', small, small)), (0x20, 1, b'two'), (0x500, 0, pack('<4Q', large, large, 0x204e0, 0x204e0)), (0x40, 1, b'three')])
+    chunks(memory, 0x20000, end, [(0x21000 - end, 1, b'')])
+    lists = {1: 0x20370, 10: 0x20420, 68: 0x204e0}
+    other = bytearray(0x1000)
+    pack_into('<4Q', other, 0, thread, 0, 0x1000, 0x1000)
+    last = chunks(other, 0x30000, 0x308c0, [(0x290, 1, waiting({}, {})), (0x50, 1, b'four')])
+    chunks(other, 0x30000, last, [(0x31000 - last, 1, b'')])
+    body = state(thread, last, 0x1000, main, {})
+    other[0x20:0x20 + len(body)] = body
+    return state(main, end, 0x1000, thread, lists, {0x40: 0x202f0}.items()), bytes(memory), bytes(other)
