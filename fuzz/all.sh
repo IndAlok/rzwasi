@@ -1,5 +1,5 @@
 #!/bin/bash
-# fuzz/all.sh <seconds> [<reader>…] : builds, makes the first inputs from RZWEB_FIXTURES and RZWEB_CONTAINERS, runs the known inputs and then these readers, with COVER=1 also what they reach. KEPT is a folder of inputs that earlier runs kept. everything lands in $OUT.
+# fuzz/all.sh <seconds> [<reader>…] : builds, makes the first inputs from RZWEB_FIXTURES and RZWEB_CONTAINERS, runs the known inputs and then these readers, with COVER=1 also what they reach. KEPT is a folder of inputs that earlier runs kept. BITS=32 builds with sizes of 32 bits. everything lands in $OUT.
 # for a machine of github: commands run without a network.
 set -euo pipefail
 cd "$(dirname "$0")/.."

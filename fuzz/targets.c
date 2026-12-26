@@ -112,14 +112,32 @@ static void bin(const uint8_t *data, size_t size, char *text) {
 	rz_buf_free(buf);
 }
 
+// firmware of qualcomm is a list of parts, each one is a file beside it: input.b00 and so on.
+static bool split(const uint8_t *data, size_t size) {
+	if (size < 0x74 || memcmp(data, "\x7f" "ELF\1\1", 6) || rz_read_le32(data + 28) != 52 || (rz_read_le32(data + 76) >> 24 & 7) != 7) {
+		return false;
+	}
+	for (int i = 0; i < RZ_MIN(rz_read_le16(data + 44), 16) && 84 + i * 32 <= size; i++) {
+		ut32 at = rz_read_le32(data + 56 + i * 32), length = rz_read_le32(data + 68 + i * 32);
+		char name[32];
+		snprintf(name, sizeof(name), "input.b%02d", i);
+		unlink(name);
+		if (length && at < size && !write_input(name, data + at, RZ_MIN(length, size - at))) {
+			return false;
+		}
+	}
+	return write_input("input.mdt", data, size);
+}
+
 static void file(const uint8_t *data, size_t size, char *text) {
 	static const char *commands[] = { "iaj", "iSj", "iSSj", "isj", "iij", "iEj", "irj", "izzj", "icj", "iMj", "iVj", "iRj", "iTj",
 		"iCj", "iH", "iDj", "ilj", "iwj", "idj", "ixj", "id", "iJ", "avglj", "tl", "aa", "aflj", "pdfj @@F", "pdj 32", "pd 32", "px 256" };
-	if (!write_input("input", data, size)) {
+	const char *name = split(data, size) ? "input.mdt" : "input";
+	if (!write_input(name, data, size)) {
 		return;
 	}
 	deadline = time(NULL) + 8;
-	if (!rzweb_open_file(session, "input", 0, 1)) {
+	if (!rzweb_open_file(session, name, 0, 1)) {
 		return;
 	}
 	for (int i = 0; i < RZ_ARRAY_SIZE(commands); i++) {
@@ -127,7 +145,58 @@ static void file(const uint8_t *data, size_t size, char *text) {
 	}
 }
 
+// a file that a linked plugin reads. what it adds goes away again.
+static void with_plugin(const char *path, const uint8_t *data, size_t size, const char *command) {
+	if (runs++ % 500 == 0) {
+		restart();
+	}
+	if (write_input(path, data, size)) {
+		ask(command);
+		ask("f-*");
+		ask("CC-*");
+	}
+}
+
+static void svd(const uint8_t *data, size_t size, char *text) {
+	with_plugin("input.svd", data, size, "svd input.svd");
+}
+
+static void rules(const uint8_t *data, size_t size, char *text) {
+	with_plugin("input.yar", data, size, "yaral input.yar");
+}
+
+// what the modules of yara read in a program.
+static void modules(const uint8_t *data, size_t size, char *text) {
+	if (write_input("input", data, size)) {
+		deadline = time(NULL) + 8;
+		if (rzweb_open_file(session, "input", 0, 1)) {
+			ask("yaral modules.yar");
+		}
+	}
+}
+
+// a cabinet writes files with names of its own.
+static void cabinet(const uint8_t *data, size_t size) {
+	if (!write_input("input.cab", data, size) || !rz_sys_mkdirp("unpacked")) {
+		return;
+	}
+	rz_bin_pdb_extract_in_folder("input.cab", "unpacked");
+	RzList *names = rz_sys_dir("unpacked");
+	RzListIter *it;
+	const char *name;
+	rz_list_foreach (names, it, name) {
+		char *path = rz_str_newf("unpacked/%s", name);
+		unlink(path);
+		free(path);
+	}
+	rz_list_free(names);
+}
+
 static void pdb(const uint8_t *data, size_t size, char *text) {
+	if (size > 4 && !memcmp(data, "MSCF", 4)) {
+		cabinet(data, size);
+		return;
+	}
 	RzBuffer *buf = rz_buf_new_with_bytes(data, size);
 	RzPdb *parsed = rz_bin_pdb_parse_from_buf(buf);
 	if (!parsed) {
@@ -254,12 +323,20 @@ static void demangle(const uint8_t *data, size_t size, char *text) {
 	free(rz_demangler_swift(text, RZ_DEMANGLER_FLAG_BASE));
 }
 
+static bool is_late(void *end) {
+	return rz_time_now_mono() > *(ut64 *)end;
+}
+
 static void regex(const uint8_t *data, size_t size, char *text) {
 	const char *subject = strchr(text, '\n') ? strchr(text, '\n') + 1 : "int main(void) { return 0; } aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 	char *pattern = rz_str_ndup(text, (int)strcspn(text, "\n"));
 	RzRegex *compiled = rz_regex_new(pattern, RZ_REGEX_EXTENDED, 0, NULL);
 	if (compiled) {
+		// a pattern may need hours, a search that is stopped must end all the same
+		ut64 end = rz_time_now_mono() + 2 * RZ_USEC_PER_SEC;
+		rz_regex_set_stop(is_late, &end);
 		rz_pvector_free(rz_regex_match_all(compiled, subject, strlen(subject), 0, 0));
+		rz_regex_set_stop(NULL, NULL);
 		rz_regex_free(compiled);
 	}
 	free(pattern);
@@ -306,55 +383,92 @@ static void esil(const uint8_t *data, size_t size, char *text) {
 	rz_analysis_esil_free(machine);
 }
 
-// the first byte is the processor, the second its size and byte order.
+static int by_name(const void *a, const void *b, void *user) {
+	return strcmp(((const RzAsmPlugin *)a)->name, ((const RzAsmPlugin *)b)->name);
+}
+
+// the first byte is the processor, the second its size, byte order and model.
 static bool processor(const uint8_t *data, size_t size) {
-	static RzPVector *names;
+	static RzPVector *plugins;
 	static int last = -1;
 	if (size < 3) {
 		return false;
 	}
-	if (!names) {
-		names = rz_pvector_new(NULL);
+	if (!plugins) {
+		plugins = rz_pvector_new(NULL);
 		RzIterator it;
 		RzAsmPlugin **plugin;
 		ht_sp_as_iter(rz_asm_get_plugins(core->rasm), &it);
 		rz_iterator_foreach(&it, plugin) {
-			rz_pvector_push(names, (void *)(*plugin)->name);
+			rz_pvector_push(plugins, *plugin);
 		}
 		rz_iterator_fini(&it);
-		rz_pvector_sort(names, (RzPVectorComparator)strcmp, NULL);
+		rz_pvector_sort(plugins, by_name, NULL);
 	}
 	static const int bits[] = { 32, 64, 16, 8 };
 	int key = data[0] << 8 | data[1];
 	if (key != last) {
 		last = key;
-		rz_config_set(core->config, "asm.arch", rz_pvector_at(names, data[0] % rz_pvector_len(names)));
+		const RzAsmPlugin *plugin = rz_pvector_at(plugins, data[0] % rz_pvector_len(plugins));
+		rz_config_set(core->config, "asm.arch", plugin->name);
+		if (RZ_STR_ISNOTEMPTY(plugin->cpus)) {
+			char *models = strdup(plugin->cpus);
+			RzList *each = rz_str_split_list(models, ",", 0);
+			rz_config_set(core->config, "asm.cpu", rz_list_get_n(each, (data[1] >> 3) % rz_list_length(each)));
+			rz_list_free(each);
+			free(models);
+		}
 		rz_config_set_i(core->config, "asm.bits", bits[data[1] & 3]);
 		rz_config_set_b(core->config, "cfg.bigendian", data[1] & 4);
 	}
 	return true;
 }
 
-static void read_code(const uint8_t *data, size_t size) {
-	size = RZ_MIN(size, 64);
+static int read_code(const uint8_t *data, size_t size, ut64 at, RzAnalysisILVM *vm, RzAnalysisEsil *machine) {
 	// a copy of its own, so a read behind the end is seen.
 	ut8 *code = rz_mem_dup(data, size);
 	RzAsmOp op;
 	rz_asm_op_init(&op);
-	rz_asm_set_pc(core->rasm, 0x1000);
-	rz_asm_disassemble(core->rasm, &op, code, (int)size);
+	rz_asm_set_pc(core->rasm, at);
+	int length = rz_asm_disassemble(core->rasm, &op, code, (int)size);
 	rz_asm_op_fini(&op);
 	RzAnalysisOp analysed;
 	rz_analysis_op_init(&analysed);
-	rz_analysis_op(core->analysis, &analysed, 0x1000, code, size, RZ_ANALYSIS_OP_MASK_ALL);
+	rz_analysis_op(core->analysis, &analysed, at, code, size, RZ_ANALYSIS_OP_MASK_ALL);
+	if (analysed.il_op) {
+		RzStrBuf text;
+		rz_strbuf_init(&text);
+		rz_il_op_effect_stringify(analysed.il_op, &text, true);
+		rz_strbuf_fini(&text);
+		if (vm) {
+			rz_il_vm_step(vm->vm, analysed.il_op, at + 4);
+		}
+	}
+	if (machine) {
+		machine->address = at;
+		rz_analysis_esil_parse(machine, rz_strbuf_get(&analysed.esil));
+	}
 	rz_analysis_op_fini(&analysed);
 	free(code);
+	return length;
 }
 
+// all of the code, every fourth place as if the memory ended there.
 static void decode(const uint8_t *data, size_t size, char *text) {
-	if (processor(data, size)) {
-		read_code(data + 2, size - 2);
+	if (!processor(data, size)) {
+		return;
 	}
+	RzAnalysisILVM *vm = rz_analysis_il_vm_new(core->analysis, NULL);
+	RzAnalysisEsil *machine = rz_analysis_esil_new(rz_analysis_get_esil_config(core->analysis));
+	rz_analysis_esil_setup(machine, core->analysis, NULL);
+	size = RZ_MIN(size, 2050);
+	for (size_t at = 2, count = 0; at < size; count++) {
+		size_t rest = RZ_MIN(size - at, count % 4 == 3 ? 1 + count % 11 : 64);
+		at += RZ_MAX(1, read_code(data + at, rest, 0x1000 + at, vm, machine));
+	}
+	rz_analysis_esil_stack_free(machine);
+	rz_analysis_esil_free(machine);
+	rz_analysis_il_vm_free(vm);
 }
 
 // the first two bytes are the description of a processor.
@@ -378,7 +492,7 @@ static void sleigh(const uint8_t *data, size_t size, char *text) {
 		rz_config_set(core->config, "asm.arch", "ghidra");
 		rz_config_set(core->config, "asm.cpu", name);
 	}
-	read_code(data + 2, size - 2);
+	read_code(data + 2, RZ_MIN(size - 2, 64), 0x1000, NULL, NULL);
 }
 
 static void decompile(const uint8_t *data, size_t size, char *text) {
@@ -443,6 +557,9 @@ static const struct {
 } targets[] = {
 	{ "bin", bin, false, true },
 	{ "file", file, true, true },
+	{ "svd", svd, true, false },
+	{ "rules", rules, true, false },
+	{ "modules", modules, true, true },
 	{ "pdb", pdb, true, true },
 	{ "project", project, true, false },
 	{ "signature", signature, false, true },
