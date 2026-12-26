@@ -64,6 +64,10 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(classify('command/agf', {}, {}, forms)[1], 'Matches native in 2 of the samples: agf, agf json')
         self.assertEqual(classify('command/aflj', {}, {}, [check('equal'), check('expected', fixture='flow.wasm', reason='Ends elsewhere')])[1],
                          'Differs on purpose. Ends elsewhere (flow.wasm)')
+        self.assertEqual(classify('setting/scr.interactive', {'flags': 'readonly'}, {}, [check('equal'), check('expected', reason='Nobody presses a key')])[1],
+                         'The declaration differs from native. Differs on purpose. Nobody presses a key (tiny)')
+        self.assertEqual(classify('plugin.io/debug', {}, {'license': 'LGPL3'}, []),
+                         ('unsupported', 'It attaches to a program that runs, which a browser cannot do'))
         self.assertEqual(classify('setting/asm.arch', {}, {}, [check('equal'), check('equal', stage='changed')])[1],
                          'The first value and a changed one match native')
         self.assertEqual(classify('setting/asm.arch', {}, {}, [check('equal')])[1], 'The first value matches native')
@@ -117,8 +121,9 @@ class InventoryTests(unittest.TestCase):
         rows = {'a': dict(status='verified'), 'b': dict(status='unverified'), 'c': dict(status='unsupported'),
                 'd': dict(status='partial', checks=[check('equal'), check('different', reason=reason)])}
         assign(rows)
+        later = max((each['review'] for each in REGISTER.values()), key=lambda text: [*map(int, text.split('.'))])
         self.assertEqual([(row['owner'], row.get('review')) for row in rows.values()],
-                         [('rzwasi', None), ('rzwasi', '0.10.0'), ('browser', '0.10.0'), ('signatures', entry['review'])])
+                         [('rzwasi', None), ('rzwasi', later), ('browser', later), ('signatures', entry['review'])])
 
     def test_items_use_known_outcomes(self):
         proofs = {'command/a': [check('equal'), check('unavailable'), check('empty')], 'command/b': [check('empty')],
@@ -137,7 +142,7 @@ class InventoryTests(unittest.TestCase):
         previous = {'schema': 1, 'variant': 'stock', 'build': 'A', 'items': {
             'command/ij': dict(status='verified', family='command.i', interface='session', checks=[{}])}}
         with self.assertRaises(ValueError):
-            compare_previous(previous, 'jsdec', {})
+            compare_previous(previous, 'full', {})
         absent = {}
         self.assertEqual(compare_previous(previous, 'stock', absent), {'command/ij': 'removed'})
         self.assertNotIn('checks', absent['command/ij'])
@@ -181,8 +186,8 @@ class InventoryTests(unittest.TestCase):
             path = Path(folder, 'released.json')
             path.write_text(json.dumps(dict(stock=released.keep(inventory))))
             before = released.load(path, 'stock')
-            with self.assertRaisesRegex(ValueError, 'jsdec'):
-                released.load(path, 'jsdec')
+            with self.assertRaisesRegex(ValueError, 'full'):
+                released.load(path, 'full')
         self.assertEqual((before['variant'], before['build'], list(before['items'])), ('stock', 'A', ['command/ij', 'data/types/x', 'tool/rz-ax']))
         for key, row in before['items'].items():
             self.assertEqual((row['family'], row['interface'], row['status']), tuple(rows[key][name] for name in ('family', 'interface', 'status')))
@@ -202,7 +207,7 @@ class InventoryTests(unittest.TestCase):
             directory = Path(name)
             funcs = ['rzweb_save_project', 'rzweb_apply_project', 'rzweb_load_project']
             common = dict(build='id', tiny='1')
-            smoke = dict(common, suite='smoke', jsdec=False, checks=dict.fromkeys(funcs, 'saved'))
+            smoke = dict(common, suite='smoke', variant='stock', checks=dict.fromkeys(funcs, 'saved'))
             runs = [dict(args=['-a', 'x'], covers='one case', sha256='2'), dict(args=['y'], covers='another', sha256='3')]
             tools = dict(common, suite='tools', checks=dict.fromkeys(TOOLS, runs))
 
@@ -223,14 +228,14 @@ class InventoryTests(unittest.TestCase):
             damaged = run()
             damaged['command/Ps'] = [dict(check('different', 'Ps'), suite='edits')]
             self.assertEqual(records({}, {}, damaged, {'databases': []}, 'id', funcs)['project/rzdb']['status'], 'regression')
-            for bad in [dict(build='id2'), dict(tiny='old'), dict(jsdec=True),
+            for bad in [dict(build='id2'), dict(tiny='old'), dict(variant='full'),
                         dict(suite='tools'), dict(checks={}), dict(checks=dict.fromkeys(funcs, ''))]:
                 with self.subTest(bad=bad), self.assertRaises(ValueError):
                     run(dict(smoke, **bad))
             for bad in [dict(build='id2'), dict(checks=dict.fromkeys(TOOLS, [])), dict(checks={'rz-ax': runs})]:
                 with self.subTest(bad=bad), self.assertRaises(ValueError):
                     run(tools_report=dict(tools, **bad))
-            self.assertIn('command/pddj', run(dict(smoke, jsdec=True), variant='jsdec'))
+            self.assertIn('command/pddj', run(dict(smoke, variant='full'), variant='full'))
 
 
 if __name__ == '__main__':
