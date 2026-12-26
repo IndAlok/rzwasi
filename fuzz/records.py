@@ -111,5 +111,48 @@ def linear():
     return (head.ljust(0xc4, b'\0') + b''.join(blocks.values())).ljust(data, b'\0') + b''.join(contents)
 
 
+def python(magic, major, minor):
+    """a compiled module with a value of every kind, a function in it and references to both."""
+    version, number = (major, minor), lambda value: pack('<I', value)
+    counted = lambda kind, value: kind + number(len(value)) + value
+    listed = lambda kind, *values: kind + number(len(values)) + b''.join(values)
+    text = (lambda value: b'\xda' + bytes([len(value)]) + value) if version > (3, 3) else (lambda value: counted(b't' if major > 1 else b's', value))
+    digits = lambda sign, *values: b'l' + pack(f'<i{len(values)}H', sign * len(values), *values)
+    values = [b'N', b'T', b'F', b'.', b'S', b'i' + pack('<i', -5), b'I' + pack('<q', -2 ** 40), digits(1, 1, 2, 3), digits(-1, 0x7fff), digits(1), b'f\x031.5', b'g' + pack('<d', 2.5), b'x\x011\x012',
+              b'y' + pack('<dd', 1, 2), counted(b's', b'\0raw'), counted(b'u', 'n\u00e4me'.encode()), listed(b'(', b'N', b'T'), listed(b'[', b'i' + number(1)), b'{' + b'i' + number(1) + b'N' + b'0',
+              listed(b'<', b'T'), listed(b'>', b'F')]
+    if major == 2:
+        values += [counted(b't', b'once'), b'R' + number(0)]
+    if version > (3, 3):
+        values += [counted(b'a', b'plain'), counted(b'A', b'kept'), b'z\5short', b'Z\5again', b')\2NT', b'\xe9\1r' + number(0), b'r' + number(1)]
+    if version >= (3, 14):
+        values.append(b':i' + number(1) + b'NN')
+
+    def code(name, constants):
+        small = major == 1 and minor >= 3 or version < (2, 3) and major == 2
+        count = lambda value: pack('<H', value) if small else number(value)
+        head = b'' if version < (1, 3) else count(1)
+        head += number(1) * (version >= (3, 8)) + number(1) * (major == 3)
+        head += count(2) if (1, 3) <= version < (3, 11) else b''
+        head += count(4) if version >= (1, 5) else b''
+        head += count(0x43) if version >= (1, 3) else b''
+        names = listed(b'(', text(b'print'), text(b'value'))
+        parts = [counted(b's', bytes(range(0, 180, 3)) + b'S\0'), listed(b'(', *constants), names]
+        if version >= (3, 11):
+            parts += [listed(b'(', *map(text, (b'a', b'b', b'c', b'd'))), counted(b's', b'\x20\x40\x80\x60')]
+        elif version >= (1, 3):
+            parts.append(names)
+            parts += [listed(b'(', text(b'free')), listed(b'(', text(b'cell'))] if version >= (2, 1) else []
+        parts += [text(b'answer.py'), text(name)] + [text(b'module.' + name)] * (version >= (3, 11))
+        parts.append(b'' if version < (1, 5) else count(1) + counted(b's', b'\2\1\4\1'))
+        parts += [counted(b's', b'\x81\2\3\0')] * (version >= (3, 11))
+        return (b'\xe3' if version > (3, 3) else b'c') + head + b''.join(parts)
+    head = pack('<I', magic) + bytes(4 if version < (3, 3) else 8 if version < (3, 7) else 12)
+    return head + code(b'<module>', [*values, code(b'run', values[:6])])
+
+
+PYTHONS = {(1, 0): 0x999902, (1, 4): 0x0a0d4e95, (1, 5): 0x0a0d4e99, (2, 1): 0x0a0deb2a, (2, 7): 0x0a0df303, (3, 3): 0x0a0d0c9e, (3, 7): 0x0a0d0d42, (3, 8): 0x0a0d0d55, (3, 11): 0x0a0d0da7, (3, 14): 0x0a0d0e2b}
+
+
 def generate():
-    return {'whole.class': java(), 'siemens.obj': siemens(), 'linear.exe': linear()}
+    return {'whole.class': java(), 'siemens.obj': siemens(), 'linear.exe': linear(), **{f'{major}-{minor}.pyc': python(magic, major, minor) for (major, minor), magic in PYTHONS.items()}}

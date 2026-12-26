@@ -15,7 +15,7 @@ from compare import ended, REGISTER, SETTINGS, STAGES, Answer, Engines, Step, co
 from compare import as_released, as_saved, opened, renamed, rows, run, schedule, settings, settle, through_project, untyped, widened, with_members, without_data, written
 from fixtures import FACTS, MADE_BY, NAMES, STARTED
 from package_runtime import data_section
-from kinds import REFUSED
+from kinds import REFUSED, WRITTEN
 from matrix import accept, answered, cause, changes, count, gaps, load, owners, resolve, side_by_side, stale, strays, summary, write_differences, write_tables
 
 HERE = Path(__file__).resolve().parent
@@ -725,6 +725,7 @@ class CommittedTests(unittest.TestCase):
     def test_recorded_answers_belong_to_written_samples(self):
         self.assertIn(MARKS, REGISTER)
         patches = {re.sub(r'^rizin-[\d.]+-|\.patch$', '', name) for name in (HERE / 'patches/series').read_text().split()}
+        written = {*REFUSED, *(name for name, _ in WRITTEN.values()), *(name for name, made in MADE_BY.items() if not made)}
         for reason, entry in REGISTER.items():
             self.assertTrue(reason and not reason.endswith('.'))
             self.assertLessEqual(set(entry['owner'].split(', ')), patches | {'browser', 'release'}, reason)
@@ -733,7 +734,7 @@ class CommittedTests(unittest.TestCase):
                 for name, stages in samples.items():
                     # the facts of a compiled sample follow from its source, the names of commands from none. what has an answer for all samples depends on no compiler.
                     shared = {stage: answers.keys() for stage, answers in samples.get('*', {}).items()}
-                    self.assertTrue(suite == 'completion' or name == '*' or (MADE_BY | dict.fromkeys(REFUSED, ())).get(name) == () or stages.keys() <= {'native', 'package'}
+                    self.assertTrue(suite == 'completion' or name == '*' or name in written or stages.keys() <= {'native', 'package'}
                                     or all(answers.keys() <= shared.get(stage, set()) for stage, answers in stages.items()), name)
                     self.assertTrue(all(answers and all(isinstance(text, str) for text in answers.values()) for answers in stages.values()))
 
