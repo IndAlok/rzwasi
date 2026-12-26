@@ -1,10 +1,11 @@
 #!/bin/bash
 # fuzz/build.sh <output> : the sources of the package with the address sanitizer and the counters of libfuzzer, and the fuzzer itself. needs clang and meson.
-# COVERAGE=1 builds for a report of llvm-cov instead of the counters.
+# COVERAGE=1 builds for a report of llvm-cov instead of the counters. BITS=32 builds for sizes of 32 bits, which the package has.
 set -euo pipefail
 here=$(dirname "$(realpath "$0")") output=$(realpath -m "$1")
 if [ -n "${COVERAGE:-}" ]; then flags='-fprofile-instr-generate -fcoverage-mapping' last=$flags
 else flags='-fsanitize=address,fuzzer-no-link' last='-fsanitize=address,fuzzer'; fi
+if [ -n "${BITS:-}" ]; then flags="-m$BITS $flags" last="-m$BITS $last"; fi
 clang=${CLANG:-clang}
 # the build of the native programs, with another compiler and the libraries of the system.
 sed -e 's|^SCRIPT_DIR=.*|SCRIPT_DIR="$FUZZ_ROOT"|' -e 's|env -u CC ||; s| --native-file native.ini||; s| -Dstatic_runtime=true||; s|--buildtype=release|--buildtype=plain -Db_lundef=false|' \
