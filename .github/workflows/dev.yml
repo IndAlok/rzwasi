@@ -40,7 +40,7 @@ jobs:
           node-version: '22'
 
       # a state that failed is not built again.
-      - uses: actions/cache@v5
+      - uses: actions/cache@v6
         with:
           path: |
             .follow/rizin
