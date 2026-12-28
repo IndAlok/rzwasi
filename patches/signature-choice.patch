@@ -1,0 +1,30 @@
+diff --git a/librz/core/canalysis.c b/librz/core/canalysis.c
+index 76980b4a..96f109dd 100644
+--- a/librz/core/canalysis.c
++++ b/librz/core/canalysis.c
+@@ -5015,6 +5015,16 @@ RZ_API void rz_core_analysis_sigdb_print(RZ_NONNULL RzCore *core, RZ_NONNULL RzT
+ 	rz_list_free(sigdb);
+ }
+ 
++// the bits of the program, asm.bits follows the instruction at the current address.
++static ut64 sigdb_bits(RzCore *core, const RzBinInfo *info, const char *arch) {
++	if (!info || !info->arch || strcmp(info->arch, arch)) {
++		return rz_config_get_i(core->config, "asm.bits");
++	}
++	// thumb is a mode of the 32-bit processors, and a PE32 holds 32-bit code whatever its processor is able to do.
++	const bool pe32 = info->bclass && !strcmp(info->bclass, "PE32");
++	return pe32 || (info->bits == 16 && !strcmp(arch, "arm")) ? 32 : info->bits;
++}
++
+ // The caller sets the level of why nothing is applied: aaa only applies the
+ // signatures where it can, while asking for them makes it an error.
+ static bool sigdb_apply(RzCore *core, int *n_applied, const char *filter, RzLogLevel level) {
+@@ -5052,7 +5062,7 @@ static bool sigdb_apply(RzCore *core, int *n_applied, const char *filter, RzLogL
+ 	}
+ 
+ 	arch = rz_config_get(core->config, "asm.arch");
+-	bits = rz_config_get_i(core->config, "asm.bits");
++	bits = sigdb_bits(core, obj ? obj->info : NULL, arch);
+ 	arch_id = rz_core_flirt_arch_from_name(arch);
+ 	if (RZ_STR_ISEMPTY(filter) && arch_id >= RZ_FLIRT_SIG_ARCH_ANY) {
+ 		RZ_LOG(level, NULL, "core: Cannot apply signatures due to unknown FLIRT arch (%s)\n", arch);

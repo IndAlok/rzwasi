@@ -1,0 +1,26 @@
+diff --git a/librz/core/cmd/cmd.c b/librz/core/cmd/cmd.c
+index 0da3e9d..8f430c0 100644
+--- a/librz/core/cmd/cmd.c
++++ b/librz/core/cmd/cmd.c
+@@ -1675,6 +1675,8 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(tmp_arch_op) {
+ 		*q++ = '\0';
+ 		bits = rz_num_math(core->num, q);
+ 	}
++	// another arch can bring its own bits
++	char *oldbits = rz_str_dup(rz_config_get(core->config, "asm.bits"));
+ 	is_arch_set = set_tmp_arch(core, arg_str, &tmparch);
+ 
+ 	if (bits > 0) {
+@@ -1692,10 +1694,11 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(tmp_arch_op) {
+ 		free(tmparch);
+ 	}
+ 	if (is_bits_set) {
+-		rz_config_set(core->config, "asm.bits", tmpbits);
+ 		core->fixedbits = oldfixedbits;
+ 		free(tmpbits);
+ 	}
++	rz_config_set(core->config, "asm.bits", oldbits);
++	free(oldbits);
+ 	if (cmd_ignbithints != -1) {
+ 		rz_config_set_i(core->config, "analysis.ignbithints", cmd_ignbithints);
+ 	}

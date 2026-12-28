@@ -1,0 +1,77 @@
+diff --git a/librz/arch/p/analysis/analysis_m68k_cs.c b/librz/arch/p/analysis/analysis_m68k_cs.c
+index c9267544..1dcee976 100644
+--- a/librz/arch/p/analysis/analysis_m68k_cs.c
++++ b/librz/arch/p/analysis/analysis_m68k_cs.c
+@@ -1298,6 +1298,58 @@ static void op_fillval(RzAnalysis *a, RzAnalysisOp *op, csh handle, cs_insn *ins
+ 	}
+ }
+ 
++/// bytes by which the instruction moves the stack pointer down, 0 when it does not say so itself.
++static st64 m68k_stack_growth(const cs_insn *insn, cs_mode mode) {
++	const cs_m68k *m68k = &insn->detail->m68k;
++	if (!m68k->op_count) {
++		return 0;
++	}
++	const cs_m68k_op *src = &m68k->operands[0], *dst = &m68k->operands[m68k->op_count - 1];
++	const bool to_sp = dst->type == M68K_OP_REG && dst->reg == M68K_REG_A7;
++	switch (insn->id) {
++	case M68K_INS_PEA:
++		return 4;
++	case M68K_INS_LEA:
++		return to_sp && src->address_mode == M68K_AM_REGI_ADDR_DISP && rz_m68k_op_base_reg(src) == M68K_REG_A7 ? -(st64)src->mem.disp : 0;
++	case M68K_INS_ADD:
++	case M68K_INS_ADDA:
++	case M68K_INS_ADDI:
++	case M68K_INS_ADDQ:
++	case M68K_INS_SUB:
++	case M68K_INS_SUBA:
++	case M68K_INS_SUBI:
++	case M68K_INS_SUBQ:
++		if (to_sp && src->type == M68K_OP_IMM) {
++			const st64 by = m68k_op_memref(m68k) == 2 ? (st16)src->imm : (st32)src->imm;
++			return insn->id >= M68K_INS_SUB ? by : -by;
++		}
++		break;
++	default:
++		break;
++	}
++	st64 growth = 0;
++	for (int i = 0; i < m68k->op_count; i++) {
++		const cs_m68k_op *op = &m68k->operands[i];
++		const bool down = op->address_mode == M68K_AM_REGI_ADDR_PRE_DEC;
++		if (op->type != M68K_OP_MEM || (!down && op->address_mode != M68K_AM_REGI_ADDR_POST_INC) || rz_m68k_op_base_reg(op) != M68K_REG_A7) {
++			continue;
++		}
++		st64 bytes = rz_m68k_reg_stack_access_bytes(mode, M68K_REG_A7, m68k_op_memref(m68k) * 8);
++		const cs_m68k_op *regs = op == src ? dst : src;
++		if (insn->id == M68K_INS_MOVEM || insn->id == M68K_INS_FMOVEM) {
++			if (regs->type != M68K_OP_REG_BITS) {
++				return 0;
++			}
++			if (insn->id == M68K_INS_FMOVEM) {
++				bytes = rz_m68k_mode_is_coldfire(mode) ? 8 : 12;
++			}
++			bytes *= rz_bits_count_ones_ut32(regs->register_bits);
++		}
++		growth += down ? bytes : -bytes;
++	}
++	return growth;
++}
++
+ static int m68k_analyze_op(RzAnalysis *a, RzAnalysisOp *op, ut64 addr, const ut8 *buf, int len, RzAnalysisOpMask mask) {
+ 	M68KContext *ctx = (M68KContext *)a->plugin_data;
+ 	int opsize = -1;
+@@ -1974,6 +2026,13 @@ static int m68k_analyze_op(RzAnalysis *a, RzAnalysisOp *op, ut64 addr, const ut8
+ 		op->stackptr = 0;
+ 		break;
+ 	}
++	if (op->stackop == RZ_ANALYSIS_STACK_NULL) {
++		const st64 growth = m68k_stack_growth(insn, mode);
++		if (growth) {
++			op->stackop = RZ_ANALYSIS_STACK_INC;
++			op->stackptr = growth;
++		}
++	}
+ 	m68k_set_opdir(op);
+ 	if (mask & RZ_ANALYSIS_OP_MASK_VAL) {
+ 		op_fillval(a, op, ctx->handle, insn);

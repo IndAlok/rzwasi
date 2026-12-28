@@ -1,0 +1,99 @@
+diff --git a/librz/core/cmd/cmd_eval.c b/librz/core/cmd/cmd_eval.c
+index 7180956..3e4a74e 100644
+--- a/librz/core/cmd/cmd_eval.c
++++ b/librz/core/cmd/cmd_eval.c
+@@ -567,8 +567,18 @@ RZ_IPI RzCmdStatus rz_eval_list_handler(RzCore *core, int argc, const char **arg
+ }
+ 
+ RZ_IPI RzCmdStatus rz_eval_reset_handler(RzCore *core, int argc, const char **argv) {
++#if __EMSCRIPTEN__
++	const bool cached = rz_config_get_b(core->config, "io.cache");
++#endif
+ 	rz_config_free(core->config);
+-	return rz_core_config_init(core) ? RZ_CMD_STATUS_OK : RZ_CMD_STATUS_ERROR;
++	if (!rz_core_config_init(core)) {
++		return RZ_CMD_STATUS_ERROR;
++	}
++#if __EMSCRIPTEN__
++	// the next edit on the same line belongs to the unsaved ones in the cache
++	rz_config_set_b(core->config, "io.cache", cached);
++#endif
++	return RZ_CMD_STATUS_OK;
+ }
+ 
+ RZ_IPI RzCmdStatus rz_eval_bool_invert_handler(RzCore *core, int argc, const char **argv) {
+diff --git a/librz/include/rz_io.h b/librz/include/rz_io.h
+index 686509b..e731ed6 100644
+--- a/librz/include/rz_io.h
++++ b/librz/include/rz_io.h
+@@ -166,6 +166,7 @@ typedef struct rz_io_cache_t {
+ 	ut8 *data;
+ 	ut8 *odata;
+ 	int written;
++	bool va; ///< the value of RzIO.va that itv was made for
+ } RzIOCache;
+ 
+ #define RZ_IO_DESC_CACHE_SIZE (sizeof(ut64) * 8)
+diff --git a/librz/io/io_cache.c b/librz/io/io_cache.c
+index 5712fa2..03a170e 100644
+--- a/librz/io/io_cache.c
++++ b/librz/io/io_cache.c
+@@ -32,6 +32,17 @@ RZ_API void rz_io_cache_fini(RzIO *io) {
+ 	io->cached = 0;
+ }
+ 
++// writes to the file at the place the entry was made for, io.va can be another by now
++static bool write_through(RzIO *io, const RzIOCache *c, const ut8 *data) {
++	const int cached = io->cached, va = io->va;
++	io->cached = 0;
++	io->va = c->va;
++	const bool written = rz_io_write_at(io, rz_itv_begin(c->itv), data, rz_itv_size(c->itv));
++	io->cached = cached;
++	io->va = va;
++	return written;
++}
++
+ RZ_API void rz_io_cache_commit(RzIO *io, ut64 from, ut64 to) {
+ 	void **iter;
+ 	RzIOCache *c;
+@@ -41,14 +52,11 @@ RZ_API void rz_io_cache_commit(RzIO *io, ut64 from, ut64 to) {
+ 		// if (from <= c->to - 1 && c->from <= to - 1) {
+ 		c = *iter;
+ 		if (rz_itv_overlap(c->itv, range)) {
+-			int cached = io->cached;
+-			io->cached = 0;
+-			if (rz_io_write_at(io, rz_itv_begin(c->itv), c->data, rz_itv_size(c->itv))) {
++			if (write_through(io, c, c->data)) {
+ 				c->written = true;
+ 			} else {
+ 				eprintf("Error writing change at 0x%08" PFMT64x "\n", rz_itv_begin(c->itv));
+ 			}
+-			io->cached = cached;
+ 			// break; // XXX old behavior, revisit this
+ 		}
+ 	}
+@@ -104,11 +112,11 @@ RZ_API int rz_io_cache_invalidate(RzIO *io, ut64 from, ut64 to) {
+ 	rz_pvector_foreach_prev(&io->cache, iter) {
+ 		c = *iter;
+ 		if (rz_itv_overlap(c->itv, range)) {
+-			int cached = io->cached;
+-			io->cached = 0;
+-			rz_io_write_at(io, rz_itv_begin(c->itv), c->odata, rz_itv_size(c->itv));
+-			io->cached = cached;
+-			c->written = false;
++			// what an edit replaced can itself be an unsaved edit
++			if (c->written) {
++				write_through(io, c, c->odata);
++				c->written = false;
++			}
+ 			rz_pvector_remove_data(&io->cache, c);
+ 			rz_pvector_push(&dropped, c);
+ 			invalidated++;
+@@ -135,6 +143,7 @@ RZ_API bool rz_io_cache_write(RzIO *io, ut64 addr, const ut8 *buf, size_t len) {
+ 		len = first_len;
+ 	}
+ 	ch->itv = (RzInterval){ addr, len };
++	ch->va = io->va;
+ 	ch->odata = (ut8 *)calloc(1, len + 1);
+ 	if (!ch->odata) {
+ 		free(ch);

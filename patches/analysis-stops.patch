@@ -1,0 +1,157 @@
+diff --git a/librz/arch/serialize_analysis.c b/librz/arch/serialize_analysis.c
+index 4cdbc5b..2feda39 100644
+--- a/librz/arch/serialize_analysis.c
++++ b/librz/arch/serialize_analysis.c
+@@ -1141,6 +1141,9 @@ static void function_store(RZ_NONNULL Sdb *db, const char *key, RzAnalysisFuncti
+ 	if (function->manual_type) {
+ 		pj_kb(j, "manual_type", true);
+ 	}
++	if (function->stopped) {
++		pj_kb(j, "stopped", true);
++	}
+ 	if (function->has_debuginfo) {
+ 		pj_kb(j, "debuginfo", true);
+ 	}
+@@ -1210,6 +1213,7 @@ enum {
+ 	FUNCTION_FIELD_NORETURN,
+ 	FUNCTION_FIELD_MANUAL_NAME,
+ 	FUNCTION_FIELD_MANUAL_TYPE,
++	FUNCTION_FIELD_STOPPED,
+ 	FUNCTION_FIELD_DEBUGINFO,
+ 	FUNCTION_FIELD_VARIADIC,
+ 	FUNCTION_FIELD_BBS,
+@@ -1331,6 +1335,9 @@ static bool function_load_cb(void *user, const SdbKv *kv) {
+ 		case FUNCTION_FIELD_MANUAL_TYPE:
+ 			function->manual_type = child->type == RZ_JSON_BOOLEAN && child->num.u_value;
+ 			break;
++		case FUNCTION_FIELD_STOPPED:
++			function->stopped = child->type == RZ_JSON_BOOLEAN && child->num.u_value;
++			break;
+ 		case FUNCTION_FIELD_DEBUGINFO:
+ 			function->has_debuginfo = child->type == RZ_JSON_BOOLEAN && child->num.u_value;
+ 			break;
+@@ -1457,6 +1464,7 @@ RZ_API bool rz_serialize_analysis_functions_load(RZ_NONNULL Sdb *db, RZ_NONNULL
+ 	rz_key_parser_add(ctx.parser, "noreturn", FUNCTION_FIELD_NORETURN);
+ 	rz_key_parser_add(ctx.parser, "manual_name", FUNCTION_FIELD_MANUAL_NAME);
+ 	rz_key_parser_add(ctx.parser, "manual_type", FUNCTION_FIELD_MANUAL_TYPE);
++	rz_key_parser_add(ctx.parser, "stopped", FUNCTION_FIELD_STOPPED);
+ 	rz_key_parser_add(ctx.parser, "debuginfo", FUNCTION_FIELD_DEBUGINFO);
+ 	rz_key_parser_add(ctx.parser, "variadic", FUNCTION_FIELD_VARIADIC);
+ 	rz_key_parser_add(ctx.parser, "bbs", FUNCTION_FIELD_BBS);
+diff --git a/librz/core/canalysis.c b/librz/core/canalysis.c
+index cdd01fa..284688a 100644
+--- a/librz/core/canalysis.c
++++ b/librz/core/canalysis.c
+@@ -880,9 +880,13 @@ static int core_analysis_fcn(RzCore *core, ut64 at, ut64 from, int reftype, int
+ 			goto error;
+ 		}
+ 		if (rz_interrupt_is_breaked(core->intr)) {
+-			break;
++			goto stopped;
+ 		}
+ 		fcnlen = rz_analysis_fcn(core->analysis, fcn, at + delta, aopt->bb_max_size, reftype);
++		// only a stop that the walk has seen, so without asking again
++		if (core->intr->is_breaked) {
++			goto stopped;
++		}
+ 		at = fcn->addr; // potentially shifted by nopskip
+ 		if (aopt->searchstringrefs) {
+ 			rz_analysis_set_stringrefs(core, fcn);
+@@ -981,6 +985,7 @@ static int core_analysis_fcn(RzCore *core, ut64 at, ut64 from, int reftype, int
+ 			if (!rz_analysis_analyze_fcn_refs(core, fcn, depth)) {
+ 				goto error;
+ 			}
++			fcn->stopped = core->intr->is_breaked;
+ 		}
+ 	} while (fcnlen != RZ_ANALYSIS_RET_END);
+ 	rz_analysis_le_addr_pair_reset(core->analysis);
+@@ -994,6 +999,15 @@ static int core_analysis_fcn(RzCore *core, ut64 at, ut64 from, int reftype, int
+ 	rz_analysis_hint_free(hint);
+ 	return true;
+ 
++stopped:
++	// a part of a function would stay a part, no later analysis walks it again.
++	rz_analysis_le_addr_pair_reset(core->analysis);
++	if (!rz_analysis_function_delete(fcn)) {
++		rz_analysis_function_free(fcn);
++	}
++	rz_analysis_hint_free(hint);
++	return false;
++
+ error:
+ 	rz_analysis_le_addr_pair_reset(core->analysis);
+ 	// ugly hack to free fcn
+@@ -1430,7 +1444,7 @@ static bool is_skippable_addr(RzCore *core, ut64 addr) {
+ 		return false;
+ 	}
+ 	if (fcn->addr == addr) {
+-		return true;
++		return !fcn->stopped;
+ 	}
+ 	const RzList *flags = rz_flag_get_list(core->flags, addr);
+ 	return !(flags && rz_list_find(flags, fcn, find_sym_flag, NULL));
+@@ -1499,6 +1513,11 @@ RZ_API int rz_core_analysis_fcn(RzCore *core, ut64 at, ut64 from, int reftype, i
+ 			if (reftype == RZ_ANALYSIS_XREF_TYPE_CALL && fcn->type == RZ_ANALYSIS_FCN_TYPE_LOC) {
+ 				function_rename(core->flags, fcn);
+ 			}
++			if (fcn->stopped) {
++				fcn->stopped = false;
++				rz_analysis_analyze_fcn_refs(core, fcn, depth - 1);
++				fcn->stopped = core->intr->is_breaked;
++			}
+ 
+ 			return 0; // already analyzed function
+ 		}
+diff --git a/librz/core/cesil.c b/librz/core/cesil.c
+index 7d7b8fe..30c8645 100644
+--- a/librz/core/cesil.c
++++ b/librz/core/cesil.c
+@@ -1155,9 +1155,6 @@ static inline bool get_next_i(IterCtx *ctx, size_t *next_i) {
+ 				} while (!bbit && !rz_list_empty(ctx->path));
+ 			}
+ 			if (!bbit) {
+-				rz_list_free(ctx->path);
+-				rz_list_free(ctx->switch_path);
+-				rz_list_free(ctx->bbl);
+ 				return false;
+ 			}
+ 			ctx->cur_bb = rz_list_val(bbit);
+@@ -1266,8 +1263,10 @@ RZ_API void rz_core_analysis_esil(RzCore *core, ut64 addr, ut64 size, RZ_NULLABL
+ 
+ 	IterCtx ictx = { core, start, end, fcn, NULL };
+ 	size_t i = 0;
++	bool stopped = false;
+ 	do {
+ 		if (estate->analysis_stop || rz_interrupt_is_breaked(core->intr)) {
++			stopped = true;
+ 			break;
+ 		}
+ 		size_t i_old = i;
+@@ -1530,6 +1529,15 @@ RZ_API void rz_core_analysis_esil(RzCore *core, ut64 addr, ut64 size, RZ_NULLABL
+ 		}
+ 	} while (get_next_i(&ictx, &i));
+ #undef CHECKREF
++	// after a stop the registers of each block before the current one are still there
++	if (stopped && ictx.path) {
++		for (ut32 left = rz_list_length(ictx.path); left > 1; left--) {
++			rz_reg_arena_pop(rreg);
++		}
++	}
++	rz_list_free(ictx.path);
++	rz_list_free(ictx.switch_path);
++	rz_list_free(ictx.bbl);
+ 	esil->cb.hook_mem_read = NULL;
+ 	esil->cb.hook_mem_write = NULL;
+ 	esil->cb.hook_reg_write = NULL;
+diff --git a/librz/include/rz_analysis.h b/librz/include/rz_analysis.h
+index 33a1e1a..8a5bcb0 100644
+--- a/librz/include/rz_analysis.h
++++ b/librz/include/rz_analysis.h
+@@ -176,6 +176,7 @@ typedef struct rz_analysis_function_t {
+ 	bool is_noreturn : 1; // true if function does not return
+ 	bool manual_name : 1; ///< named by the user, later passes keep the name
+ 	bool manual_type : 1; ///< signature set by the user, later passes keep the parameters
++	bool stopped : 1; ///< an analysis stopped before it followed all calls, the next one goes on
+ 	int argnum; // number of arguments;
+ 	RzPVector /*<RzAnalysisBlock *>*/ *bbs;
+ 	RzAnalysisFcnMeta meta;

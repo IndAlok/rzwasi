@@ -1,0 +1,40 @@
+diff --git a/librz/arch/p/arch_mips_cs.c b/librz/arch/p/arch_mips_cs.c
+index 61bbb407..f5b8c3aa 100644
+--- a/librz/arch/p/arch_mips_cs.c
++++ b/librz/arch/p/arch_mips_cs.c
+@@ -161,7 +161,7 @@ static bool cs_mode_from_cpu(const char *cpu, int bits, bool big_endian, cs_mode
+ 		return_or_add_on_cpu("mips1", CS_MODE_MIPS1, 32);
+ 		return_or_add_on_cpu("mips2", CS_MODE_MIPS2, 32);
+ 		return_or_add_on_cpu("mips16", CS_MODE_MIPS16, 32);
+-		return_or_add_on_cpu("mips32", CS_MODE_MIPS3, 32); // we always map the generic mips32 as mips3 32bits
++		return_or_add_on_cpu("mips32", CS_MODE_MIPS32, 32);
+ 		return_or_add_on_cpu("mips32r2", CS_MODE_MIPS32R2, 32);
+ 		return_or_add_on_cpu("mips32r3", CS_MODE_MIPS32R3, 32);
+ 		return_or_add_on_cpu("mips32r5", CS_MODE_MIPS32R5, 32);
+@@ -170,7 +170,7 @@ static bool cs_mode_from_cpu(const char *cpu, int bits, bool big_endian, cs_mode
+ 		return_or_add_on_cpu("mips4", CS_MODE_MIPS4, 64); // implements mips64
+ 		return_or_add_on_cpu("mips5", CS_MODE_MIPS5, 64); // implements mips64
+ 		return_or_add_on_cpu("mips64", CS_MODE_MIPS64, 64);
+-		return_or_add_on_cpu("mips64r2", CS_MODE_MIPS64, 64); // fallback to mips64
++		return_or_add_on_cpu("mips64r2", CS_MODE_MIPS64R2, 64);
+ 		return_or_add_on_cpu("mips64r3", CS_MODE_MIPS64R3, 64);
+ 		return_or_add_on_cpu("mips64r5", CS_MODE_MIPS64R5, 64);
+ 		return_or_add_on_cpu("mips64r6", CS_MODE_MIPS64R6, 64);
+@@ -182,7 +182,7 @@ static bool cs_mode_from_cpu(const char *cpu, int bits, bool big_endian, cs_mode
+ #undef return_or_add_on_cpu
+ 
+ 		if (_add_mode) {
+-			*mode = _add_mode;
++			*mode = _mode | _add_mode;
+ 			goto success;
+ 		}
+ 
+@@ -219,7 +219,7 @@ static bool cs_mode_from_cpu(const char *cpu, int bits, bool big_endian, cs_mode
+ 		*mode = _mode | CS_MODE_MIPS64;
+ 		break;
+ 	case 32: // generic mips32
+-		*mode = _mode | CS_MODE_MIPS2;
++		*mode = _mode | CS_MODE_MIPS32;
+ 		break;
+ 	case 16: // generic mips16
+ 		*mode = _mode | CS_MODE_MIPS16;

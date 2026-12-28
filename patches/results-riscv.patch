@@ -1,0 +1,286 @@
+diff --git a/librz/arch/isa/riscv/riscv_il.c b/librz/arch/isa/riscv/riscv_il.c
+index a9f55eb..d011961 100644
+--- a/librz/arch/isa/riscv/riscv_il.c
++++ b/librz/arch/isa/riscv/riscv_il.c
+@@ -14,16 +14,6 @@
+ #include <rz_util/rz_assert.h>
+ #include <rz_util/rz_log.h>
+ 
+-static void label_ecall(RzILVM *vm, RzILOpEffect *op) {
+-	RZ_LOG_WARN("RISC-V ecall syscall: ignored");
+-	// stub: syscalls aren't modelled in RzIL
+-}
+-
+-static void label_ebreak(RzILVM *vm, RzILOpEffect *op) {
+-	RZ_LOG_WARN("RISC-V ebreak syscall: ignored");
+-	// stub: syscalls aren't modelled in RzIL
+-}
+-
+ static const RiscvInstructionLifter riscv_lifters[] = {
+ 	/* ---------------------------------- Integer ---------------------------------*/
+ 	// arithmetic, immediate
+@@ -349,9 +339,21 @@ rz_riscv_lift_instr(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, RZ_NONNULL RzAnal
+ 	if (!lifter) {
+ 		return NULL;
+ 	}
++	// c.lui of zero, and with 32 bits c.slli by more than 31, are no instructions for the processor.
++	ut16 half = rz_read_le16(insn->bytes);
++	if ((half & 0xf07f) == 0x6001 || (rz_analysis_get_bits(analysis) == 32 && (half & 0xf003) == 0x1002)) {
++		return NULL;
++	}
+ 	return lifter(analysis, op, insn, current_addr, size);
+ }
+ 
++// the address of the last load-reserved, every bit is set when there is none. no register shows it.
++static void no_reservation(RzAnalysisILVM *vm, RzReg *reg) {
++	ut32 bits = rz_bv_len(vm->vm->pc);
++	rz_il_vm_create_global_var(vm->vm, "reservation", rz_il_sort_pure_bv(bits));
++	rz_il_vm_set_global_var(vm->vm, "reservation", rz_il_value_new_bitv(rz_bv_new_minus_one(bits)));
++}
++
+ RZ_IPI RzAnalysisILConfig *rz_riscv_il_config(RZ_NONNULL RzAnalysis *analysis) {
+ 	rz_return_val_if_fail(analysis, NULL);
+ 
+@@ -359,13 +361,12 @@ RZ_IPI RzAnalysisILConfig *rz_riscv_il_config(RZ_NONNULL RzAnalysis *analysis) {
+ 	// skip "zero" (x0): hardwired, not bound as an IL global
+ 	conf->reg_bindings = riscv_reg_names + 1;
+ 
+-	RzILEffectLabel *ecall_label = rz_il_effect_label_new("ecall", EFFECT_LABEL_SYSCALL);
+-	ecall_label->hook = label_ecall;
+-	rz_analysis_il_config_add_label(conf, ecall_label);
+-
+-	RzILEffectLabel *ebreak_label = rz_il_effect_label_new("ebreak", EFFECT_LABEL_SYSCALL);
+-	ebreak_label->hook = label_ebreak;
+-	rz_analysis_il_config_add_label(conf, ebreak_label);
++	conf->init_state = rz_analysis_il_init_state_new();
++	if (!conf->init_state) {
++		rz_analysis_il_config_free(conf);
++		return NULL;
++	}
++	conf->init_state->cb = no_reservation;
+ 
+ 	return conf;
+ }
+diff --git a/librz/arch/isa/riscv/riscv_il_a.c b/librz/arch/isa/riscv/riscv_il_a.c
+index d63593d..ee489e6 100644
+--- a/librz/arch/isa/riscv/riscv_il_a.c
++++ b/librz/arch/isa/riscv/riscv_il_a.c
+@@ -48,17 +48,10 @@
+ //     instruction with no extra fence or barrier logic.
+ //
+ //   Load-Reserved / Store-Conditional reservations
+-//     RzIL has no native reservation primitive, so reservations are approximated rather
+-//     than modelled architecturally.  Under the strictly sequential assumptions above,
+-//     well-formed compiler-style LR/SC loops cannot suffer external invalidation from
+-//     another hart, DMA engine, interrupt handler, memory-mapped I/O side-effect, etc.
+-//     Therefore lr.* is implemented as a plain load and sc.* as an unconditional store
+-//     that reports success (rd = 0).
+-//
+-//     This is intentionally not fully faithful for reservation edge cases: standalone
+-//     SC instructions, repeated SC instructions after one LR, SC instructions targeting
+-//     a different reservation, or tests that deliberately expect SC failure will not be
+-//     distinguished here.
++//     the global "reservation" keeps the address of the last LR, every bit is set when there
++//     is none.  SC stores and reports success (rd = 0) when it names the same address,
++//     otherwise it stores nothing and reports a failure (rd = 1).  it ends the reservation in
++//     both cases.  nothing outside of the program can end one, see above.
+ //
+ //   AMO read-modify-write atomicity
+ //     Is trivially preserved.  There is no window in which another execution flow could observe
+@@ -70,30 +63,40 @@
+ // delivery modelled between individual instructions, or speculative / out-of-order execution
+ // — this file MUST be revisited.
+ 
+-// Load-Reserved: plain load as in riscv_il_integer.h; reservation is not modelled
++// atomic accesses need a multiple of their size as address.
++#define WHEN_ALIGNED(bytes, addr, eff) \
++	BRANCH(IS_ZERO(LOGAND(DUP(addr), UN(analysis->bits, (bytes) - 1))), eff, GOTO("unaligned"))
++
++// Load-Reserved
++#define LR(bytes, value) \
++	WHEN_ALIGNED(bytes, addr, SEQ3(SETL("_a", addr), SETG("reservation", VARL("_a")), riscv_il_set_reg(rd, value)))
++
+ // The load is bound to a local because SIGNED duplicates its operand, which would read memory twice.
+-DEFINE_LIFTER(lr_w, DECODE_RD_MEM,
+-	analysis->bits == 32 ? LOADW(32, addr) : LET("_v32", LOADW(32, addr), SIGNED(analysis->bits, VARLP("_v32"))))
++DEFINE_LIFTER_WITH_EFFECT(lr_w, DECODE_RD_MEM,
++	LR(4, analysis->bits == 32 ? LOADW(32, VARL("_a")) : LET("_v32", LOADW(32, VARL("_a")), SIGNED(analysis->bits, VARLP("_v32")))))
+ DEFINE_ALIAS_LIFTER(lr_w_aq, lr_w)
+ DEFINE_ALIAS_LIFTER(lr_w_rl, lr_w)
+ DEFINE_ALIAS_LIFTER(lr_w_aqrl, lr_w)
+ 
+-DEFINE_LIFTER(lr_d, DECODE_RD_MEM_64, LOADW(64, addr))
++DEFINE_LIFTER_WITH_EFFECT(lr_d, DECODE_RD_MEM_64, LR(8, LOADW(64, VARL("_a"))))
+ DEFINE_ALIAS_LIFTER(lr_d_aq, lr_d)
+ DEFINE_ALIAS_LIFTER(lr_d_rl, lr_d)
+ DEFINE_ALIAS_LIFTER(lr_d_aqrl, lr_d)
+ 
+-// Store-Conditional: unconditional store as in riscv_il_integer.h, rd = 0 (always succeeds; see sequential assumption above)
+-DEFINE_LIFTER_WITH_PRE_EFFECT(sc_w, DECODE_RD_MEM_RS,
+-	STOREW(addr, CAST(32, IL_FALSE, rs2)),
+-	UN(analysis->bits, 0))
++// Store-Conditional
++#define SC(bytes, value) \
++	WHEN_ALIGNED(bytes, addr, SEQ4( \
++		SETL("_reserved", EQ(VARG("reservation"), DUP(addr))), \
++		SETG("reservation", SN(analysis->bits, -1)), \
++		BRANCH(VARL("_reserved"), STOREW(addr, value), NOP()), \
++		riscv_il_set_reg(rd, ITE(VARL("_reserved"), UN(analysis->bits, 0), UN(analysis->bits, 1)))))
++
++DEFINE_LIFTER_WITH_EFFECT(sc_w, DECODE_RD_MEM_RS, SC(4, CAST(32, IL_FALSE, rs2)))
+ DEFINE_ALIAS_LIFTER(sc_w_aq, sc_w)
+ DEFINE_ALIAS_LIFTER(sc_w_rl, sc_w)
+ DEFINE_ALIAS_LIFTER(sc_w_aqrl, sc_w)
+ 
+-DEFINE_LIFTER_WITH_PRE_EFFECT(sc_d, DECODE_RD_MEM_RS_64,
+-	STOREW(addr, rs2),
+-	UN(analysis->bits, 0))
++DEFINE_LIFTER_WITH_EFFECT(sc_d, DECODE_RD_MEM_RS_64, SC(8, rs2))
+ DEFINE_ALIAS_LIFTER(sc_d_aq, sc_d)
+ DEFINE_ALIAS_LIFTER(sc_d_rl, sc_d)
+ DEFINE_ALIAS_LIFTER(sc_d_aqrl, sc_d)
+@@ -101,22 +104,22 @@ DEFINE_ALIAS_LIFTER(sc_d_aqrl, sc_d)
+ // AMO .w helper: atomically read-modify-write 32-bit memory, return old value sign-extended to XLEN.
+ // new32 may reference VARL("_v32") (old 32-bit mem val) and VARL("_r32") (rs2 lower 32 bits).
+ #define AMO_W(rd, addr, rs2, new32) \
+-	SEQ5( \
++	WHEN_ALIGNED(4, addr, SEQ5( \
+ 		SETL("_a", (addr)), \
+ 		SETL("_v32", LOADW(32, VARL("_a"))), \
+ 		SETL("_r32", CAST(32, IL_FALSE, (rs2))), \
+ 		STOREW(VARL("_a"), (new32)), \
+-		riscv_il_set_reg((rd), SIGNED(analysis->bits, VARL("_v32"))))
++		riscv_il_set_reg((rd), SIGNED(analysis->bits, VARL("_v32")))))
+ 
+ // AMO .d helper: atomically read-modify-write 64-bit memory, return old value in rd.
+ // new64 may reference VARL("_v") (old 64-bit mem val) and VARL("_r") (rs2).
+ #define AMO_D(rd, addr, rs2, new64) \
+-	SEQ5( \
++	WHEN_ALIGNED(8, addr, SEQ5( \
+ 		SETL("_a", (addr)), \
+ 		SETL("_v", LOADW(64, VARL("_a"))), \
+ 		SETL("_r", (rs2)), \
+ 		STOREW(VARL("_a"), (new64)), \
+-		riscv_il_set_reg((rd), VARL("_v")))
++		riscv_il_set_reg((rd), VARL("_v"))))
+ 
+ // AMO swap: mem = rs2, rd = old_mem
+ DEFINE_LIFTER_WITH_EFFECT(amoswap_w, DECODE_RD_MEM_RS, AMO_W(rd, addr, rs2, VARL("_r32")))
+@@ -227,6 +230,9 @@ DEFINE_ALIAS_LIFTER(amomaxu_d_aqrl, amomaxu_d)
+ #undef DECODE_RD_MEM_RS
+ #undef DECODE_RD_MEM_64
+ #undef DECODE_RD_MEM_RS_64
++#undef WHEN_ALIGNED
++#undef LR
++#undef SC
+ #undef AMO_W
+ #undef AMO_D
+ 
+diff --git a/librz/arch/isa/riscv/riscv_il_base.h b/librz/arch/isa/riscv/riscv_il_base.h
+index 5436ed5..0f4c033 100644
+--- a/librz/arch/isa/riscv/riscv_il_base.h
++++ b/librz/arch/isa/riscv/riscv_il_base.h
+@@ -44,16 +44,6 @@ static inline RzILOpEffect *riscv_il_set_reg(uint32_t reg, RZ_OWN RZ_NONNULL RzI
+ 			jmp_effect); \
+ 	}
+ 
+-// pre_effect, then rd = result (e.g. store-conditional: store first, then write success flag)
+-#define DEFINE_LIFTER_WITH_PRE_EFFECT(name, decoder, pre_effect, result) \
+-	RzILOpEffect *rz_riscv_lift_##name(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, \
+-		RZ_NONNULL RzAnalysisOp *op, RZ_NONNULL cs_insn *insn, ut64 current_addr, size_t size) { \
+-		decoder(analysis, insn); \
+-		return SEQ2( \
+-			pre_effect, \
+-			riscv_il_set_reg(rd, result)); \
+-	}
+-
+ #define DEFINE_LIFTER_WITH_EFFECT(name, decoder, effect) \
+ 	RzILOpEffect *rz_riscv_lift_##name(RZ_BORROW RZ_NONNULL RzAnalysis *analysis, \
+ 		RZ_NONNULL RzAnalysisOp *op, RZ_NONNULL cs_insn *insn, ut64 current_addr, size_t size) { \
+diff --git a/librz/arch/isa/riscv/riscv_il_fd_common.c b/librz/arch/isa/riscv/riscv_il_fd_common.c
+index d1846dd..6a26026 100644
+--- a/librz/arch/isa/riscv/riscv_il_fd_common.c
++++ b/librz/arch/isa/riscv/riscv_il_fd_common.c
+@@ -228,7 +228,8 @@ static RZ_INLINE RzILOpEffect *fd_update_fflags(const char *fcsr_name, const cha
+ /**
+  * Maps the architectural fcsr.frm encoding to RzFloatRMode at IL run time.
+  * The lift-time mapping of fd_rounding_mode is packed into one constant of
+- * 4-bit entries indexed by frm; reserved frm values 5-7 fall back to RNE.
++ * 4-bit entries indexed by frm; fd_with_dynamic_rounding stops at the reserved
++ * values 5-7, where the processor has no such instruction.
+  * Dynamic RzIL rounding modes are represented by 32-bit bitvectors.
+  */
+ static RZ_INLINE RzILOpBitVector *fd_dynamic_rounding_mode(const char *fcsr_name) {
+@@ -243,9 +244,12 @@ static RZ_INLINE RzILOpBitVector *fd_dynamic_rounding_mode(const char *fcsr_name
+ 	return EXTRACT32(UN(32, table), SHIFTL0(frm, UN(32, 2)), UN(32, 4));
+ }
+ 
+-static RZ_INLINE RzILOpEffect *fd_set_dynamic_rounding_mode(const char *rounding_mode_name,
+-	const char *fcsr_name) {
+-	return SETL(rounding_mode_name, fd_dynamic_rounding_mode(fcsr_name));
++/** binds the fcsr.frm mode to _rmode, which \p effect is expected to use. */
++static RZ_INLINE RzILOpEffect *fd_with_dynamic_rounding(RzILOpEffect *effect) {
++	RzILOpBitVector *frm = EXTRACT32(VARG("fcsr"), UN(32, 5), UN(32, 3));
++	return BRANCH(ULE(frm, UN(32, RISCV_RM_RMM - RISCV_RM_RNE)),
++		SEQ2(SETL("_rmode", fd_dynamic_rounding_mode("fcsr")), effect),
++		GOTO("rounding"));
+ }
+ 
+ static RZ_INLINE RzILOpFloat *fd_binary_result(FDBinaryOperation operation,
+@@ -278,8 +282,7 @@ static RZ_INLINE RzILOpFloat *fd_dynamic_binary_result(FDBinaryOperation operati
+ 
+ /**
+  * Binds a rounded result to _r, writes it (NaNs canonicalized) to frd, and
+- * accumulates its exceptions into fflags. Dynamic rounding first binds the fcsr.frm mode to _rmode, which the result
+- * expression is expected to use.
++ * accumulates its exceptions into fflags.
+  */
+ static RZ_INLINE RzILOpEffect *fd_commit_rounded_result(RzFloatFormat format,
+ 	uint32_t frd, bool dynamic, RzILOpFloat *result) {
+@@ -287,7 +290,7 @@ static RZ_INLINE RzILOpEffect *fd_commit_rounded_result(RzFloatFormat format,
+ 		SETL("_r", result),
+ 		fd_set_reg_canonical(format, frd, VARL("_r")),
+ 		fd_update_fflags("fcsr", "_r"));
+-	return dynamic ? SEQ2(fd_set_dynamic_rounding_mode("_rmode", "fcsr"), effect) : effect;
++	return dynamic ? fd_with_dynamic_rounding(effect) : effect;
+ }
+ 
+ static RZ_INLINE RzILOpEffect *fd_lift_load(RzFloatFormat format,
+@@ -505,7 +508,7 @@ static RZ_INLINE RzILOpEffect *fd_lift_fcvt_int(RzFloatFormat format,
+ 		SETL("_int", ITE(VARL("_nv"), saturated, converted)),
+ 		riscv_il_set_reg(rd, result),
+ 		SETG("fcsr", LOGOR(VARG("fcsr"), ITE(VARL("_nv"), UN(32, 0x10), ITE(FNE(VARL("_rounded"), VARL("_f")), UN(32, 0x01), UN(32, 0))))));
+-	return dynamic ? SEQ2(fd_set_dynamic_rounding_mode("_rmode", "fcsr"), effect) : effect;
++	return dynamic ? fd_with_dynamic_rounding(effect) : effect;
+ }
+ 
+ static RZ_INLINE RzILOpEffect *fd_lift_fcvt_from_int(RzFloatFormat format,
+diff --git a/librz/arch/isa/riscv/riscv_il_integer.c b/librz/arch/isa/riscv/riscv_il_integer.c
+index fefcf37..3d34566 100644
+--- a/librz/arch/isa/riscv/riscv_il_integer.c
++++ b/librz/arch/isa/riscv/riscv_il_integer.c
+@@ -102,8 +102,8 @@ DEFINE_LIFTER(sraiw, DECODE_RD_RS_IMM_TRUNCATE32, SIGNED(rz_analysis_get_bits(an
+ // RV64I: load word unsigned (zero-extend 32-bit load to XLEN)
+ DEFINE_LIFTER(lwu, DECODE_RD_RS_IMM_MEM, UNSIGNED(rz_analysis_get_bits(analysis), LOADW(32, ADD(rs, imm))))
+ 
+-// System: environment call / breakpoint (trap to OS / debugger)
+-DEFINE_LIFTER_WITH_EFFECT(ecall, DECODE_NONE, GOTO("ecall"))
+-DEFINE_LIFTER_WITH_EFFECT(ebreak, DECODE_NONE, GOTO("ebreak"))
++// system: environment call / breakpoint. nothing here answers them, so the machine stops
++DEFINE_LIFTER_WITH_EFFECT(ecall, DECODE_NONE, GOTO("syscall"))
++DEFINE_LIFTER_WITH_EFFECT(ebreak, DECODE_NONE, GOTO("breakpoint"))
+ 
+ #include <rz_il/rz_il_opbuilder_end.h>
+diff --git a/librz/core/cmd/cmd_analysis.c b/librz/core/cmd/cmd_analysis.c
+index 0ab44ab..9e159e0 100644
+--- a/librz/core/cmd/cmd_analysis.c
++++ b/librz/core/cmd/cmd_analysis.c
+@@ -4588,7 +4588,7 @@ RZ_IPI RzCmdStatus rz_analysis_function_analyze_args_handler(RzCore *core, int a
+ 
+ /* the processors whose instructions were compared with the processor itself or with an emulator */
+ static bool il_results_compared(const char *arch, int bits) {
+-	static const char *const names[] = { "x86", "arm", "mips", "ppc", "msp430", "6502" };
++	static const char *const names[] = { "x86", "arm", "mips", "ppc", "riscv", "msp430", "6502" };
+ 	for (size_t i = 0; i < RZ_ARRAY_SIZE(names); i++) {
+ 		if (RZ_STR_EQ(arch, names[i])) {
+ 			return i || bits != 16;

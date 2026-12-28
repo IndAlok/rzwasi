@@ -1,0 +1,47 @@
+diff --git a/librz/arch/p/analysis/analysis_riscv_cs.c b/librz/arch/p/analysis/analysis_riscv_cs.c
+index 19c2c83e..b227ec37 100644
+--- a/librz/arch/p/analysis/analysis_riscv_cs.c
++++ b/librz/arch/p/analysis/analysis_riscv_cs.c
+@@ -106,6 +106,20 @@ static bool jalr_base_is_zero(cs_insn *insn) {
+ 	return riscv_reg_id(insn, 1) == RISCV_REG_X0;
+ }
+ 
++// call and tail are auipc and jalr with the same register, next to each other.
++static bool jalr_base_from_auipc(RzAnalysis *a, ut64 addr, cs_insn *insn, ut64 *base) {
++	ut8 before[4];
++	if (addr < sizeof(before) || !a->iob.read_at || !a->iob.read_at(a->iob.io, addr - sizeof(before), before, sizeof(before))) {
++		return false;
++	}
++	const ut32 auipc = rz_read_le32(before);
++	if ((auipc & 0x7f) != 0x17 || ((auipc >> 7) & 0x1f) != ((rz_read_le32(insn->bytes) >> 15) & 0x1f)) {
++		return false;
++	}
++	*base = addr - sizeof(before) + (st64)(st32)(auipc & 0xfffff000);
++	return true;
++}
++
+ static st64 find_hint_immediate(cs_insn *insn) {
+ 	switch (insn->id) {
+ 	case RISCV_INS_LUI:
+@@ -954,7 +968,8 @@ int analyze_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8 *buf
+ 		// no fallthrough
+ 		op->fail = UINT64_MAX;
+ 		// special case: known base register, namely the always-0 register
+-		bool is_known_base = jalr_base_is_zero(insn);
++		ut64 base = 0;
++		bool is_known_base = jalr_base_is_zero(insn) || jalr_base_from_auipc(analysis, addr, insn, &base);
+ 
+ 		if (group_exists_in(insn->detail->groups, insn->detail->groups_count, RISCV_GRP_CALL)) {
+ 			op->type = is_known_base ? RZ_ANALYSIS_OP_TYPE_CALL : RZ_ANALYSIS_OP_TYPE_RCALL;
+@@ -962,7 +977,10 @@ int analyze_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, const ut8 *buf
+ 			op->type = is_known_base ? RZ_ANALYSIS_OP_TYPE_JMP : RZ_ANALYSIS_OP_TYPE_RJMP;
+ 		}
+ 		if (is_known_base) {
+-			op->jump = find_jump_target(insn);
++			op->jump = base + find_jump_target(insn);
++			if (analysis->bits == 32) {
++				op->jump &= UT32_MAX;
++			}
+ 		}
+ 		break;
+ 

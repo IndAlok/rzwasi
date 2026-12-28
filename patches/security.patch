@@ -1,0 +1,137 @@
+what the upstream fixes of the 0.9.1 advisories leave open: a name in an elf note or a program database without an end, and cp removes its target before it knows that the source can be read
+
+diff --git a/librz/bin/format/elf/elf_notes.c b/librz/bin/format/elf/elf_notes.c
+index f999176..f485a8f 100644
+--- a/librz/bin/format/elf/elf_notes.c
++++ b/librz/bin/format/elf/elf_notes.c
+@@ -326,7 +326,7 @@ static bool parse_note_file(ELFOBJ *bin, RzVector /*<RzBinElfNote>*/ *notes, Elf
+ 			return false;
+ 		}
+ 
+-		char *name = rz_buf_get_nstring(bin->b, offset + strings_offset, note_segment_header->n_descsz, false);
++		char *name = rz_buf_get_nstring(bin->b, offset + strings_offset, note_segment_header->n_descsz, true);
+ 		if (!name) {
+ 			return false;
+ 		}
+diff --git a/librz/bin/pdb/pdb.h b/librz/bin/pdb/pdb.h
+index 28aaa73..1977004 100644
+--- a/librz/bin/pdb/pdb.h
++++ b/librz/bin/pdb/pdb.h
+@@ -56,9 +56,15 @@ static inline bool buf_read_u8_pascal_string(RzBuffer *b, char **result) {
+ 	if (!rz_buf_read8(b, &length)) {
+ 		return false;
+ 	}
+-	const size_t size = 1 + (size_t)length;
+-	*result = rz_buf_get_nstring(b, rz_buf_tell(b), size, false);
+-	return *result != NULL;
++	*result = RZ_NEWS0(char, (size_t)length + 1);
++	if (!*result) {
++		return false;
++	}
++	if (rz_buf_read(b, (ut8 *)*result, length) != length) {
++		RZ_FREE(*result);
++		return false;
++	}
++	return true;
+ }
+ 
+ static inline bool buf_align(RzBuffer *b, ut64 alignment) {
+diff --git a/librz/util/file.c b/librz/util/file.c
+index f27973b..b17c5e7 100644
+--- a/librz/util/file.c
++++ b/librz/util/file.c
+@@ -1217,6 +1217,10 @@ RZ_API char *rz_file_tmpdir(void) {
+ RZ_API bool rz_file_copy(RZ_NONNULL const char *src, RZ_NONNULL const char *dst) {
+ 	rz_return_val_if_fail(src && dst, false);
+ 
++	if (rz_file_is_directory(src)) {
++		RZ_LOG_ERROR("rz_file_copy: '%s' is a directory\n", src);
++		return false;
++	}
+ 	/* TODO: Use NO_CACHE for iOS dyldcache copying */
+ #if HAVE_COPYFILE
+ 	return copyfile(src, dst, 0, COPYFILE_DATA | COPYFILE_XATTR) != -1;
+@@ -1259,22 +1263,32 @@ RZ_API bool rz_file_copy(RZ_NONNULL const char *src, RZ_NONNULL const char *dst)
+ 	free(d);
+ 	return ret;
+ #else
+-	if (rz_file_exists(dst)) {
++	FILE *input = fopen(src, "rb");
++	if (!input) {
++		RZ_LOG_ERROR("rz_file_copy: Failed to open %s\n", src);
++		return false;
++	}
++
++	StructStat source_stat, destination_stat;
++	if (file_stat(dst, &destination_stat) == 0) {
++		if (file_stat(src, &source_stat) == 0 &&
++			source_stat.st_dev == destination_stat.st_dev &&
++			source_stat.st_ino == destination_stat.st_ino) {
++			fclose(input);
++			return false;
++		}
+ 		if (!rz_file_is_regular(dst)) {
+ 			RZ_LOG_ERROR("rz_file_copy: '%s' is not a file\n", dst);
++			fclose(input);
+ 			return false;
+ 		} else if (!rz_file_rm(dst)) {
+ 			RZ_LOG_ERROR("rz_file_copy: cannot remove '%s' before copying\n", dst);
++			fclose(input);
+ 			return false;
+ 		}
+ 	}
+ 
+ 	ut8 buffer[0x100000]; // 1mb
+-	FILE *input = fopen(src, "rb");
+-	if (!input) {
+-		RZ_LOG_ERROR("rz_file_copy: Failed to open %s\n", src);
+-		return false;
+-	}
+ 
+ 	FILE *output = fopen(dst, "wb");
+ 	if (!output) {
+@@ -1283,18 +1297,17 @@ RZ_API bool rz_file_copy(RZ_NONNULL const char *src, RZ_NONNULL const char *dst)
+ 		return false;
+ 	}
+ 
+-	ssize_t n_bytes = 0;
+-	do {
+-		n_bytes = fread(buffer, 1, sizeof(buffer), input);
+-		if (n_bytes < 1) {
++	bool copied = true;
++	size_t n_bytes;
++	while ((n_bytes = fread(buffer, 1, sizeof(buffer), input)) > 0) {
++		if (fwrite(buffer, 1, n_bytes, output) != n_bytes) {
++			copied = false;
+ 			break;
+ 		}
+-		fwrite(buffer, 1, n_bytes, output);
+-	} while (n_bytes == sizeof(buffer));
+-
++	}
++	copied = copied && !ferror(input);
+ 	fclose(input);
+-	fclose(output);
+-	return true;
++	return fclose(output) == 0 && copied;
+ #endif
+ }
+ 
+@@ -1309,6 +1322,9 @@ RZ_API bool rz_file_copy(RZ_NONNULL const char *src, RZ_NONNULL const char *dst)
+ RZ_API bool rz_file_move(RZ_NONNULL const char *src, RZ_NONNULL const char *dst) {
+ 	rz_return_val_if_fail(src && dst, false);
+ 
++#ifdef __EMSCRIPTEN__
++	return rename(src, dst) == 0;
++#else
+ 	if (!rz_file_is_regular(src)) {
+ 		RZ_LOG_ERROR("rz_file_move: '%s' is not a file\n", src);
+ 		return false;
+@@ -1332,6 +1348,7 @@ RZ_API bool rz_file_move(RZ_NONNULL const char *src, RZ_NONNULL const char *dst)
+ 	}
+ 
+ 	return true;
++#endif
+ }
+ 
+ static void recursive_search_glob(const char *path, const char *glob, RzList /*<char *>*/ *list, int depth) {

@@ -1,0 +1,68 @@
+diff --git a/librz/arch/var.c b/librz/arch/var.c
+index 7071734..1febbaa 100644
+--- a/librz/arch/var.c
++++ b/librz/arch/var.c
+@@ -1595,6 +1595,19 @@ RZ_API void rz_analysis_fcn_rargs_fini(RZ_NULLABLE RzAnalysisFcnRegArgs *rargs)
+ 	RZ_FREE(rargs->fname);
+ }
+ 
++/**
++ * \brief bytes of an argument in the register \p regname.
++ *
++ * the register says it: a thumb function has 16 bits, its registers have 32.
++ */
++static int reg_arg_size(RzAnalysisFunction *fcn, const char *regname) {
++	const RzAnalysis *analysis = fcn->analysis;
++	const RzRegItem *ri = rz_reg_get(analysis->reg, regname, -1);
++	const bool plain = ri && ri->size >= 8 && ri->size <= 64 && !(ri->size & (ri->size - 1));
++	const int bits = plain ? ri->size : fcn->bits;
++	return (bits ? bits : analysis->bits) / 8;
++}
++
+ RZ_API void rz_analysis_extract_rarg(RzAnalysis *analysis, RzAnalysisOp *op, RzAnalysisFunction *fcn, const RzAnalysisFcnRegArgs *rargs, int *reg_set, int *count) {
+ 	rz_return_if_fail(analysis && op && fcn && rargs);
+ 	const int max_count = rargs->max_count;
+@@ -1603,7 +1616,6 @@ RZ_API void rz_analysis_extract_rarg(RzAnalysis *analysis, RzAnalysisOp *op, RzA
+ 	}
+ 	int i;
+ 	const char *fname = rargs->fname;
+-	const int size = (fcn->bits ? fcn->bits : analysis->bits) / 8;
+ 
+ 	if (is_op_call(op)) {
+ 		RzList *callee_rargs_l = NULL;
+@@ -1673,7 +1685,7 @@ RZ_API void rz_analysis_extract_rarg(RzAnalysis *analysis, RzAnalysisOp *op, RzA
+ 			}
+ 			RzAnalysisVarStorage stor;
+ 			rz_analysis_var_storage_init_reg(&stor, regname);
+-			add_detected_var(fcn, &stor, type, size, vname);
++			add_detected_var(fcn, &stor, type, reg_arg_size(fcn, stor.reg), vname);
+ 			(*count)++;
+ 			free(name);
+ 		}
+@@ -1709,7 +1721,7 @@ RZ_API void rz_analysis_extract_rarg(RzAnalysis *analysis, RzAnalysisOp *op, RzA
+ 			}
+ 			RzAnalysisVarStorage stor;
+ 			rz_analysis_var_storage_init_reg(&stor, regname);
+-			var = add_detected_var(fcn, &stor, type, size, vname);
++			var = add_detected_var(fcn, &stor, type, reg_arg_size(fcn, stor.reg), vname);
+ 			free(name);
+ 			(*count)++;
+ 		} else {
+@@ -1734,7 +1746,7 @@ RZ_API void rz_analysis_extract_rarg(RzAnalysis *analysis, RzAnalysisOp *op, RzA
+ 			char *vname = rz_str_dup("self");
+ 			RzAnalysisVarStorage stor;
+ 			rz_analysis_var_storage_init_reg(&stor, selfreg);
+-			RzAnalysisVar *newvar = add_detected_var(fcn, &stor, NULL, size, vname);
++			RzAnalysisVar *newvar = add_detected_var(fcn, &stor, NULL, reg_arg_size(fcn, stor.reg), vname);
+ 			if (newvar) {
+ 				rz_analysis_var_set_access(newvar, selfreg, op->addr, RZ_ANALYSIS_VAR_ACCESS_TYPE_READ, 0);
+ 			}
+@@ -1755,7 +1767,7 @@ RZ_API void rz_analysis_extract_rarg(RzAnalysis *analysis, RzAnalysisOp *op, RzA
+ 			char *vname = rz_str_dup("error");
+ 			RzAnalysisVarStorage stor;
+ 			rz_analysis_var_storage_init_reg(&stor, errorreg);
+-			RzAnalysisVar *newvar = add_detected_var(fcn, &stor, NULL, size, vname);
++			RzAnalysisVar *newvar = add_detected_var(fcn, &stor, NULL, reg_arg_size(fcn, stor.reg), vname);
+ 			if (newvar) {
+ 				rz_analysis_var_set_access(newvar, errorreg, op->addr, RZ_ANALYSIS_VAR_ACCESS_TYPE_READ, 0);
+ 			}

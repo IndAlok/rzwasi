@@ -1,6 +1,6 @@
 /**
  * @file rz_emscripten_thread_stubs.h
- * @brief Type stubs for single-threaded WASM builds
+ * @brief type stubs for single-threaded WASM builds
  */
 
 #ifndef RZ_EMSCRIPTEN_THREAD_STUBS_H

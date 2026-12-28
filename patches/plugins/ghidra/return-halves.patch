@@ -1,0 +1,20 @@
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/coreaction.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/coreaction.cc
+index b940b7c..557ff8f 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/coreaction.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/coreaction.cc
+@@ -1877,10 +1877,11 @@ void ActionReturnRecovery::buildReturnOutput(ParamActive *active,PcodeOp *retop,
+   if (newparam.size()<=2)	// Easy zero or one return varnode case
+     data.opSetAllInput(retop,newparam);
+   else if (newparam.size()==3) { // Two piece concatenation case
+-    Varnode *lovn = newparam[1];
+-    Varnode *hivn = newparam[2];
+-    ParamTrial &triallo( active->getTrial(0) );
+-    ParamTrial &trialhi( active->getTrial(1) );
++    const int4 lo = active->isJoinReverse() ? 1 : 0;	// big endian: the first register has the high half
++    Varnode *lovn = newparam[1+lo];
++    Varnode *hivn = newparam[2-lo];
++    ParamTrial &triallo( active->getTrial(lo) );
++    ParamTrial &trialhi( active->getTrial(1-lo) );
+     Address joinaddr = data.getArch()->constructJoinAddress(data.getArch()->translate,
+ 							    trialhi.getAddress(),trialhi.getSize(),
+ 							    triallo.getAddress(),triallo.getSize());

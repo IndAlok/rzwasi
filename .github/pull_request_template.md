@@ -13,7 +13,7 @@
 - [ ] Build script / patch fix
 - [ ] New exported `rzweb_*` session function
 - [ ] Rizin version bump
-- [ ] jsdec / optional component
+- [ ] Plugin
 - [ ] CI / tooling
 - [ ] Documentation
 
@@ -21,7 +21,7 @@
 
 - [ ] `./build.sh` completes locally (emsdk 3.1.50)
 - [ ] Resulting `rizin.js` / `rizin.wasm` loads and runs in RzWeb
-- [ ] New exports are added to `RZWEB_EXPORTED_FUNCTIONS` in `build.sh`
+- [ ] New exports are in `session-abi.json`
 - [ ] Shell scripts pass `shellcheck --severity=error`
 
 ## Notes

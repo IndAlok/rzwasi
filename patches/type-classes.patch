@@ -1,0 +1,157 @@
+diff --git a/librz/arch/dwarf_process.c b/librz/arch/dwarf_process.c
+index 42770244..73a3b2d5 100644
+--- a/librz/arch/dwarf_process.c
++++ b/librz/arch/dwarf_process.c
+@@ -727,7 +727,27 @@ static bool RzBaseType_eq(const RzBaseType *a, const RzBaseType *b) {
+ 	if (a == NULL || b == NULL) {
+ 		return a == NULL && b == NULL;
+ 	}
+-	return a->kind == b->kind && a->attrs == b->attrs && RZ_STR_EQ(a->name, b->name);
++	return a->kind == b->kind && RZ_STR_EQ(a->name, b->name);
++}
++
++static RzTypeTypeclass typeclass_of_encoding(ut64 encoding) {
++	switch (encoding) {
++	case DW_ATE_signed:
++	case DW_ATE_signed_char:
++		return RZ_TYPE_TYPECLASS_INTEGRAL_SIGNED;
++	case DW_ATE_unsigned:
++	case DW_ATE_unsigned_char:
++	case DW_ATE_boolean:
++	case DW_ATE_UTF:
++	case DW_ATE_address:
++		return RZ_TYPE_TYPECLASS_INTEGRAL_UNSIGNED;
++	case DW_ATE_float:
++	case DW_ATE_imaginary_float:
++	case DW_ATE_decimal_float:
++		return RZ_TYPE_TYPECLASS_FLOATING;
++	default:
++		return RZ_TYPE_TYPECLASS_NONE;
++	}
+ }
+ 
+ #define RzBaseType_NEW_CHECKED(x, k) \
+@@ -793,6 +813,9 @@ static RzBaseType *RzBaseType_from_die(DwContext *ctx, const RzBinDwarfDie *die)
+ 		case DW_AT_bit_size:
+ 			btype->size = attr_number(attr, 0);
+ 			break;
++		case DW_AT_encoding:
++			rz_base_type_set_typeclass(btype, typeclass_of_encoding(attr_number(attr, 0)));
++			break;
+ 		case DW_AT_type:
+ 			btype->type = type_parse_from_offset(ctx, rz_bin_dwarf_attr_udata(attr), &btype->size);
+ 			if (!btype->type) {
+diff --git a/librz/arch/omf_process.c b/librz/arch/omf_process.c
+index 5361174a..deae48b0 100644
+--- a/librz/arch/omf_process.c
++++ b/librz/arch/omf_process.c
+@@ -102,10 +102,26 @@ static inline RzType *TYPE_TI(rz_bin_omf166_obj *omf_obj, ut16 ti) {
+ 	return ret;
+ }
+ 
+-static RzBaseType *create_new_primitive_type(const RzTypeDB *typedb, const char *name, ut16 size) {
++// a bit and the words of the assembler have no sign, the names without a size are no numbers.
++static RzTypeTypeclass typeclass_of_final_type(ut16 index, ut16 size) {
++	switch (index) {
++	case 0x42: // char
++	case 0x44: // int
++	case 0x46: // long
++		return RZ_TYPE_TYPECLASS_INTEGRAL_SIGNED;
++	case 0x48: // float
++	case 0x49: // double
++		return RZ_TYPE_TYPECLASS_FLOATING;
++	default:
++		return size ? RZ_TYPE_TYPECLASS_INTEGRAL_UNSIGNED : RZ_TYPE_TYPECLASS_NONE;
++	}
++}
++
++static RzBaseType *create_new_primitive_type(const RzTypeDB *typedb, const char *name, ut16 size, RzTypeTypeclass typeclass) {
+ 	RzBaseType *bt = rz_type_base_type_new(RZ_BASE_TYPE_KIND_ATOMIC);
+ 	bt->name = rz_str_dup(name);
+ 	bt->size = size;
++	rz_base_type_set_typeclass(bt, typeclass);
+ 	const bool result = rz_type_db_save_base_type(typedb, bt);
+ 	if (!result) {
+ 		RZ_LOG_WARN("Not found: `%s`\n", name);
+@@ -127,7 +143,8 @@ static bool types_cb(void *user, const ut64 k, const void *v) {
+ 		create_new_primitive_type(
+ 			omf_obj->typedb,
+ 			type->label,
+-			type->descriptor.final_types.size);
++			type->descriptor.final_types.size,
++			typeclass_of_final_type(type->descriptor.final_types.index, type->descriptor.final_types.size));
+ 	} break;
+ 	case STRUCT_UNION_DESCRIPTOR: {
+ 		RzBaseType *bt = rz_type_base_type_new(
+diff --git a/librz/bin/stabs.c b/librz/bin/stabs.c
+index 5981ddd3..b8407781 100644
+--- a/librz/bin/stabs.c
++++ b/librz/bin/stabs.c
+@@ -408,12 +408,14 @@ static const char *stabs_atomic_name(ut64 size_bits, bool is_signed, bool is_flo
+ 
+ /// Register an atomic base type (unless one with that name already exists) and
+ /// return a fresh identifier referencing it.
+-static RzType *stabs_atomic(StabsTypeParser *tp, const char *name, ut64 size_bits) {
++static RzType *stabs_atomic(StabsTypeParser *tp, const char *name, ut64 size_bits, bool is_signed, bool is_float) {
+ 	if (!rz_type_db_get_base_type(tp->typedb, name)) {
+ 		RzBaseType *bt = rz_type_base_type_new(RZ_BASE_TYPE_KIND_ATOMIC);
+ 		if (bt) {
+ 			bt->name = rz_str_dup(name);
+ 			bt->size = size_bits;
++			rz_base_type_set_typeclass(bt, is_float ? RZ_TYPE_TYPECLASS_FLOATING : is_signed ? RZ_TYPE_TYPECLASS_INTEGRAL_SIGNED
++											: RZ_TYPE_TYPECLASS_INTEGRAL_UNSIGNED);
+ 			bt->type = stabs_ident(name, RZ_TYPE_IDENTIFIER_KIND_UNSPECIFIED);
+ 			rz_type_db_save_base_type(tp->typedb, bt);
+ 		}
+@@ -593,7 +595,7 @@ static RzType *stabs_type_def(StabsTypeParser *tp, const char **pp, ut64 key, co
+ 			ut64 sz = 32;
+ 			bool sg = true, fl = false;
+ 			stabs_parse_range(&p, &sz, &sg, &fl);
+-			t = stabs_atomic(tp, name ? name : stabs_atomic_name(sz, sg, fl), sz);
++			t = stabs_atomic(tp, name ? name : stabs_atomic_name(sz, sg, fl), sz, sg, fl);
+ 			break;
+ 		}
+ 		case '*': {
+diff --git a/librz/core/analysis_tp.c b/librz/core/analysis_tp.c
+index d2fc3906..5c9cf243 100644
+--- a/librz/core/analysis_tp.c
++++ b/librz/core/analysis_tp.c
+@@ -112,11 +112,27 @@ static void var_rename(RzAnalysis *analysis, RzAnalysisVar *v, const char *name,
+ 	rz_analysis_var_rename(v, name, false);
+ }
+ 
++// what debug information says about a variable. before its variables are read, an argument has its type from the signature.
++static bool has_debug_type(RzAnalysis *analysis, RzAnalysisVar *var) {
++	if (var->origin.kind == RZ_ANALYSIS_VAR_ORIGIN_DWARF) {
++		return true;
++	}
++	const RzAnalysisDebugInfo *info = rz_analysis_get_debug_info(analysis);
++	const RzAnalysisDwarfFunction *fcn = info ? ht_up_find(info->function_by_addr, var->fcn->addr, NULL) : NULL;
++	const RzCallable *callable = fcn ? ht_up_find(info->callable_by_offset, fcn->offset, NULL) : NULL;
++	const int i = callable ? rz_analysis_var_get_argnum(var) : -1;
++	if (i < 0 || i >= rz_pvector_len(callable->args)) {
++		return false;
++	}
++	const RzCallableArg *arg = rz_pvector_at(callable->args, i);
++	return arg->type && rz_types_equal(arg->type, var->type);
++}
++
+ static void var_type_set_sign(RzAnalysis *analysis, RzAnalysisVar *var, bool sign) {
+ 	rz_return_if_fail(analysis && var);
+ 	RzTypeDB *typedb = rz_analysis_get_type_db(analysis);
+ 	// Check if it's integral number first
+-	if (!var->manual_type && rz_type_is_integral(typedb, var->type)) {
++	if (!var->manual_type && !has_debug_type(analysis, var) && rz_type_is_integral(typedb, var->type)) {
+ 		rz_type_integral_set_sign(typedb, &var->type, sign);
+ 	}
+ }
+@@ -153,7 +169,8 @@ static void var_type_set(RzAnalysis *analysis, RzAnalysisVar *var, RZ_BORROW RzT
+ 		// default or void (not void* !) type
+ 		return;
+ 	}
+-	if (!rz_type_is_default(typedb, var->type) && !rz_type_is_void_ptr(var->type) && !var_type_can_refine(typedb, var->type, type)) {
++	if (!rz_type_is_default(typedb, var->type) && !rz_type_is_void_ptr(var->type) &&
++		(has_debug_type(analysis, var) || !var_type_can_refine(typedb, var->type, type))) {
+ 		// return since type is already propagated
+ 		// except for "void *", since "void *" => "char *" is possible
+ 		// except for simple types to the more complex types

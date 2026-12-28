@@ -1,0 +1,58 @@
+diff --git a/ghidra/ghidra/Ghidra/Processors/Sparc/data/languages/SparcV9_32.cspec b/ghidra/ghidra/Ghidra/Processors/Sparc/data/languages/SparcV9_32.cspec
+index 78fedad..e6fe3f9 100644
+--- a/ghidra/ghidra/Ghidra/Processors/Sparc/data/languages/SparcV9_32.cspec
++++ b/ghidra/ghidra/Ghidra/Processors/Sparc/data/languages/SparcV9_32.cspec
+@@ -29,7 +29,7 @@
+   <stackpointer register="sp" space="ram"/>
+   <default_proto>
+     <prototype name="__stdcall" extrapop="0" stackshift="0">
+-      <input>
++      <input killedbycall="true">
+ 	    <pentry minsize="4" maxsize="4" storage="hiddenret">
+ 	      <addr offset="64" space="stack"/>
+ 	    </pentry>
+@@ -67,7 +67,7 @@
+ 	  <join storage="general"/>  <!-- join is NOT aligned -->
+ 	</rule>
+       </input>
+-      <output>
++      <output killedbycall="true">
+         <pentry minsize="1" maxsize="4" metatype="float">
+           <register name="fs0"/>
+         </pentry>
+diff --git a/ghidra/ghidra/Ghidra/Processors/Sparc/data/languages/SparcV9_64.cspec b/ghidra/ghidra/Ghidra/Processors/Sparc/data/languages/SparcV9_64.cspec
+index a176a8a..7e55793 100644
+--- a/ghidra/ghidra/Ghidra/Processors/Sparc/data/languages/SparcV9_64.cspec
++++ b/ghidra/ghidra/Ghidra/Processors/Sparc/data/languages/SparcV9_64.cspec
+@@ -29,7 +29,7 @@
+   <stackpointer register="sp" space="ram"/>
+   <default_proto>
+     <prototype name="__stdcall" extrapop="0" stackshift="0">
+-      <input>
++      <input killedbycall="true">
+         <pentry minsize="8" maxsize="8" storage="hiddenret">
+           <addr offset="0x7ef" space="stack"/>  <!-- hidden return storage is pointer in callers area of the stack -->
+         </pentry>
+@@ -93,7 +93,7 @@
+           <consume_extra storage="float"/> <!-- if consume an integer slot, must consume a float slot -->
+         </rule>
+       </input>
+-      <output>
++      <output killedbycall="true">
+         <pentry minsize="4" maxsize="8" metatype="float">
+           <register name="fd0"/>
+         </pentry>
+diff --git a/src/RizinArchitecture.cpp b/src/RizinArchitecture.cpp
+index 38686db..5788eb3 100644
+--- a/src/RizinArchitecture.cpp
++++ b/src/RizinArchitecture.cpp
+@@ -52,7 +52,8 @@ ProtoModel *RizinArchitecture::compilerModelOf(const char *cc)
+ 	RzCoreLock core(getCore());
+ 	const char *first = rz_analysis_cc_exist(core->analysis, cc) && rz_analysis_cc_max_arg(core->analysis, cc) > 0
+ 		? rz_analysis_cc_arg(core->analysis, cc, 0) : nullptr;
+-	if (!first)
++	// rizin's sparc names the arguments as they are behind save, ghidra as the caller leaves them.
++	if (!first || !strcmp(cc, "sparc"))
+ 		return defaultfp;
+ 	const Address addr = registerAddressFromRizinReg(first);
+ 	const RzRegItem *reg = rz_reg_get(rz_analysis_get_reg(core->analysis), first, RZ_REG_TYPE_ANY);

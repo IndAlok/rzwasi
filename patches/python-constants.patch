@@ -1,0 +1,639 @@
+diff --git a/librz/arch/isa/pyc/pyc_dis.c b/librz/arch/isa/pyc/pyc_dis.c
+index 54123b1..a5ed23d 100644
+--- a/librz/arch/isa/pyc/pyc_dis.c
++++ b/librz/arch/isa/pyc/pyc_dis.c
+@@ -34,7 +34,8 @@ int rz_pyc_disasm(RzAsmOp *opstruct, const ut8 *code, RzList /*<pyc_code_object
+ 		RzList *consts = tuple_items(cobj->consts);
+ 		RzList *names = tuple_items(cobj->names);
+ 		RzList *freevars = tuple_items(cobj->freevars);
+-		RzList *cellvars = tuple_items(cobj->cellvars);
++		// since 3.11 the operand counts all variables, before it the cells and then the free ones
++		RzList *cellvars = tuple_items(cobj->localsplusnames ? cobj->localsplusnames : cobj->cellvars);
+ 
+ 		ut8 op = code[i];
+ 		i++;
+@@ -170,7 +171,7 @@ static const char *parse_arg(pyc_opcode_object *op, ut32 oparg, RzList /*<pyc_ob
+ 		if (oparg < rz_list_length(cellvars)) {
+ 			t = (pyc_object *)rz_list_get_n(cellvars, oparg);
+ 		} else if ((oparg - rz_list_length(cellvars)) < rz_list_length(freevars)) {
+-			t = (pyc_object *)rz_list_get_n(freevars, oparg);
++			t = (pyc_object *)rz_list_get_n(freevars, oparg - rz_list_length(cellvars));
+ 		} else {
+ 			arg = rz_str_newf("%u", oparg);
+ 			return arg;
+diff --git a/librz/bin/format/pyc/marshal.c b/librz/bin/format/pyc/marshal.c
+index 352aa6a..ba295fc 100644
+--- a/librz/bin/format/pyc/marshal.c
++++ b/librz/bin/format/pyc/marshal.c
+@@ -14,8 +14,10 @@
+ 		return (ret); \
+ 	}
+ 
++#define NAMES_SIZE_MAX (32 * 1024 * 1024)
++
+ static pyc_object *get_object(RzBinPycObj *pyc, RzBuffer *buffer);
+-static pyc_object *copy_object(pyc_object *object);
++static pyc_object *use_object(pyc_object *object);
+ static void free_object(pyc_object *object);
+ 
+ static ut8 get_ut8(RzBuffer *buffer, bool *error) {
+@@ -74,7 +76,7 @@ static ut64 bytes_left(RzBuffer *buffer) {
+ }
+ 
+ static ut8 *get_bytes(RzBuffer *buffer, ut32 size) {
+-	rz_return_val_if_fail(size < ST32_MAX && buffer, NULL);
++	rz_return_val_if_fail(size <= ST32_MAX && buffer, NULL);
+ 
+ 	if (size > bytes_left(buffer)) {
+ 		return NULL;
+@@ -90,45 +92,29 @@ static ut8 *get_bytes(RzBuffer *buffer, ut32 size) {
+ 	return ret;
+ }
+ 
+-static pyc_object *get_none_object(void) {
+-	pyc_object *ret;
+-
+-	ret = RZ_NEW0(pyc_object);
++static pyc_object *get_named_object(pyc_marshal_type type, const char *name) {
++	pyc_object *ret = RZ_NEW0(pyc_object);
+ 	if (!ret) {
+ 		return NULL;
+ 	}
+-	ret->type = TYPE_NONE;
+-	ret->data = rz_str_dup("None");
++	ret->type = type;
++	ret->data = rz_str_dup(name);
+ 	if (!ret->data) {
+ 		RZ_FREE(ret);
+ 	}
+ 	return ret;
+ }
+ 
++static pyc_object *get_none_object(void) {
++	return get_named_object(TYPE_NONE, "None");
++}
++
+ static pyc_object *get_false_object(void) {
+-	pyc_object *ret = RZ_NEW0(pyc_object);
+-	if (!ret) {
+-		return NULL;
+-	}
+-	ret->type = TYPE_FALSE;
+-	ret->data = rz_str_dup("False");
+-	if (!ret->data) {
+-		RZ_FREE(ret);
+-	}
+-	return ret;
++	return get_named_object(TYPE_FALSE, "False");
+ }
+ 
+ static pyc_object *get_true_object(void) {
+-	pyc_object *ret = RZ_NEW0(pyc_object);
+-	if (!ret) {
+-		return NULL;
+-	}
+-	ret->type = TYPE_TRUE;
+-	ret->data = rz_str_dup("True");
+-	if (!ret->data) {
+-		RZ_FREE(ret);
+-	}
+-	return ret;
++	return get_named_object(TYPE_TRUE, "True");
+ }
+ 
+ static pyc_object *get_int_object(RzBuffer *buffer) {
+@@ -251,7 +237,7 @@ static pyc_object *get_stringref_object(RzBinPycObj *pyc, RzBuffer *buffer) {
+ 	ut32 n = 0;
+ 
+ 	n = get_st32(buffer, &error);
+-	if (n >= rz_list_length(pyc->interned_table)) {
++	if (n >= rz_pvector_len(pyc->interned_table)) {
+ 		RZ_LOG_ERROR("bad marshal data (string ref out of range)\n");
+ 		return NULL;
+ 	}
+@@ -263,7 +249,7 @@ static pyc_object *get_stringref_object(RzBinPycObj *pyc, RzBuffer *buffer) {
+ 		return NULL;
+ 	}
+ 	ret->type = TYPE_STRINGREF;
+-	ret->data = rz_list_get_n(pyc->interned_table, n);
++	ret->data = rz_pvector_at(pyc->interned_table, n);
+ 	if (!ret->data) {
+ 		RZ_FREE(ret);
+ 	}
+@@ -514,13 +500,19 @@ static pyc_object *get_interned_object(RzBinPycObj *pyc, RzBuffer *buffer) {
+ 	ret->type = TYPE_INTERNED;
+ 	ret->data = get_bytes(buffer, n);
+ 	/* add data pointer to interned table */
+-	rz_list_append(pyc->interned_table, ret->data);
++	rz_pvector_push(pyc->interned_table, ret->data);
+ 	if (!ret->data) {
+ 		RZ_FREE(ret);
+ 	}
+ 	return ret;
+ }
+ 
++static void holds(pyc_object *object, const pyc_object *part) {
++	if (part) {
++		object->levels = RZ_MAX(object->levels, part->levels + 1);
++	}
++}
++
+ static pyc_object *get_array_object_generic(RzBinPycObj *pyc, RzBuffer *buffer, ut32 size) {
+ 	pyc_object *tmp = NULL;
+ 	pyc_object *ret = NULL;
+@@ -548,6 +540,7 @@ static pyc_object *get_array_object_generic(RzBinPycObj *pyc, RzBuffer *buffer,
+ 			free(ret);
+ 			return NULL;
+ 		}
++		holds(ret, tmp);
+ 	}
+ 	return ret;
+ }
+@@ -638,6 +631,7 @@ static pyc_object *get_dict_object(RzBinPycObj *pyc, RzBuffer *buffer) {
+ 			free_object(key);
+ 			return NULL;
+ 		}
++		holds(ret, key);
+ 		val = get_object(pyc, buffer);
+ 		if (!val) {
+ 			break;
+@@ -648,6 +642,7 @@ static pyc_object *get_dict_object(RzBinPycObj *pyc, RzBuffer *buffer) {
+ 			free_object(val);
+ 			return NULL;
+ 		}
++		holds(ret, val);
+ 	}
+ 	ret->type = TYPE_DICT;
+ 	return ret;
+@@ -767,171 +762,72 @@ static pyc_object *get_short_ascii_interned_object(RzBinPycObj *pyc, RzBuffer *b
+ 
+ static pyc_object *get_ref_object(RzBinPycObj *pyc, RzBuffer *buffer) {
+ 	bool error = false;
+-	pyc_object *ret;
+-	pyc_object *obj;
+ 	ut32 index;
+ 
+ 	index = get_ut32(buffer, &error);
+ 	if (error) {
+ 		return NULL;
+ 	}
+-	if (index >= rz_list_length(pyc->refs)) {
++	if (index >= rz_pvector_len(pyc->refs)) {
+ 		return NULL;
+ 	}
+-	obj = rz_list_get_n(pyc->refs, index);
+-	if (!obj) {
+-		return NULL;
+-	}
+-	ret = copy_object(obj);
+-	return ret;
++	return use_object(rz_pvector_at(pyc->refs, index));
++}
++
++static void free_code(pyc_code_object *code) {
++	free_object(code->code);
++	free_object(code->consts);
++	free_object(code->names);
++	free_object(code->varnames);
++	free_object(code->freevars);
++	free_object(code->cellvars);
++	free_object(code->filename);
++	free_object(code->name);
++	free_object(code->lnotab);
++	free_object(code->localsplusnames);
++	free_object(code->localspluskinds);
++	free_object(code->qualname);
++	free_object(code->exceptiontable);
++	free(code);
+ }
+ 
+ static void free_object(pyc_object *object) {
+ 	if (!object) {
+ 		return;
+ 	}
++	if (object->others) {
++		object->others--;
++		return;
++	}
+ 	switch (object->type) {
+ 	case TYPE_SMALL_TUPLE:
+ 	case TYPE_TUPLE:
++	case TYPE_LIST:
++	case TYPE_SET:
++	case TYPE_FROZENSET:
++	case TYPE_DICT:
++	case TYPE_SLICE:
+ 		rz_list_free(object->data);
+ 		break;
+-	case TYPE_STRING:
+-	case TYPE_TRUE:
+-	case TYPE_FALSE:
+-	case TYPE_INT:
+-	case TYPE_NONE:
+-	case TYPE_NULL:
+-	case TYPE_ASCII_INTERNED:
+-	case TYPE_SHORT_ASCII:
+-	case TYPE_ASCII:
+-	case TYPE_SHORT_ASCII_INTERNED:
+-		free(object->data);
+-		break;
+ 	case TYPE_CODE_v0:
+-	case TYPE_CODE_v1: {
+-		pyc_code_object *cobj = object->data;
+-		free_object(cobj->code);
+-		free_object(cobj->consts);
+-		free_object(cobj->names);
+-		free_object(cobj->varnames);
+-		free_object(cobj->freevars);
+-		free_object(cobj->cellvars);
+-		free_object(cobj->filename);
+-		free_object(cobj->name);
+-		free_object(cobj->lnotab);
+-		free(object->data);
+-	} break;
+-	case TYPE_REF:
+-		free_object(object->data);
++	case TYPE_CODE_v1:
++		free_code(object->data);
+ 		break;
+-	case TYPE_SET:
+-	case TYPE_FROZENSET:
+-	case TYPE_ELLIPSIS:
+-	case TYPE_STOPITER:
+-	case TYPE_BINARY_COMPLEX:
+-	case TYPE_BINARY_FLOAT:
+-	case TYPE_COMPLEX:
+-	case TYPE_STRINGREF:
+-	case TYPE_DICT:
+-	case TYPE_FLOAT:
+-	case TYPE_INT64:
+ 	case TYPE_INTERNED:
+-	case TYPE_LIST:
+-	case TYPE_LONG:
+-	case TYPE_UNICODE:
+-	case TYPE_UNKNOWN:
+-		RZ_LOG_ERROR("Free not implemented for type %x\n", object->type);
+-		break;
++	case TYPE_STRINGREF:
++		break; // the text belongs to the interned table
+ 	default:
+-		RZ_LOG_ERROR("Undefined type in free_object (%x)\n", object->type);
++		free(object->data);
+ 		break;
+ 	}
+ 	free(object);
+ }
+ 
+-static pyc_object *copy_object(pyc_object *object) {
+-	pyc_object *copy = RZ_NEW0(pyc_object);
+-	if (!copy || !object) {
+-		free(copy);
+-		return NULL;
+-	}
+-	copy->type = object->type;
+-	switch (object->type) {
+-	case TYPE_NULL:
+-		break;
+-	case TYPE_TUPLE:
+-	case TYPE_SMALL_TUPLE:
+-		copy->data = rz_list_clone(object->data);
+-		break;
+-	case TYPE_INT:
+-	case TYPE_INT64:
+-	case TYPE_NONE:
+-	case TYPE_TRUE:
+-	case TYPE_FALSE:
+-	case TYPE_STRING:
+-	case TYPE_ASCII:
+-	case TYPE_SHORT_ASCII:
+-	case TYPE_ASCII_INTERNED:
+-	case TYPE_SHORT_ASCII_INTERNED:
+-		copy->data = rz_str_dup(object->data);
+-		break;
+-	case TYPE_CODE_v0:
+-	case TYPE_CODE_v1: {
+-		pyc_code_object *src = object->data;
+-		pyc_code_object *dst = RZ_NEW0(pyc_code_object);
+-		if (!dst) {
+-			break;
+-		}
+-		memcpy(dst, src, sizeof(*dst));
+-		dst->code = copy_object(src->code);
+-		dst->consts = copy_object(src->consts);
+-		dst->names = copy_object(src->names);
+-		dst->localsplusnames = copy_object(src->localsplusnames);
+-		dst->localspluskinds = copy_object(src->localspluskinds);
+-		if (src->varnames) {
+-			dst->varnames = copy_object(src->varnames);
+-		}
+-		if (src->freevars) {
+-			dst->freevars = copy_object(src->freevars);
+-		}
+-		if (src->cellvars) {
+-			dst->cellvars = copy_object(src->cellvars);
+-		}
+-		dst->filename = copy_object(src->filename);
+-		dst->name = copy_object(src->name);
+-		dst->lnotab = copy_object(src->lnotab);
+-		dst->qualname = copy_object(src->qualname);
+-		dst->exceptiontable = copy_object(src->exceptiontable);
+-		copy->data = dst;
+-	} break;
+-	case TYPE_REF:
+-		copy->data = copy_object(object->data);
+-		break;
+-	case TYPE_ELLIPSIS:
+-	case TYPE_STOPITER:
+-	case TYPE_BINARY_COMPLEX:
+-	case TYPE_BINARY_FLOAT:
+-	case TYPE_COMPLEX:
+-	case TYPE_STRINGREF:
+-	case TYPE_DICT:
+-	case TYPE_FLOAT:
+-	case TYPE_FROZENSET:
+-	case TYPE_INTERNED:
+-	case TYPE_LIST:
+-	case TYPE_LONG:
+-	case TYPE_SET:
+-	case TYPE_UNICODE:
+-	case TYPE_UNKNOWN:
+-		RZ_LOG_ERROR("Copy not implemented for type %x\n", object->type);
+-		break;
+-	default:
+-		RZ_LOG_ERROR("Undefined type in copy_object (%x)\n", object->type);
+-		break;
+-	}
+-	if (!copy->data) {
+-		RZ_FREE(copy);
++static pyc_object *use_object(pyc_object *object) {
++	if (object) {
++		object->others++;
+ 	}
+-	return copy;
++	return object;
+ }
+ 
+ // populate varnames, freevars, cellvars version >=3.11.0
+@@ -957,9 +853,6 @@ static void extract_variables_from_localplus(
+ 	*cellvars = RZ_NEW0(pyc_object);
+ 
+ 	if (!*varnames || !*cellvars || !*freevars) {
+-		free(*varnames);
+-		free(*cellvars);
+-		free(*freevars);
+ 		*error = true;
+ 		return;
+ 	}
+@@ -1147,23 +1040,23 @@ static pyc_object *get_code_object(RzBinPycObj *pyc, RzBuffer *buffer) {
+ 	}
+ 
+ 	if (error) {
+-		free_object(cobj->code);
+-		free_object(cobj->consts);
+-		free_object(cobj->names);
+-		free_object(cobj->varnames);
+-		free_object(cobj->freevars);
+-		free_object(cobj->cellvars);
+-		free_object(cobj->filename);
+-		free_object(cobj->name);
+-		free_object(cobj->lnotab);
+-		free_object(cobj->localsplusnames);
+-		free_object(cobj->localspluskinds);
+-		free_object(cobj->qualname);
+-		free_object(cobj->exceptiontable);
+-		free(cobj);
++		free_code(cobj);
+ 		RZ_FREE(ret);
+ 		return NULL;
+ 	}
++	holds(ret, cobj->code);
++	holds(ret, cobj->consts);
++	holds(ret, cobj->names);
++	holds(ret, cobj->varnames);
++	holds(ret, cobj->freevars);
++	holds(ret, cobj->cellvars);
++	holds(ret, cobj->filename);
++	holds(ret, cobj->name);
++	holds(ret, cobj->lnotab);
++	holds(ret, cobj->localsplusnames);
++	holds(ret, cobj->localspluskinds);
++	holds(ret, cobj->qualname);
++	holds(ret, cobj->exceptiontable);
+ 	return ret;
+ }
+ 
+@@ -1187,7 +1080,7 @@ static pyc_object *read_object(RzBinPycObj *pyc, RzBuffer *buffer) {
+ 	pyc_object *ret = NULL;
+ 	ut8 code = get_ut8(buffer, &error);
+ 	ut8 flag = code & FLAG_REF;
+-	RzListIter *ref_idx = NULL;
++	size_t ref_idx = 0;
+ 	ut8 type = code & ~FLAG_REF;
+ 
+ 	if (error) {
+@@ -1199,8 +1092,8 @@ static pyc_object *read_object(RzBinPycObj *pyc, RzBuffer *buffer) {
+ 		if (!ret) {
+ 			return NULL;
+ 		}
+-		ref_idx = rz_list_append(pyc->refs, ret);
+-		if (!ref_idx) {
++		ref_idx = rz_pvector_len(pyc->refs);
++		if (!rz_pvector_push(pyc->refs, ret)) {
+ 			free_object(ret);
+ 			return NULL;
+ 		}
+@@ -1291,10 +1184,10 @@ static pyc_object *read_object(RzBinPycObj *pyc, RzBuffer *buffer) {
+ 		ret = get_set_object(pyc, buffer);
+ 		break;
+ 	case TYPE_STOPITER:
+-		ret = RZ_NEW0(pyc_object);
++		ret = get_named_object(type, "StopIteration");
+ 		break;
+ 	case TYPE_ELLIPSIS:
+-		ret = RZ_NEW0(pyc_object);
++		ret = get_named_object(type, "Ellipsis");
+ 		break;
+ 	case TYPE_SLICE:
+ 		ret = get_slice_object(pyc, buffer);
+@@ -1307,11 +1200,9 @@ static pyc_object *read_object(RzBinPycObj *pyc, RzBuffer *buffer) {
+ 		return NULL;
+ 	}
+ 
+-	if (flag && ref_idx) {
+-		void *p = rz_list_val(ref_idx);
+-		free_object(p);
+-		p = copy_object(ret);
+-		rz_list_set_val(ref_idx, p);
++	if (flag) {
++		free_object(rz_pvector_at(pyc->refs, ref_idx));
++		rz_pvector_set(pyc->refs, ref_idx, use_object(ret));
+ 	}
+ 	return ret;
+ }
+@@ -1324,9 +1215,30 @@ static pyc_object *get_object(RzBinPycObj *pyc, RzBuffer *buffer) {
+ 	pyc->depth++;
+ 	pyc_object *ret = read_object(pyc, buffer);
+ 	pyc->depth--;
++	if (ret && ret->levels >= 1000) { // a reference adds the levels of what it names
++		RZ_LOG_ERROR("pyc: objects are nested too deeply.\n");
++		free_object(ret);
++		return NULL;
++	}
+ 	return ret;
+ }
+ 
++static bool is_text(const pyc_object *object) {
++	if (!object || !object->data) {
++		return false;
++	}
++	switch (object->type) {
++	case TYPE_ASCII:
++	case TYPE_STRING:
++	case TYPE_INTERNED:
++	case TYPE_STRINGREF:
++	case TYPE_UNICODE:
++		return true;
++	default:
++		return false;
++	}
++}
++
+ static bool extract_sections_symbols(RzBinPycObj *pyc, pyc_object *obj, RzPVector /*<RzBinSection *>*/ *sections, RzPVector /*<RzBinSymbol *>*/ *symbols, RzList /*<pyc_code_object *>*/ *cobjs, char *prefix) {
+ 	pyc_code_object *cobj = NULL;
+ 	RzBinSection *section = NULL;
+@@ -1338,10 +1250,8 @@ static bool extract_sections_symbols(RzBinPycObj *pyc, pyc_object *obj, RzPVecto
+ 
+ 	cobj = obj->data;
+ 
+-	if_true_return(!cobj || !cobj->name, false);
+-	if_true_return(cobj->name->type != TYPE_ASCII && cobj->name->type != TYPE_STRING && cobj->name->type != TYPE_INTERNED, false);
+-	if_true_return(!cobj->name->data, false);
+-	if_true_return(!cobj->consts, false);
++	if_true_return(!cobj || cobj->listed || !is_text(cobj->name) || !cobj->consts, false);
++	cobj->listed = true;
+ 
+ 	// add the cobj to objs list
+ 	if (!rz_list_append(cobjs, cobj)) {
+@@ -1354,6 +1264,11 @@ static bool extract_sections_symbols(RzBinPycObj *pyc, pyc_object *obj, RzPVecto
+ 	if (!prefix || !section || !symbol) {
+ 		goto fail;
+ 	}
++	pyc->names_size += strlen(prefix);
++	if (pyc->names_size > NAMES_SIZE_MAX) {
++		RZ_LOG_ERROR("pyc: the names of nested functions are too long, the rest is not listed.\n");
++		goto fail;
++	}
+ 	section->name = rz_str_dup(prefix);
+ 	if (!section->name) {
+ 		goto fail;
+@@ -1401,11 +1316,18 @@ fail:
+ bool get_sections_symbols_from_code_objects(RzBinPycObj *pyc, RzBuffer *buffer, RzPVector /*<RzBinSection *>*/ *sections, RzPVector /*<RzBinSymbol *>*/ *symbols, RzList /*<pyc_code_object *>*/ *cobjs, ut32 magic) {
+ 	bool ret;
+ 	pyc->magic_int = magic;
+-	pyc->refs = rz_list_newf((RzListFree)free_object);
++	pyc->refs = rz_pvector_new((RzPVectorFree)free_object);
+ 	if (!pyc->refs) {
+ 		return false;
+ 	}
+-	ret = extract_sections_symbols(pyc, get_object(pyc, buffer), sections, symbols, cobjs, NULL);
+-	rz_list_free(pyc->refs);
++	pyc->root = get_object(pyc, buffer);
++	ret = extract_sections_symbols(pyc, pyc->root, sections, symbols, cobjs, NULL);
++	rz_pvector_free(pyc->refs);
++	pyc->refs = NULL;
+ 	return ret;
+ }
++
++void free_code_objects(RzBinPycObj *pyc) {
++	free_object(pyc->root);
++	pyc->root = NULL;
++}
+diff --git a/librz/bin/format/pyc/marshal.h b/librz/bin/format/pyc/marshal.h
+index 6970559..789140d 100644
+--- a/librz/bin/format/pyc/marshal.h
++++ b/librz/bin/format/pyc/marshal.h
+@@ -55,6 +55,8 @@ typedef enum {
+ typedef struct {
+ 	pyc_marshal_type type;
+ 	void *data;
++	ut32 others; ///< how many more places hold the object
++	ut32 levels; ///< how deep the objects within it are nested
+ } pyc_object;
+ 
+ typedef struct {
+@@ -81,24 +83,28 @@ typedef struct {
+ 	pyc_object *localspluskinds;
+ 	pyc_object *qualname;
+ 	pyc_object *exceptiontable;
++	bool listed; ///< a reference can name the code again
+ } pyc_code_object;
+ 
+ typedef struct pyc_context {
+ 	ut64 code_start_offset;
+ 	struct pyc_version version;
+ 	/* used from marshall.c */
+-	RzList /*<char *>*/ *interned_table;
++	RzPVector /*<char *>*/ *interned_table;
+ 	RzPVector /*<RzBinSection *>*/ *sections_cache;
+ 	RzPVector /*<RzBinString *>*/ *strings_cache;
+ 	RzPVector /*<RzBinSymbol *>*/ *symbols_cache;
+ 	RzList /*<RzList<void *> *>*/ *shared;
+-	RzList /*<pyc_object *>*/ *refs; // If you don't have a good reason, do not change this. And also checkout !refs in get_code_object()
++	RzPVector /*<pyc_object *>*/ *refs; // If you don't have a good reason, do not change this. And also checkout !refs in get_code_object()
+ 	ut32 magic_int;
+ 	ut32 symbols_ordinal;
+ 	ut32 depth; ///< objects around the one that is being read
++	pyc_object *root;
++	size_t names_size;
+ } RzBinPycObj;
+ 
+ bool get_sections_symbols_from_code_objects(RzBinPycObj *pyc, RzBuffer *buffer, RzPVector /*<RzBinSection *>*/ *sections, RzPVector /*<RzBinSymbol *>*/ *symbols, RzList /*<pyc_code_object *>*/ *objs, ut32 magic);
++void free_code_objects(RzBinPycObj *pyc);
+ ut64 get_code_object_addr(RzBinPycObj *pyc, RzBuffer *buffer, ut32 magic);
+ 
+ #endif
+diff --git a/librz/bin/p/bin_pyc.c b/librz/bin/p/bin_pyc.c
+index 4975706..9e75117 100644
+--- a/librz/bin/p/bin_pyc.c
++++ b/librz/bin/p/bin_pyc.c
+@@ -20,27 +20,26 @@ static bool init_pyc_cache(RzBinPycObj *pyc, RzBuffer *buf) {
+ 	if (!shared) {
+ 		return false;
+ 	}
+-	RzList *cobjs = rz_list_newf((RzListFree)free);
++	RzList *cobjs = rz_list_new();
+ 	if (!cobjs) {
+ 		rz_list_free(shared);
+ 		return false;
+ 	}
+-	pyc->interned_table = rz_list_newf((RzListFree)free);
++	pyc->interned_table = rz_pvector_new((RzPVectorFree)free);
+ 	if (!pyc->interned_table) {
+ 		rz_list_free(shared);
+ 		rz_list_free(cobjs);
+ 		return false;
+ 	}
+ 	rz_list_append(shared, cobjs);
+-	rz_list_append(shared, pyc->interned_table);
+ 	pyc->shared = shared;
+-	RzPVector *sections = rz_pvector_new((RzPVectorFree)free);
++	RzPVector *sections = rz_pvector_new((RzPVectorFree)rz_bin_section_free);
+ 	if (!sections) {
+ 		rz_list_free(shared);
+ 		return false;
+ 	}
+ 	pyc->sections_cache = sections;
+-	RzPVector *symbols = rz_pvector_new((RzPVectorFree)free);
++	RzPVector *symbols = rz_pvector_new((RzPVectorFree)rz_bin_symbol_free);
+ 	if (!symbols) {
+ 		rz_list_free(shared);
+ 		rz_pvector_free(sections);
+@@ -183,6 +182,8 @@ static RzPVector /*<RzBinString *>*/ *strings(RzBinFile *bf) {
+ static void destroy(RzBinFile *bf) {
+ 	RzBinPycObj *pyc = bf->o->bin_obj;
+ 	rz_list_free(pyc->shared);
++	free_code_objects(pyc);
++	rz_pvector_free(pyc->interned_table);
+ 	rz_pvector_free(pyc->strings_cache);
+ 	RZ_FREE(bf->o->bin_obj);
+ }

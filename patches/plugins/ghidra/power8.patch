@@ -1,0 +1,16 @@
+diff --git a/src/ArchMap.cpp b/src/ArchMap.cpp
+index cff1769..0488eb2 100644
+--- a/src/ArchMap.cpp
++++ b/src/ArchMap.cpp
+@@ -119,7 +119,10 @@ static const std::map<std::string, ArchMapper> arch_map = {
+ 	{ "8051", { "8051", "default", 16, true } },
+ 	{ "java", { "JVM", "default", bits_mapper_default, true } },
+ 	{ "hppa", { "pa-risc" } },
+-	{ "ppc", { "PowerPC" } },
++	// little endian programs are made for power8 and newer, the default description ends before isel and vsx.
++	{ "ppc", { "PowerPC", CUSTOM_FLAVOR((RzCore *core) {
++			   return BITS == 64 && !rz_config_get_i(core->config, "cfg.bigendian") ? "A2ALT" : "default";
++		   }) } },
+ 	{ "sparc", { "sparc" } },
+ 	{ "sh", { "SuperH4" } },
+ 	{ "msp430", { "TI_MSP430" } },

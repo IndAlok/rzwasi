@@ -1,68 +1,38 @@
-# Contributing to rzwasi
+# Contributing
 
-`rzwasi` builds [Rizin](https://github.com/rizinorg/rizin) for WebAssembly and
-exposes the persistent `rzweb_*` session API consumed by
-[RzWeb](https://github.com/IndAlok/rzweb). This guide covers the build and how
-to contribute changes.
+rzwasi builds [Rizin](https://github.com/rizinorg/rizin) for WebAssembly and adds the session API that [RzWeb](https://github.com/IndAlok/rzweb) uses. Questions fit in the [Telegram group](https://telegram.dog/rizinweb).
 
-## Quick links
+## Build
 
-- Community chat: [Telegram](https://telegram.dog/rizinweb)
-- Frontend consumer: [RzWeb](https://github.com/IndAlok/rzweb)
-- Upstream: [Rizin](https://github.com/rizinorg/rizin)
+You need Linux and Emscripten SDK **3.1.50**. [docs/building.md](docs/building.md#requirements) lists the other tools.
 
-## How the build works
-
-`build.sh` clones the pinned Rizin version (see [`VERSION`](VERSION)), applies the
-Emscripten patches in [`patches/`](patches/), configures a static `wasm32`
-Meson cross-build, and links the `rzweb_session_api.c` exports into the `rizin`
-binary. Output lands in `dist/` (`rizin.js`, `rizin.wasm`, `VERSION`).
-
-Key pieces:
-
-| File | Purpose |
-| --- | --- |
-| `build.sh` | End-to-end build + patching + packaging |
-| `setup.sh` | Install/activate the Emscripten SDK |
-| `patches/rzweb_session_api.c` | The `rzweb_*` exported session API |
-| `patches/*.py`, `patches/*.patch`, `patches/*.h` | Threading/emscripten source patches |
-
-> Exported functions **must** be listed in `RZWEB_EXPORTED_FUNCTIONS` in
-> `build.sh` (with a leading underscore) or Emscripten will dead-strip them.
-
-## Prerequisites
-
-- Linux or macOS (CI builds on `ubuntu-latest`)
-- Emscripten SDK **3.1.50** — `./setup.sh install`
-- `meson`, `ninja`, `python3`, `git`, `zip`
-
-## Building locally
-
-```bash
-./setup.sh install           # one-time: fetch + activate emsdk 3.1.50
-source ~/.emsdk/emsdk_env.sh  # put emcc on PATH
-./build.sh -v 0.9.1          # build a specific Rizin version
-# Optional experimental decompiler:
-ENABLE_JSDEC=1 ./build.sh
+```sh
+./setup.sh install
+(source ~/.emsdk/emsdk_env.sh && ./build.sh)
 ```
 
-Then point RzWeb at your local `dist/rizin.js` to test end-to-end.
+Then point RzWeb at `dist/rizin.js` to try the engine.
 
-## Before you open a PR
+## Where things are
 
-- Shell scripts pass `shellcheck --severity=error build.sh setup.sh`.
-- Python patch scripts compile: `python -m py_compile patches/*.py`.
-- A full `./build.sh` completes and the artifact loads in RzWeb.
-- New C exports are registered in `RZWEB_EXPORTED_FUNCTIONS`.
+| File | Purpose |
+|---|---|
+| `build.sh` | fetches the commit in [`COMMIT`](COMMIT), patches, builds and packs |
+| `patches/series`, `patches/*.patch` | source patches in their order, explained in [patches/README.md](patches/README.md) |
+| `patches/rzweb_session_api.c` | the `rzweb_*` functions |
+| [`session-abi.json`](session-abi.json) | every exported function. Emscripten strips what is missing here |
+| `plugins/*.json` | source, license and files of each plugin |
+| `test-profile.sh`, `test-plugins.sh` | compare a package with the native build |
+| `follow.py` | moves `COMMIT` to a newer Rizin that passes everything |
 
-CI runs the build on every PR, so a green check means the WASM still compiles.
+## Before you open a pull request
 
-## Reporting security issues
+- `shellcheck --severity=error build.sh setup.sh build-native-session.sh test-profile.sh test-plugins.sh` passes.
+- `python -m py_compile *.py patches/*.py` and `python -m unittest` pass.
+- `./build.sh` completes and the engine loads in RzWeb.
+- New exports are in `session-abi.json`, and [docs/session-api.md](docs/session-api.md) has the output of `python3 package_runtime.py --abi-table`.
+- A new patch has a check in `test-patches.cjs` and a row in `patches/README.md`.
 
-See [SECURITY.md](SECURITY.md), please just don't open issues publicly for
-vulnerabilities.
+CI builds the package with and without plugins on each pull request and compares both with a native build. The reports stay in the artifacts for 14 days. Only a push to `main` or a tag publishes.
 
-## License
-
-rzwasi is `LGPL-3.0-only` (see [LICENSE](LICENSE)); Rizin itself is licensed by
-its upstream authors. Contributions are accepted under the repository license.
+Report vulnerabilities as [SECURITY.md](SECURITY.md) describes, never in a public issue. Contributions are accepted under the repository's license, `LGPL-3.0-only` (see [LICENSE](LICENSE)).

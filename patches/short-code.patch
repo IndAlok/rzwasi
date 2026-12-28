@@ -1,0 +1,17 @@
+diff --git a/librz/arch/op.c b/librz/arch/op.c
+index 7df2f87..a41dc19 100644
+--- a/librz/arch/op.c
++++ b/librz/arch/op.c
+@@ -114,6 +114,12 @@ RZ_API int rz_analysis_op(RZ_NONNULL RzAnalysis *analysis, RZ_OUT RzAnalysisOp *
+ 
+ 	rz_analysis_op_init(op);
+ 	int ret = RZ_MIN(2, len);
++	// many decoders read a whole instruction, also when fewer bytes are left
++	ut8 padded[32] = { 0 };
++	if (len < sizeof(padded)) {
++		memcpy(padded, data, len);
++		data = padded;
++	}
+ 	if (len > 0 && analysis->cur && analysis->cur->op) {
+ 		// use core binding to set asm.bits correctly based on the addr
+ 		// this is because of the hassle of arm/thumb

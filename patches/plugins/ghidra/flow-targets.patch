@@ -1,0 +1,125 @@
+diff --git a/src/SleighInstruction.cpp b/src/SleighInstruction.cpp
+index fcb9e1c..6712c1b 100644
+--- a/src/SleighInstruction.cpp
++++ b/src/SleighInstruction.cpp
+@@ -56,7 +56,7 @@ void RizinSleigh::reconstructContext(ParserContext &protoContext)
+ 	ParserWalkerChange walker(&protoContext);
+ 	protoContext.deallocateState(walker);	// Clear the previous resolve and initialize the walker
+ 	protoContext.setDelaySlot(0);
+-	// protoContext.loadContext();
++	protoContext.loadContext();
+ 	while(walker.isState())
+ 	{
+ 		Constructor *ct = walker.getConstructor();
+@@ -534,6 +534,17 @@ void SleighInstructionPrototype::gatherFlows(std::vector<Address> &res, SleighIn
+ 		}
+ 		else if((rec->flowFlags & (FLOW_JUMPOUT | FLOW_CALL)) != 0)
+ 		{
++			if(!rec->addressnode)
++			{
++				// the target stands in the operation itself, as inst_next2 does.
++				SleighParserWalker walker(parsecontext);
++				walker.subTreeState(rec->state);
++				const VarnodeTpl *vn = rec->op->getIn(0);
++				AddrSpace *spc = vn->isDynamic(walker)? nullptr: vn->getSpace().fixSpace(walker);
++				if(spc && spc->getType() == spacetype::IPTR_PROCESSOR)
++					res.push_back(Address(spc, spc->wrapOffset(vn->getOffset().fix(walker))));
++				continue;
++			}
+ 			FixedHandle &hand = rec->addressnode->hand;
+ 			if(!handleIsInvalid(hand) && hand.offset_space == nullptr)
+ 			{
+diff --git a/src/analysis_ghidra.cpp b/src/analysis_ghidra.cpp
+index 63b87f6..4dc9b46 100644
+--- a/src/analysis_ghidra.cpp
++++ b/src/analysis_ghidra.cpp
+@@ -798,6 +798,18 @@ static void analysis_type(RzAnalysis *analysis, RzAnalysisOp *analysis_op, Pcode
+ 	return;
+ }
+ 
++static ut64 first_flow(SleighInstruction &ins)
++{
++	const std::vector<Address> flows = ins.getFlows();
++	return flows.empty()? UT64_MAX: flows.front().getOffset();
++}
++
++static ut64 fall_through(SleighInstruction &ins)
++{
++	const Address next = ins.getFallThrough();
++	return next.isInvalid()? UT64_MAX: next.getOffset();
++}
++
+ static char *getIndirectReg(SleighInstruction &ins, bool &isRefed)
+ {
+ 	VarnodeData data = ins.getIndirectInvar();
+@@ -1463,14 +1475,14 @@ int rz_ghidra_op(RzAnalysis *a, RzAnalysisOp *analysis_op, ut64 addr, const ut8
+ 
+ 				case FlowType::CONDITIONAL_TERMINATOR:
+ 					analysis_op->type = RZ_ANALYSIS_OP_TYPE_CRET;
+-					analysis_op->fail = ins.getFallThrough().getOffset();
++					analysis_op->fail = fall_through(ins);
+ 					analysis_op->eob = true;
+ 					break;
+ 
+ 				case FlowType::JUMP_TERMINATOR: analysis_op->eob = true;
+ 				case FlowType::UNCONDITIONAL_JUMP:
+ 					analysis_op->type = RZ_ANALYSIS_OP_TYPE_JMP;
+-					analysis_op->jump = ins.getFlows().begin()->getOffset();
++					analysis_op->jump = first_flow(ins);
+ 					break;
+ 
+ 				case FlowType::COMPUTED_JUMP:
+@@ -1512,21 +1524,21 @@ int rz_ghidra_op(RzAnalysis *a, RzAnalysisOp *analysis_op, ut64 addr, const ut8
+ 					}
+ 					else
+ 						analysis_op->type = RZ_ANALYSIS_OP_TYPE_UCJMP;
+-					analysis_op->fail = ins.getFallThrough().getOffset();
++					analysis_op->fail = fall_through(ins);
+ 					break;
+ 				}
+ 
+ 				case FlowType::CONDITIONAL_JUMP:
+ 					analysis_op->type = RZ_ANALYSIS_OP_TYPE_CJMP;
+-					analysis_op->jump = ins.getFlows().begin()->getOffset();
+-					analysis_op->fail = ins.getFallThrough().getOffset();
++					analysis_op->jump = first_flow(ins);
++					analysis_op->fail = fall_through(ins);
+ 					break;
+ 
+ 				case FlowType::CALL_TERMINATOR: analysis_op->eob = true;
+ 				case FlowType::UNCONDITIONAL_CALL:
+ 					analysis_op->type = RZ_ANALYSIS_OP_TYPE_CALL;
+-					analysis_op->jump = ins.getFlows().begin()->getOffset();
+-					analysis_op->fail = ins.getFallThrough().getOffset();
++					analysis_op->jump = first_flow(ins);
++					analysis_op->fail = fall_through(ins);
+ 					break;
+ 
+ 				case FlowType::CONDITIONAL_COMPUTED_CALL:
+@@ -1541,14 +1553,14 @@ int rz_ghidra_op(RzAnalysis *a, RzAnalysisOp *analysis_op, ut64 addr, const ut8
+ 					}
+ 
+ 					analysis_op->type = RZ_ANALYSIS_OP_TYPE_UCCALL;
+-					analysis_op->fail = ins.getFallThrough().getOffset();
++					analysis_op->fail = fall_through(ins);
+ 					break;
+ 				}
+ 
+ 				case FlowType::CONDITIONAL_CALL:
+ 					analysis_op->type |= RZ_ANALYSIS_OP_TYPE_CCALL;
+-					analysis_op->jump = ins.getFlows().begin()->getOffset();
+-					analysis_op->fail = ins.getFallThrough().getOffset();
++					analysis_op->jump = first_flow(ins);
++					analysis_op->fail = fall_through(ins);
+ 					break;
+ 
+ 				case FlowType::COMPUTED_CALL_TERMINATOR: analysis_op->eob = true;
+@@ -1570,7 +1582,7 @@ int rz_ghidra_op(RzAnalysis *a, RzAnalysisOp *analysis_op, ut64 addr, const ut8
+ 					}
+ 					else
+ 						analysis_op->type = RZ_ANALYSIS_OP_TYPE_ICALL;
+-					analysis_op->fail = ins.getFallThrough().getOffset();
++					analysis_op->fail = fall_through(ins);
+ 					break;
+ 				}
+ 

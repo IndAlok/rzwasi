@@ -1,0 +1,37 @@
+diff --git a/librz/core/canalysis.c b/librz/core/canalysis.c
+index c6bc0aab..d94a796e 100644
+--- a/librz/core/canalysis.c
++++ b/librz/core/canalysis.c
+@@ -3206,6 +3206,22 @@ static inline bool aligns(ut64 addr, size_t align) {
+ 
+ static void cb_in_range_aav(RzCore *core, ut64 from, ut64 to, int vsize, void *user);
+ 
++static bool stop_at_block(RzAnalysisBlock *block, void *user) {
++	*(bool *)user = true;
++	return false;
++}
++
++// instructions stay instructions, whatever number their bytes make. a function of nothing but the number is a variable.
++static bool is_in_block(RzAnalysis *analysis, ut64 addr, int size) {
++	bool found = false;
++	RzAnalysisFunction *fcn = rz_analysis_get_function_at(analysis, addr);
++	if (fcn && rz_analysis_function_realsize(fcn) == size) {
++		return false;
++	}
++	rz_analysis_blocks_foreach_intersect(analysis, addr, size, stop_at_block, &found);
++	return found;
++}
++
+ RZ_API int rz_core_search_value_in_range(RzCore *core, RzInterval search_itv, ut64 vmin,
+ 	ut64 vmax, int vsize, inRangeCb cb, void *cb_user) {
+ 	int align = core->search->align, hitctr = 0;
+@@ -3302,6 +3318,9 @@ RZ_API int rz_core_search_value_in_range(RzCore *core, RzInterval search_itv, ut
+ 				rz_analysis_op_free(op);
+ 				goto beach;
+ 			}
++			if (match && is_in_block(core->analysis, addr, vsize)) {
++				match = false;
++			}
+ 			if (match && !vinfun) {
+ 				if (vinfunr) {
+ 					if (rz_analysis_get_fcn_in_bounds(core->analysis, addr, RZ_ANALYSIS_FCN_TYPE_NULL)) {

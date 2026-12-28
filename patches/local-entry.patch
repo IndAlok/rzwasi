@@ -1,0 +1,66 @@
+diff --git a/librz/arch/p/analysis/analysis_ppc_cs.c b/librz/arch/p/analysis/analysis_ppc_cs.c
+index 079edfcc..cc0bfe73 100644
+--- a/librz/arch/p/analysis/analysis_ppc_cs.c
++++ b/librz/arch/p/analysis/analysis_ppc_cs.c
+@@ -847,6 +847,38 @@ static char *ppc_get_reg_profile(RzAnalysis *analysis) {
+ 	}
+ }
+ 
++// a function of the second elf abi sets r2 from r12 first. calls inside of the module go behind it, to the local entry.
++static ut64 global_entry(RzAnalysis *a, ut64 local) {
++	ut8 before[8];
++	if (a->bits != 64 || local < sizeof(before) || !a->iob.read_at || !a->iob.read_at(a->iob.io, local - sizeof(before), before, sizeof(before))) {
++		return local;
++	}
++	// addis r2, r12, x or lis r2, x from the linker, then addi r2, r2, x
++	const ut32 first = rz_read_ble32(before, a->big_endian) >> 16;
++	const ut32 second = rz_read_ble32(before + 4, a->big_endian) >> 16;
++	return (first == 0x3c4c || first == 0x3c40) && second == 0x3842 ? local - sizeof(before) : local;
++}
++
++/// whether the instruction at \p addr is part of functions, and none of them begins at \p start.
++/// while a function is read its last block ends in front of the instruction.
++static bool is_in_other_function(RzAnalysis *a, ut64 start, ut64 addr) {
++	RzAnalysisBlock *bb = rz_analysis_get_block_at(a, addr);
++	if (!bb) {
++		bb = rz_analysis_find_most_relevant_block_in(a, addr - 4);
++	}
++	if (!bb || rz_list_empty(bb->fcns)) {
++		return false;
++	}
++	RzListIter *it;
++	RzAnalysisFunction *fcn;
++	rz_list_foreach (bb->fcns, it, fcn) {
++		if (fcn->addr == start) {
++			return false;
++		}
++	}
++	return true;
++}
++
+ static int analyze_op_vle(RzAnalysis *a, RzAnalysisOp *op, ut64 addr, const ut8 *buf, int len, RzAnalysisOpMask mask) {
+ 	vle_t *instr = NULL;
+ 	vle_handle handle = { 0 };
+@@ -1701,6 +1733,13 @@ static int ppc_analyze_op(RzAnalysis *a, RzAnalysisOp *op, ut64 addr, const ut8
+ 			if (is_cond) {
+ 				rz_strbuf_appendf(&op->esil, "},");
+ 			}
++			if (op->type == RZ_ANALYSIS_OP_TYPE_JMP) {
++				// a tail call goes to another function, a loop stays where it is
++				const ut64 global = global_entry(a, op->jump);
++				if (global > addr || is_in_other_function(a, global, addr)) {
++					op->jump = global;
++				}
++			}
+ 			break;
+ 		}
+ 		case PPC_INS_NOR:
+@@ -1730,7 +1769,7 @@ static int ppc_analyze_op(RzAnalysis *a, RzAnalysisOp *op, ut64 addr, const ut8
+ 		case PPC_INS_BL:
+ 		case PPC_INS_BLA:
+ 			op->type = RZ_ANALYSIS_OP_TYPE_CALL;
+-			op->jump = IMM(0);
++			op->jump = global_entry(a, IMM(0));
+ 			op->fail = addr + op->size;
+ 			esilprintf(op, "pc,lr,=,%s,pc,=", ARG(0));
+ 			break;

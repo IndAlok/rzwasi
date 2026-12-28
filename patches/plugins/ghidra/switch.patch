@@ -1,0 +1,189 @@
+diff --git a/src/SleighAsm.cpp b/src/SleighAsm.cpp
+index 78c20e0..2540858 100644
+--- a/src/SleighAsm.cpp
++++ b/src/SleighAsm.cpp
+@@ -40,25 +40,36 @@ void SleighAsm::init(const char *cpu, int bits, bool bigendian, RzConfig *cfg)
+ 	if(!sleigh_id.empty() && sleigh_id == new_sleigh_id)
+ 		return;
+ 
+-	initInner(new_sleigh_id);
++	pc_name.clear();
++	sp_name.clear();
++	arg_names.clear();
++	ret_names.clear();
++	sleigh_id = new_sleigh_id;
++	try
++	{
++		initInner();
++	}
++	catch(...)
++	{
++		sleigh_id.clear();
++		throw;
++	}
+ }
+ 
+-void SleighAsm::initInner(std::string sleigh_id)
++void SleighAsm::initInner(void)
+ {
+ 	/* Initialize Sleigh */
+ 	docstorage = std::move(DocumentStorage());
+ 	resolveArch(sleigh_id);
+ 	buildSpecfile(docstorage);
+ 	context = std::move(ContextInternal());
+-	trans.reset(&loader, &context);
+-	trans.initialize(docstorage);
++	trans.emplace(&loader, &context);
++	trans->initialize(docstorage);
+ 	parseProcConfig(docstorage);
+ 	parseCompConfig(docstorage);
+-	alignment = trans.getAlignment();
+-	trans.clearCache();
++	alignment = trans->getAlignment();
++	trans->clearCache();
+ 	initRegMapping();
+-
+-	this->sleigh_id = sleigh_id;
+ }
+ 
+ static void parseProto(const Element *el, std::vector<std::string> &arg_names,
+@@ -191,7 +202,7 @@ void SleighAsm::parseProcConfig(DocumentStorage &store)
+ 	const Element *el = store.getTag("processor_spec");
+ 	if(!el)
+ 		throw LowlevelError("No processor configuration tag found");
+-	XmlDecode decoder(&trans, el);
++	XmlDecode decoder(&*trans, el);
+ 	uint4 elemId = decoder.openElement(ELEM_PROCESSOR_SPEC);
+ 	for(;;)
+ 	{
+@@ -474,11 +485,11 @@ int SleighAsm::disassemble(RzAsmOp *op, ut64 offset, const ut8 *buf, size_t size
+ {
+ 	resetBuffer(offset, buf, size);
+ 	AssemblySlg assem(this);
+-	Address addr(trans.getDefaultCodeSpace(), offset);
++	Address addr(trans->getDefaultCodeSpace(), offset);
+ 	int length = 0;
+ 	try
+ 	{
+-		length = trans.printAssembly(assem, addr);
++		length = trans->printAssembly(assem, addr);
+ 		rz_strbuf_set(&op->buf_asm, assem.str);
+ 		/*
+ 		auto *ins = trans.getInstruction(addr);
+@@ -510,7 +521,7 @@ int SleighAsm::genOpcode(PcodeSlg &pcode_slg, Address &addr, const ut8 *buf, siz
+ 	int length = 0;
+ 	try
+ 	{
+-		length = trans.oneInstruction(pcode_slg, addr);
++		length = trans->oneInstruction(pcode_slg, addr);
+ 	}
+ 	catch(BadDataError &err)
+ 	{
+@@ -530,7 +541,7 @@ void SleighAsm::initRegMapping(void)
+ 	reg_mapping.clear();
+ 	std::map<VarnodeData, std::string> reglist;
+ 	std::set<std::string> S;
+-	trans.getAllRegisters(reglist);
++	trans->getAllRegisters(reglist);
+ 
+ 	for(auto iter = reglist.cbegin(); iter != reglist.cend(); ++iter)
+ 	{
+@@ -548,7 +559,7 @@ std::vector<RizinReg> SleighAsm::getRegs(void)
+ {
+ 	std::map<VarnodeData, std::string> reglist;
+ 	std::vector<RizinReg> rizin_reglist;
+-	trans.getAllRegisters(reglist);
++	trans->getAllRegisters(reglist);
+ 
+ 	size_t offset = 0, offset_last = reglist.begin()->first.size;
+ 	size_t sleigh_offset = reglist.begin()->first.offset;
+@@ -654,7 +665,7 @@ void SleighAsm::resetBuffer(ut64 offset, const ut8 *buf, size_t size)
+ {
+ 	loader.resetBuffer(offset, buf, size);
+ 	// To refresh cache when file content is modified.
+-	ParserContext *ctx = trans.getContext(Address(trans.getDefaultCodeSpace(), offset), ParserContext::uninitialized);
++	ParserContext *ctx = trans->getContext(Address(trans->getDefaultCodeSpace(), offset), ParserContext::uninitialized);
+ 	if(ctx->getParserState() > ParserContext::uninitialized)
+ 	{
+ 		ut8 *cached = ctx->getBuffer();
+diff --git a/src/SleighAsm.h b/src/SleighAsm.h
+index 4a4ecb1..aa3f20c 100644
+--- a/src/SleighAsm.h
++++ b/src/SleighAsm.h
+@@ -6,6 +6,7 @@
+ #define RZ_GHIDRA_SLEIGHASM_H
+ 
+ #include <string>
++#include <optional>
+ #include <vector>
+ #include <rz_core.h>
+ #include <unordered_map>
+@@ -225,7 +226,7 @@ private:
+ 	std::vector<ghidra::LanguageDescription> description;
+ 	int languageindex;
+ 
+-	void initInner(std::string sleigh_id);
++	void initInner(void);
+ 	void initRegMapping(void);
+ 	std::string getSleighHome(RzConfig *cfg);
+ 	void collectSpecfiles(void);
+@@ -238,7 +239,7 @@ private:
+ 	void resetBuffer(ut64 offset, const ut8 *buf, size_t size);
+ 
+ public:
+-	RizinSleigh trans;
++	std::optional<RizinSleigh> trans;
+ 	std::string sleigh_id;
+ 	int alignment = 1;
+ 	std::string pc_name;
+@@ -248,7 +249,6 @@ public:
+ 	std::unordered_map<std::string, std::string> reg_group;
+ 	// To satisfy rizin's rule: reg name has to be lowercase.
+ 	std::unordered_map<std::string, std::string> reg_mapping;
+-	SleighAsm(): trans(nullptr, nullptr) {}
+ 	void init(const char *cpu, int bits, bool bigendian, RzConfig *cfg);
+ 	int disassemble(RzAsmOp *op, ut64 offset, const ut8 *buf, size_t size);
+ 	int genOpcode(PcodeSlg &pcode_slg, ghidra::Address &addr, const ut8 *buf, size_t size);
+diff --git a/src/analysis_ghidra.cpp b/src/analysis_ghidra.cpp
+index 703bbd2..287d3ae 100644
+--- a/src/analysis_ghidra.cpp
++++ b/src/analysis_ghidra.cpp
+@@ -297,7 +297,7 @@ static ut32 analysis_type_XSWI(RzAnalysis *analysis, RzAnalysisOp *analysis_op,
+ 
+ 		if(iter->type == key_pcode_callother)
+ 		{
+-			if(iter->input1)
++			if(iter->input1 && iter->input1->is_const())
+ 				analysis_op->val = iter->input1->number;
+ 
+ 			analysis_op->type = has_cbranch? RZ_ANALYSIS_OP_TYPE_CSWI: RZ_ANALYSIS_OP_TYPE_SWI;
+@@ -706,7 +706,7 @@ static void analysis_type(RzAnalysis *analysis, RzAnalysisOp *analysis_op, Pcode
+ 	std::vector<std::string> args = string_split(assem.str);
+ 	std::unordered_set<std::string> reg_set;
+ 	std::map<VarnodeData, std::string> reglist;
+-	sanalysis.trans.getAllRegisters(reglist);
++	sanalysis.trans->getAllRegisters(reglist);
+ 	for(auto iter = args.cbegin(); iter != args.cend(); ++iter)
+ 	{
+ 		for(auto p = reglist.cbegin(); p != reglist.cend(); ++p)
+@@ -1407,9 +1407,9 @@ int rz_ghidra_op(RzAnalysis *a, RzAnalysisOp *analysis_op, ut64 addr, const ut8
+ 
+ 		PcodeSlg pcode_slg(&sanalysis);
+ 		AssemblySlg assem(&sanalysis);
+-		Address caddr(sanalysis.trans.getDefaultCodeSpace(), addr);
++		Address caddr(sanalysis.trans->getDefaultCodeSpace(), addr);
+ 		analysis_op->size = sanalysis.genOpcode(pcode_slg, caddr, data, len);
+-		if((analysis_op->size < 1) || (sanalysis.trans.printAssembly(assem, caddr) < 1))
++		if((analysis_op->size < 1) || (sanalysis.trans->printAssembly(assem, caddr) < 1))
+ 			return analysis_op->size; // When current place has no available code, return ILL.
+ 
+ 		if(pcode_slg.pcodes.empty())
+@@ -1419,7 +1419,7 @@ int rz_ghidra_op(RzAnalysis *a, RzAnalysisOp *analysis_op, ut64 addr, const ut8
+ 			return analysis_op->size;
+ 		}
+ 
+-		std::unique_ptr<SleighInstruction> sinsn(sanalysis.trans.getInstruction(caddr));
++		std::unique_ptr<SleighInstruction> sinsn(sanalysis.trans->getInstruction(caddr));
+ 		SleighInstruction &ins = *sinsn;
+ 		FlowType ftype = ins.getFlowType();
+ 		bool isRefed = false;

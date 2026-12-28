@@ -1,0 +1,33 @@
+diff --git a/librz/core/task.c b/librz/core/task.c
+index 3ef4f7a..7f154ff 100644
+--- a/librz/core/task.c
++++ b/librz/core/task.c
+@@ -388,8 +388,28 @@ RZ_API void rz_core_task_enqueue(RzCoreTaskScheduler *scheduler, RzCoreTask *tas
+ 		task->running_sem = rz_th_sem_new(0);
+ 	}
+ 	rz_list_append(scheduler->tasks, task);
++#if __EMSCRIPTEN__
++	tasks_lock_leave(scheduler, &old_sigset);
++
++	// no threads: finish the task while its creator sleeps.
++	RzCoreTask *current = scheduler->current_task;
++	if (current) {
++		rz_core_task_sleep_begin(current);
++	}
++	rz_core_task_run_sync(scheduler, task);
++	if (current) {
++		rz_core_task_sleep_end(current);
++	} else if (scheduler->ctx_switch) {
++		scheduler->ctx_switch(scheduler->main_task, scheduler->ctx_switch_user);
++	}
++
++	tasks_lock_enter(scheduler, &old_sigset);
++	cleanup_transient(scheduler, NULL);
++	tasks_lock_leave(scheduler, &old_sigset);
++#else
+ 	task->thread = rz_th_new((RzThreadFunction)task_run_thread, task);
+ 	tasks_lock_leave(scheduler, &old_sigset);
++#endif
+ }
+ 
+ RZ_API void rz_core_task_enqueue_oneshot(RzCoreTaskScheduler *scheduler, RzCoreTaskOneShot func, void *user) {

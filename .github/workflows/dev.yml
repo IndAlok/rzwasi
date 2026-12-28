@@ -1,0 +1,152 @@
+name: Follow Rizin dev
+
+# on main the new source and its engine are published, elsewhere they are only artifacts.
+on:
+  schedule:
+    - cron: '17 2 * * 6'
+  workflow_dispatch:
+    inputs:
+      builds:
+        description: how many states are built at most
+        default: '3'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: follow
+
+jobs:
+  follow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    outputs:
+      moved: ${{ steps.pack.outputs.moved }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-pip ninja-build libllvm19 musl-tools autoconf automake libtool zlib1g-dev
+          pip3 install meson==1.7.0
+
+      - uses: mymindstorm/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16
+        with:
+          version: '3.1.50'
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      # a state that failed is not built again.
+      - uses: actions/cache@v5
+        with:
+          path: |
+            .follow/rizin
+            .follow/state.json
+          key: follow-${{ github.run_id }}
+          restore-keys: follow-
+
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository_owner }}/rzweb
+          path: .rzweb
+          sparse-checkout: mcp/test
+          persist-credentials: false
+
+      - name: Follow
+        env:
+          BUILDS: ${{ inputs.builds || '3' }}
+        run: |
+          git config user.name "$GITHUB_REPOSITORY_OWNER"
+          git config user.email "$GITHUB_REPOSITORY_OWNER@users.noreply.github.com"
+          # 2: something could not be fetched, the next run tries again.
+          python3 follow.py --builds "$BUILDS" --rows .rzweb/mcp/test/commands.json || [ $? = 2 ]
+
+      - name: Report
+        if: always()
+        run: |
+          [ ! -f .follow/report.md ] || cat .follow/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Pack the new source
+        id: pack
+        run: |
+          [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ] || exit 0
+          git format-patch --quiet --output-directory .follow/moved "$GITHUB_SHA"
+          git bundle create .follow/moved.bundle "$GITHUB_SHA..HEAD"
+          echo "moved=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: follow
+          include-hidden-files: true
+          path: |
+            .follow/report.md
+            .follow/state.json
+            .follow/*.log
+            .follow/moved
+            .follow/tree/reports/*.jsonl
+            .follow/tree/reports/*.csv
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v7
+        if: steps.pack.outputs.moved
+        with:
+          name: engine
+          include-hidden-files: true
+          if-no-files-found: error
+          path: |
+            .follow/passed
+            .follow/moved.bundle
+          retention-days: 14
+
+  publish:
+    if: github.ref == 'refs/heads/main' && needs.follow.outputs.moved
+    needs: follow
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: build-${{ github.ref }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository_owner }}/rzweb
+          path: .rzweb
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: engine.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: engine
+          path: .follow
+
+      # main changed meanwhile, so what passed is not this state. the next run tries again.
+      - name: Publish
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(git ls-remote origin refs/heads/main | cut -f1)" != "$GITHUB_SHA" ]; then
+            echo "main changed meanwhile, so nothing was published." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git fetch --quiet .follow/moved.bundle HEAD
+          # the job before ran programs of rizin's sources, so nothing else of its commit is taken.
+          other=$(git diff --name-only --no-renames "$GITHUB_SHA" FETCH_HEAD -- . ':!COMMIT' ':!VERSION' ':!patches')
+          if [ -n "$other" ]; then
+            echo "the new source changes more than its commit, version and patches, so nothing was published:" $other >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          git checkout --quiet --detach FETCH_HEAD
+          git push origin HEAD:refs/heads/main
+          python3 pages.py .follow/passed --weekly .rzweb "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.git" |
+            tee -a "$GITHUB_STEP_SUMMARY"

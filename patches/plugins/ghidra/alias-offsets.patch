@@ -1,0 +1,137 @@
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/varmap.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/varmap.cc
+index 27330a2..d8cad8f 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/varmap.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/varmap.cc
+@@ -666,8 +666,9 @@ void AliasChecker::gatherInternal(void) const
+   if (spacebase == (Varnode *)0) return; // No possible alias
+ 
+   gatherAdditiveBase(spacebase,addBase);
++  map<const Varnode *,uintb> known;
+   for(vector<AddBase>::iterator iter=addBase.begin();iter!=addBase.end();++iter) {
+-    uintb offset = gatherOffset((*iter).base);
++    uintb offset = gatherOffset((*iter).base,known);
+     offset = AddrSpace::addressToByte(offset,space->getWordSize()); // Convert to byte offset
+     alias.push_back(offset);
+     if (direction == 1) {
+@@ -812,49 +813,71 @@ void AliasChecker::gatherAdditiveBase(Varnode *startvn,vector<AddBase> &addbase)
+ /// Treat \b vn as the result of a series of ADD operations.
+ /// Examine all the constant terms of this sum and add them together by traversing
+ /// the syntax tree rooted at \b vn, backwards, only through additive operations.
++/// a Varnode can be part of many sums, or of the same one many times, so each is worked out once.
+ /// \param vn is the given Varnode to gather off of
++/// \param known holds the sub-sums that are already worked out
+ /// \return the resulting sub-sum
+-uintb AliasChecker::gatherOffset(Varnode *vn)
++uintb AliasChecker::gatherOffset(const Varnode *vn,map<const Varnode *,uintb> &known)
+ 
+ {
+-  uintb retval;
+-  Varnode *othervn;
+-
+-  if (vn->isConstant()) return vn->getOffset();
+-  PcodeOp *def = vn->getDef();
+-  if (def == (PcodeOp *)0) return 0;
+-  switch(def->code()) {
+-  case CPUI_COPY:
+-    retval = gatherOffset(def->getIn(0));
+-    break;
+-  case CPUI_PTRSUB:
+-  case CPUI_INT_ADD:
+-    retval = gatherOffset(def->getIn(0));
+-    retval += gatherOffset(def->getIn(1));
+-    break;
+-  case CPUI_INT_SUB:
+-    retval = gatherOffset(def->getIn(0));
+-    retval -= gatherOffset(def->getIn(1));
+-    break;
+-  case CPUI_PTRADD:
+-    othervn = def->getIn(2);
+-    retval = gatherOffset(def->getIn(0));
+-    if (def->getIn(1)->isConstant())
+-      retval = retval + def->getIn(1)->getOffset() * othervn->getOffset();
+-    else if (othervn->getOffset()==1) {
+-      // We need to treat PTRADD exactly as if it were encoded as an ADD and MULT
+-      // Because a plain MULT truncates the ADD tree
+-      // We only follow getIn(1) if the PTRADD multiply is by 1
+-     retval = retval + gatherOffset(def->getIn(1));
++  vector<const Varnode *> path(1,vn);
++
++  while(!path.empty()) {
++    checkStop();
++    const Varnode *cur = path.back();
++    const PcodeOp *def = cur->getDef();
++    const Varnode *term[2] = { (const Varnode *)0, (const Varnode *)0 };
++    uintb val = 0;
++    bool negate = false;
++
++    if (cur->isConstant())
++      val = cur->getOffset();
++    else if (def != (const PcodeOp *)0) {
++      switch(def->code()) {
++      case CPUI_COPY:
++	term[0] = def->getIn(0);
++	break;
++      case CPUI_INT_SUB:
++	negate = true;
++	// fallthru
++      case CPUI_PTRSUB:
++      case CPUI_INT_ADD:
++	term[0] = def->getIn(0);
++	term[1] = def->getIn(1);
++	break;
++      case CPUI_PTRADD:
++	term[0] = def->getIn(0);
++	if (def->getIn(1)->isConstant())
++	  val = def->getIn(1)->getOffset() * def->getIn(2)->getOffset();
++	else if (def->getIn(2)->getOffset()==1) {
++	  // We need to treat PTRADD exactly as if it were encoded as an ADD and MULT
++	  // Because a plain MULT truncates the ADD tree
++	  // We only follow getIn(1) if the PTRADD multiply is by 1
++	  term[1] = def->getIn(1);
++	}
++	break;
++      case CPUI_SEGMENTOP:
++	term[0] = def->getIn(2);
++	break;
++      default:
++	break;
++      }
++    }
++    int4 i;
++    for(i=0;i<2;++i) {
++      if (term[i] == (const Varnode *)0) continue;
++      map<const Varnode *,uintb>::const_iterator iter = known.find(term[i]);
++      if (iter == known.end()) break;
++      val = (i==1 && negate) ? val - (*iter).second : val + (*iter).second;
++    }
++    if (i<2) {
++      path.push_back(term[i]);
++      continue;
+     }
+-    break;
+-  case CPUI_SEGMENTOP:
+-    retval = gatherOffset(def->getIn(2));
+-    break;
+-  default:
+-    retval = 0;
++    known[cur] = cur->isConstant() ? val : val & calc_mask(cur->getSize());
++    path.pop_back();
+   }
+-  return retval & calc_mask(vn->getSize());
++  return known[vn];
+ }
+ 
+ /// \param spc is the address space being analyzed
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/varmap.hh b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/varmap.hh
+index 5143b24..939494e 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/varmap.hh
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/varmap.hh
+@@ -162,7 +162,7 @@ public:
+   const vector<AddBase> &getAddBase(void) const { return addBase; }	///< Get the collection of pointer Varnodes
+   const vector<uintb> &getAlias(void) const { return alias; }		///< Get the list of alias starting offsets
+   static void gatherAdditiveBase(Varnode *startvn,vector<AddBase> &addbase);
+-  static uintb gatherOffset(Varnode *vn);
++  static uintb gatherOffset(const Varnode *vn,map<const Varnode *,uintb> &known);
+ };
+ 
+ /// \brief A container for hints about the data-type layout of an address space

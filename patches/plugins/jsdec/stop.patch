@@ -1,0 +1,28 @@
+diff --git a/c/jsdec-plugin.c b/c/jsdec-plugin.c
+--- a/c/jsdec-plugin.c
++++ b/c/jsdec-plugin.c
+@@ -114,6 +114,11 @@
+ 	jsdec_free(dec);
+ }
+ 
++// ends the script when the person stops the command.
++static int js_stopped(JSRuntime *rt, void *core) {
++	return rz_interrupt_is_breaked(((RzCore *)core)->intr);
++}
++
+ static bool jsdec_main(RzCore *core, const char *arg) {
+ 	ExecContext ectx;
+ 	ectx.core = core;
+@@ -123,9 +128,12 @@
+ 		return false;
+ 	}
+ 
++	rz_interrupt_break_push(core->intr, NULL, NULL);
++	JS_SetInterruptHandler(JS_GetRuntime(jsdec_context(dec)), js_stopped, core);
+ 	ectx.bed = rz_interrupt_sleep_begin(core->intr);
+ 	bool ret = jsdec_run(dec);
+ 	rz_interrupt_sleep_end(core->intr, ectx.bed);
++	rz_interrupt_break_pop(core->intr);
+ 
+ 	jsdec_destroy(dec, &ectx);
+ 	return ret;

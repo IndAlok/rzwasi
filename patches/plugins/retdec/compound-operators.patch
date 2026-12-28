@@ -1,0 +1,32 @@
+diff --git a/retdec/src/llvmir2hll/hll/compound_op_manager.cpp b/retdec/src/llvmir2hll/hll/compound_op_manager.cpp
+index 188f704..83cbf3a 100644
+--- a/retdec/src/llvmir2hll/hll/compound_op_manager.cpp
++++ b/retdec/src/llvmir2hll/hll/compound_op_manager.cpp
+@@ -40,6 +40,18 @@ bool isSupportedLhs(ShPtr<Expression> expr) {
+ 		isa<StructIndexOpExpr>(expr);
+ }
+ 
++/**
++* @brief Checks if @a expr itself is an operation with a compound operator. One
++*        that lies deeper, like in <tt>a = *(a + 8)</tt>, has none.
++*/
++bool isSupportedRhs(ShPtr<Expression> expr) {
++	return isa<AddOpExpr>(expr) || isa<SubOpExpr>(expr) ||
++		isa<MulOpExpr>(expr) || isa<DivOpExpr>(expr) ||
++		isa<ModOpExpr>(expr) || isa<BitShlOpExpr>(expr) ||
++		isa<BitShrOpExpr>(expr) || isa<BitAndOpExpr>(expr) ||
++		isa<BitOrOpExpr>(expr) || isa<BitXorOpExpr>(expr);
++}
++
+ }
+ 
+ /**
+@@ -158,7 +170,7 @@ CompoundOpManager::CompoundOp CompoundOpManager::tryOptimizeToCompoundOp(
+ 	// Set to default result.
+ 	createResultingBinaryCompoundOp("=", rhs);
+ 
+-	if (!isSupportedLhs(lhs)) {
++	if (!isSupportedLhs(lhs) || !isSupportedRhs(rhs)) {
+ 		return compoundOp;
+ 	}
+ 	lhsOfAssignStmt = lhs;

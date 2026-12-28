@@ -1,0 +1,354 @@
+diff --git a/librz/bin/bobj.c b/librz/bin/bobj.c
+index 0d28b44..316d4e9 100644
+--- a/librz/bin/bobj.c
++++ b/librz/bin/bobj.c
+@@ -204,6 +204,7 @@ RZ_IPI void rz_bin_object_free(RzBinObject *o) {
+ 	rz_pvector_free(o->imports);
+ 	rz_pvector_free(o->libs);
+ 	rz_pvector_free(o->maps);
++	rz_vector_free(o->map_tops);
+ 	rz_pvector_free(o->mem);
+ 	rz_pvector_free(o->sections);
+ 	rz_pvector_free(o->symbols);
+@@ -625,7 +626,8 @@ RZ_IPI RzBinObject *rz_bin_object_find_by_arch_bits(RzBinFile *bf, RZ_NONNULL co
+  * \brief Put the given address on top of o's base address
+  */
+ RZ_API ut64 rz_bin_object_addr_with_base(RzBinObject *o, ut64 addr) {
+-	return o ? addr + o->baddr_shift : addr;
++	// what has no address does not get one from the base.
++	return o && addr != UT64_MAX ? addr + o->baddr_shift : addr;
+ }
+ 
+ /* \brief Resolve the given address pair to a vaddr if possible
+@@ -913,21 +915,73 @@ static ut64 map_p2v(RzBinMap *m, ut64 paddr) {
+ 	return m->vaddr + delta;
+ }
+ 
++static bool map_shows(RzBinMap *m, ut64 paddr, ut64 vaddr) {
++	ut64 delta = vaddr - m->vaddr;
++	return delta < m->vsize && delta < m->psize && m->paddr + delta == paddr;
++}
++
++static RZ_BORROW RzBinMap *top_map_at(RzBinObject *obj, ut64 vaddr) {
++	if (!obj->map_tops) {
++		return NULL;
++	}
++	size_t i;
++#define CMP_TOP(x, y) (RZ_NUM_CMP(x, ((RzBinMapTop *)(y))->from))
++	rz_vector_upper_bound(obj->map_tops, vaddr, i, CMP_TOP);
++#undef CMP_TOP
++	return i ? ((RzBinMapTop *)rz_vector_index_ptr(obj->map_tops, i - 1))->map : NULL;
++}
++
++/**
++ * \brief tell whether something at \p vaddr, which the file has at \p paddr, lies under another map that shows other bytes there
++ *
++ * the later maps are on top, as when they are mapped.
++ *
++ * \param obj Reference to \p RzBinObject
++ * \param paddr Offset in the file
++ * \param vaddr virtual address without the shift of the base
++ */
++RZ_API bool rz_bin_object_is_covered(RZ_NONNULL RzBinObject *obj, ut64 paddr, ut64 vaddr) {
++	rz_return_val_if_fail(obj, false);
++	RzBinMap *top = top_map_at(obj, vaddr);
++	if (!top || map_shows(top, paddr, vaddr)) {
++		return false;
++	}
++	void **it;
++	rz_pvector_foreach (obj->maps, it) {
++		if (rz_bin_map_has_end(*it) && map_shows(*it, paddr, vaddr)) {
++			return true;
++		}
++	}
++	return false;
++}
++
+ /**
+  * \brief Convert offset in the file to virtual address according to binary mappings
+  *
++ * an address where another map shows other bytes does not count.
++ *
+  * \param obj Reference to \p RzBinObject
+  * \param paddr Offset in the file
+  * \return Converted offset to virtual address or UT64_MAX if the conversion cannot be done
+  */
+ RZ_API ut64 rz_bin_object_p2v(RZ_NONNULL RzBinObject *obj, ut64 paddr) {
+ 	rz_return_val_if_fail(obj, UT64_MAX);
+-	RzBinMap *m = rz_bin_object_get_map_at(obj, paddr, false);
+-	if (!m) {
+-		return UT64_MAX;
++	void **it;
++	rz_pvector_foreach_prev (obj->maps, it) {
++		RzBinMap *map = *it;
++		if (paddr < map->paddr || paddr - map->paddr >= map->psize) {
++			continue;
++		}
++		ut64 vaddr = map_p2v(map, paddr);
++		if (vaddr == UT64_MAX) {
++			continue;
++		}
++		RzBinMap *top = top_map_at(obj, vaddr);
++		if (!top || map_shows(top, paddr, vaddr)) {
++			return vaddr;
++		}
+ 	}
+-
+-	return map_p2v(m, paddr);
++	return UT64_MAX;
+ }
+ 
+ /**
+diff --git a/librz/bin/bobj_process_map.c b/librz/bin/bobj_process_map.c
+index 9d137c4..4033bfb 100644
+--- a/librz/bin/bobj_process_map.c
++++ b/librz/bin/bobj_process_map.c
+@@ -4,10 +4,75 @@
+ #include <rz_bin.h>
+ #include "i/private.h"
+ 
++static int compare_top(const void *a, const void *b, void *user) {
++	const RzBinMapTop *x = a, *y = b;
++	return RZ_NUM_CMP(x->from, y->from);
++}
++
++static size_t find_empty(size_t *next, size_t i) {
++	while (next[i] != i) {
++		i = next[i] = next[next[i]];
++	}
++	return i;
++}
++
++/**
++ * \brief work out once which map is on top at each address
++ *
++ * the later maps are on top, as when they are mapped.
++ */
++static RZ_OWN RzVector /*<RzBinMapTop>*/ *find_tops(RzPVector /*<RzBinMap *>*/ *maps) {
++	RzVector *tops = rz_vector_new(sizeof(RzBinMapTop), NULL, NULL);
++	if (!tops) {
++		return NULL;
++	}
++	void **it;
++	rz_pvector_foreach (maps, it) {
++		RzBinMap *map = *it;
++		if (map->vsize && rz_bin_map_has_end(map)) {
++			rz_vector_push(tops, &(RzBinMapTop){ .from = map->vaddr });
++			rz_vector_push(tops, &(RzBinMapTop){ .from = map->vaddr + map->vsize });
++		}
++	}
++	rz_vector_sort(tops, compare_top, false, NULL);
++
++	const size_t len = rz_vector_len(tops);
++	size_t *next = RZ_NEWS(size_t, len + 1);
++	if (!next) {
++		rz_vector_free(tops);
++		return NULL;
++	}
++	for (size_t i = 0; i <= len; i++) {
++		next[i] = i;
++	}
++	rz_pvector_foreach_prev (maps, it) {
++		RzBinMap *map = *it;
++		if (!map->vsize || !rz_bin_map_has_end(map)) {
++			continue;
++		}
++		size_t i;
++#define CMP_TOP(x, y) (RZ_NUM_CMP(x, ((RzBinMapTop *)(y))->from))
++		rz_vector_lower_bound(tops, map->vaddr, i, CMP_TOP);
++#undef CMP_TOP
++		while ((i = find_empty(next, i)) < len) {
++			RzBinMapTop *top = rz_vector_index_ptr(tops, i);
++			if (top->from >= map->vaddr + map->vsize) {
++				break;
++			}
++			top->map = map;
++			next[i] = i + 1;
++		}
++	}
++	free(next);
++	return tops;
++}
++
+ RZ_IPI void rz_bin_set_and_process_maps(RzBinFile *bf, RzBinObject *o) {
+ 	RzBinPlugin *plugin = o->plugin;
+ 
+ 	rz_pvector_free(o->maps);
++	rz_vector_free(o->map_tops);
++	o->map_tops = NULL;
+ 	if (!plugin->maps || !(o->maps = plugin->maps(bf))) {
+ 		o->maps = rz_pvector_new((RzPVectorFree)rz_bin_map_free);
+ 		return;
+@@ -20,4 +85,5 @@ RZ_IPI void rz_bin_set_and_process_maps(RzBinFile *bf, RzBinObject *o) {
+ 		// rebase physical address
+ 		element->paddr += o->opts.loadaddr;
+ 	}
++	o->map_tops = find_tops(o->maps);
+ }
+diff --git a/librz/bin/format/elf/elf.c b/librz/bin/format/elf/elf.c
+index 44caf8a2..498deb3e 100644
+--- a/librz/bin/format/elf/elf.c
++++ b/librz/bin/format/elf/elf.c
+@@ -110,6 +110,10 @@ static bool in_physical_phdr(RzBinElfSegment *segment, ut64 addr) {
+ 	return addr >= segment->data.p_offset && addr < segment->data.p_offset + segment->data.p_filesz;
+ }
+ 
++static ut64 segment_v2p(RzBinElfSegment *segment, ut64 vaddr) {
++	return segment->data.p_offset + vaddr - segment->data.p_vaddr;
++}
++
+ static bool init_phdr_sdb(ELFOBJ *bin) {
+ 	return sdb_num_set(bin->kv, "elf_phdr.offset", bin->ehdr.e_phoff) &&
+ 		sdb_num_set(bin->kv, "elf_phdr.size", sizeof(Elf_(Phdr))) &&
+@@ -511,12 +515,34 @@ ut64 Elf_(rz_bin_elf_v2p)(RZ_NONNULL ELFOBJ *bin, ut64 vaddr) {
+ 		return UT64_MAX;
+ 	}
+ 
+-	RzBinElfSegment *segment;
++	// of segments at the same address the last one is on top, and the program memory of a Harvard machine is over its data memory.
++	RzBinElfSegment *segment, *top = NULL;
+ 	rz_bin_elf_foreach_segments(bin, segment) {
+-		if (segment->data.p_type == PT_LOAD && in_virtual_phdr(segment, vaddr)) {
+-			return segment->data.p_offset + vaddr - segment->data.p_vaddr;
++		if (segment->data.p_type == PT_LOAD && in_virtual_phdr(segment, vaddr) && (!top || segment->is_program || !top->is_program)) {
++			top = segment;
+ 		}
+ 	}
+ 
+-	return UT64_MAX;
++	return top ? segment_v2p(top, vaddr) : UT64_MAX;
++}
++
++/**
++ * \brief convert the virtual address of something in \p section to the physical address
++ *
++ * another segment can lie over the one of the section, as in a program with overlays.
++ */
++ut64 Elf_(rz_bin_elf_v2p_in_section)(RZ_NONNULL ELFOBJ *bin, RZ_NULLABLE RzBinElfSection *section, ut64 vaddr) {
++	rz_return_val_if_fail(bin, UT64_MAX);
++
++	if (section && Elf_(rz_bin_elf_has_segments)(bin)) {
++		RzBinElfSegment *segment;
++		rz_bin_elf_foreach_segments(bin, segment) {
++			if (segment->data.p_type == PT_LOAD && in_virtual_phdr(segment, vaddr) && in_physical_phdr(segment, section->offset) &&
++				segment_v2p(segment, section->rva) == section->offset) {
++				return segment_v2p(segment, vaddr);
++			}
++		}
++	}
++
++	return Elf_(rz_bin_elf_v2p)(bin, vaddr);
+ }
+diff --git a/librz/bin/format/elf/elf.h b/librz/bin/format/elf/elf.h
+index ec835d51..016a83a4 100644
+--- a/librz/bin/format/elf/elf.h
++++ b/librz/bin/format/elf/elf.h
+@@ -259,6 +259,7 @@ RZ_OWN ELFOBJ *Elf_(rz_bin_elf_new_gnu_debugdata_buf)(RZ_NONNULL RzBuffer *buf,
+ void Elf_(rz_bin_elf_free)(RZ_NULLABLE ELFOBJ *bin);
+ ut64 Elf_(rz_bin_elf_p2v)(RZ_NONNULL ELFOBJ *bin, ut64 paddr);
+ ut64 Elf_(rz_bin_elf_v2p)(RZ_NONNULL ELFOBJ *bin, ut64 vaddr);
++ut64 Elf_(rz_bin_elf_v2p_in_section)(RZ_NONNULL ELFOBJ *bin, RZ_NULLABLE RzBinElfSection *section, ut64 vaddr);
+ 
+ // elf_arm.c
+ #define rz_bin_elf_fix_arm_thumb_object_dispatch(object) \
+diff --git a/librz/bin/format/elf/elf_symbols.c b/librz/bin/format/elf/elf_symbols.c
+index 57dacc3c..4352b116 100644
+--- a/librz/bin/format/elf/elf_symbols.c
++++ b/librz/bin/format/elf/elf_symbols.c
+@@ -231,7 +231,7 @@ static bool convert_elf_symbol_entry(ELFOBJ *bin, struct symbols_segment *segmen
+ 			elf_symbol->vaddr = Elf_(rz_bin_elf_p2v)(bin, elf_symbol->paddr);
+ 		} else {
+ 			elf_symbol->vaddr = (ut64)symbol->st_value * scale;
+-			elf_symbol->paddr = Elf_(rz_bin_elf_v2p)(bin, elf_symbol->vaddr);
++			elf_symbol->paddr = Elf_(rz_bin_elf_v2p_in_section)(bin, section, elf_symbol->vaddr);
+ 		}
+ 	}
+ 
+diff --git a/librz/bin/i/private.h b/librz/bin/i/private.h
+index 9774fae..28bfc94 100644
+--- a/librz/bin/i/private.h
++++ b/librz/bin/i/private.h
+@@ -68,6 +68,15 @@ RZ_IPI void rz_bin_demangle_symbols_with_flags(RzBinObject *o, const RzDemangler
+ RZ_IPI RzBinProcessLanguage rz_bin_process_language_symbol(RzBinObject *o);
+ RZ_IPI RzBinProcessLanguage rz_bin_process_language_import(RzBinObject *o);
+ 
++typedef struct {
++	ut64 from; ///< Up to the next one
++	RZ_NULLABLE RzBinMap *map;
++} RzBinMapTop;
++
++static inline bool rz_bin_map_has_end(const RzBinMap *map) {
++	return !UT64_ADD_OVFCHK(map->psize, map->paddr) && !UT64_ADD_OVFCHK(map->vsize, map->vaddr);
++}
++
+ struct rz_bin_string_database_t {
+ 	RzPVector /*<RzBinString *>*/ *pvec; ///< Contains all the strings in list form
+ 	HtUP /*<ut64, RzBinString*>*/ *phys; ///< Contains all the strings but mapped by physical address
+diff --git a/librz/core/canalysis.c b/librz/core/canalysis.c
+index b5305322..d57183b0 100644
+--- a/librz/core/canalysis.c
++++ b/librz/core/canalysis.c
+@@ -4358,7 +4358,7 @@ static void analysis_global_vars_from_symbols(RzCore *core) {
+ 			continue;
+ 		}
+ 		ut64 addr = virt_addr ? rz_bin_object_get_vaddr(obj, sym->paddr, sym->vaddr) : sym->paddr;
+-		if (addr == UT64_MAX || addr == 0) {
++		if (addr == UT64_MAX || addr == 0 || (virt_addr && rz_bin_object_is_covered(obj, sym->paddr, sym->vaddr))) {
+ 			continue;
+ 		}
+ 		if (rz_analysis_var_global_get_byaddr_in(core->analysis, addr)) {
+diff --git a/librz/core/cbin.c b/librz/core/cbin.c
+index 08d4eb34..41fbd958 100644
+--- a/librz/core/cbin.c
++++ b/librz/core/cbin.c
+@@ -1203,6 +1203,11 @@ RZ_API bool rz_core_bin_apply_sections(RzCore *core, RzBinFile *binfile, bool va
+ 		ut64 addr = rva(o, section->paddr, section->vaddr, va_sect);
+ 
+ 		rz_name_filter(section->name, strlen(section->name) + 1, false);
++		if (va && rz_bin_object_is_covered(o, section->paddr, section->vaddr)) {
++			// the others keep their number.
++			section_index += !section->is_segment || segments_only;
++			continue;
++		}
+ 
+ 		char perms[5];
+ 		section_perms_str(perms, section->perm);
+@@ -1757,7 +1762,8 @@ RZ_API bool rz_core_bin_apply_symbols(RzCore *core, RzBinFile *binfile, bool va)
+ 		if (!symbol->name) {
+ 			continue;
+ 		}
+-		if (is_invalid_address_va(va, symbol->vaddr, symbol->paddr)) {
++		// a name of other bytes than those that are read there would be wrong.
++		if (is_invalid_address_va(va, symbol->vaddr, symbol->paddr) || (va && rz_bin_object_is_covered(o, symbol->paddr, symbol->vaddr))) {
+ 			continue;
+ 		}
+ 		ut64 addr = rva(o, symbol->paddr, symbol->vaddr, va);
+@@ -1862,7 +1868,7 @@ RZ_API bool rz_core_bin_apply_symbols(RzCore *core, RzBinFile *binfile, bool va)
+ 			if (!symbol->name) {
+ 				continue;
+ 			}
+-			if (is_invalid_address_va(va, symbol->vaddr, symbol->paddr)) {
++			if (is_invalid_address_va(va, symbol->vaddr, symbol->paddr) || (va && rz_bin_object_is_covered(o, symbol->paddr, symbol->vaddr))) {
+ 				continue;
+ 			}
+ 			if (is_special_symbol(symbol)) {
+diff --git a/librz/include/rz_bin.h b/librz/include/rz_bin.h
+index de093d5..15ddd16 100644
+--- a/librz/include/rz_bin.h
++++ b/librz/include/rz_bin.h
+@@ -338,6 +338,7 @@ typedef struct rz_bin_object_t {
+ 	ut64 obj_size;
+ 	RzPVector /*<RzBinVirtualFile *>*/ *vfiles;
+ 	RzPVector /*<RzBinMap *>*/ *maps;
++	RzVector /*<RzBinMapTop>*/ *map_tops; ///< Which of the maps is on top from an address on, sorted
+ 	RzPVector /*<RzBinSection *>*/ *sections;
+ 	RzPVector /*<RzBinImport *>*/ *imports;
+ 	RzPVector /*<RzBinSymbol *>*/ *symbols;
+@@ -1062,6 +1063,7 @@ RZ_API bool rz_bin_object_is_static(RZ_NONNULL RzBinObject *obj);
+ RZ_API RZ_OWN RzVector /*<RzBinSectionMap>*/ *rz_bin_object_sections_mapping_list(RZ_NONNULL RzBinObject *obj);
+ RZ_API RZ_OWN RzPVector /*<RzBinMap *>*/ *rz_bin_object_get_maps_at(RzBinObject *o, ut64 off, bool va);
+ RZ_API RZ_BORROW RzBinMap *rz_bin_object_get_map_at(RZ_NONNULL RzBinObject *o, ut64 off, bool va);
++RZ_API bool rz_bin_object_is_covered(RZ_NONNULL RzBinObject *obj, ut64 paddr, ut64 vaddr);
+ RZ_API ut64 rz_bin_object_p2v(RZ_NONNULL RzBinObject *obj, ut64 paddr);
+ RZ_API RzVector /*<ut64>*/ *rz_bin_object_p2v_all(RZ_NONNULL RzBinObject *obj, ut64 paddr);
+ RZ_API ut64 rz_bin_object_v2p(RZ_NONNULL RzBinObject *obj, ut64 vaddr);

@@ -1,0 +1,74 @@
+diff --git a/jaguar-gpu/jaguar-gpu.c b/jaguar-gpu/jaguar-gpu.c
+index 9b42c28..debdda8 100644
+--- a/jaguar-gpu/jaguar-gpu.c
++++ b/jaguar-gpu/jaguar-gpu.c
+@@ -51,7 +51,10 @@ static int notZero(int val) {
+ 	return val == 0 ? 32 : val;
+ }
+ 
+-static int disassemble(RzAsm *a, RzAsmOp *op, const ut8 *buf, int len) {
++static int disassemble(const RzAsm *a, RzAsmOp *op, const ut8 *buf, int len) {
++	if (len < 2) {
++		return -1;
++	}
+ 	const ut8 *p = buf; /* read pointer */
+ 
+ 	const uint word = rz_read_be16(p);
+@@ -60,7 +63,7 @@ static int disassemble(RzAsm *a, RzAsmOp *op, const ut8 *buf, int len) {
+ 	const uint reg1 = (word >> 5) & 31;
+ 	const uint reg2 = (word >> 0) & 31;
+ 
+-	uint pc = a->pc;
++	uint pc = rz_asm_get_pc(a);
+ 
+ 	pc += 2;
+ 	switch (opCode) {
+@@ -158,7 +161,7 @@ static int disassemble(RzAsm *a, RzAsmOp *op, const ut8 *buf, int len) {
+ 		asmprintf("cmp     r%d, r%d", reg1, reg2);
+ 		break;
+ 	case 31:
+-		asmprintf("cmpq    0x%x, r%d", reg1, reg2);
++		asmprintf("cmpq    %s0x%x, r%d", reg1 > 15 ? "-" : "", reg1 > 15 ? 32 - reg1 : reg1, reg2);
+ 		break;
+ 	case 32:
+ 		asmprintf("sat8    r%d", reg2);
+@@ -179,8 +182,12 @@ static int disassemble(RzAsm *a, RzAsmOp *op, const ut8 *buf, int len) {
+ 		asmprintf("movefa  r%d, r%d", reg1, reg2);
+ 		break;
+ 	case 38: {
++		if (len < 6) {
++			return -1;
++		}
+ 		uint low = rz_read_be16(p);
+-		uint high = rz_read_be16(p);
++		uint high = rz_read_be16(p + 2);
++		p += 4;
+ 		asmprintf("movei   0x%x, r%d", low | (high << 16), reg2);
+ 		break;
+ 	}
+@@ -260,7 +267,7 @@ static int disassemble(RzAsm *a, RzAsmOp *op, const ut8 *buf, int len) {
+ 		if (reg1 == 0)
+ 			asmprintf("pack    r%d", reg2);
+ 		else if (reg1 == 1)
+-			asmprintf("unpack    r%d", reg2);
++			asmprintf("unpack  r%d", reg2);
+ 		else
+ 			asmprintf("invalid");
+ 		break;
+@@ -278,6 +285,7 @@ RzAsmPlugin rz_asm_plugin_jaguar_gpu = {
+ 	.arch = "jaguar-gpu",
+ 	.author = "Sebastien Alaiwan",
+ 	.bits = 32,
++	.endian = RZ_SYS_ENDIAN_BIG,
+ 	.desc = "Disassembler for the Jaguar GPU",
+ 	.license = "LGPL3",
+ 	.disassemble = &disassemble,
+@@ -286,6 +294,7 @@ RzAsmPlugin rz_asm_plugin_jaguar_gpu = {
+ #ifndef CORELIB
+ RzLibStruct rizin_plugin = {
+ 	.type = RZ_LIB_TYPE_ASM,
+-	.data = &rz_asm_plugin_jaguar_gpu
++	.data = &rz_asm_plugin_jaguar_gpu,
++	.version = RZ_VERSION
+ };
+ #endif

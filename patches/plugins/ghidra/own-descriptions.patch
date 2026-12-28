@@ -1,0 +1,89 @@
+diff --git a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/sleigh_arch.cc b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/sleigh_arch.cc
+index e2a8aa6..c028468 100644
+--- a/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/sleigh_arch.cc
++++ b/ghidra/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/sleigh_arch.cc
+@@ -629,6 +629,7 @@ const vector<LanguageDescription> &SleighArchitecture::getDescriptions(void)
+ void SleighArchitecture::shutdown(void)
+ 
+ {
++  translators.clear();	// kept by the place in the list of descriptions
+   description.clear();  // static vector is destroyed by the normal exit handler
+ }
+ 
+diff --git a/src/SleighAsm.cpp b/src/SleighAsm.cpp
+index 2540858..ec152c0 100644
+--- a/src/SleighAsm.cpp
++++ b/src/SleighAsm.cpp
+@@ -27,11 +27,15 @@ void AsmLoadImage::resetBuffer(ut64 offset, const ut8 *data, size_t size)
+ 
+ void SleighAsm::init(const char *cpu, int bits, bool bigendian, RzConfig *cfg)
+ {
+-	if(description.empty())
++	const std::string wanted = getSleighHome(cfg);
++	if(description.empty() || wanted != home)
+ 	{
++		description.clear();
++		sleigh_id.clear();
++		home = wanted;
+ 		/* Initialize sleigh spec files */
+ 		rz_ghidra_lib_init();
+-		scanSleigh(getSleighHome(cfg));
++		scanSleigh(home);
+ 		collectSpecfiles();
+ 	}
+ 
+@@ -461,15 +465,10 @@ RzConfig *SleighAsm::getConfig(RzAnalysis *a)
+ std::string SleighAsm::getSleighHome(RzConfig *cfg)
+ {
+ 	const char varname[] = "ghidra.sleighhome";
+-	const char *path = nullptr;
+-
+ 	// user-set, for example from .rizinrc
+-	if(cfg && rz_config_node_get(cfg, varname))
+-	{
+-		path = rz_config_get(cfg, varname);
+-		if(path && *path)
+-			return path;
+-	}
++	const char *path = cfg ? rz_config_get_string(cfg, varname) : nullptr;
++	if(path && *path)
++		return path;
+ 
+ 	char *home = rz_ghidra_find_home();
+ 	if(!home)
+diff --git a/src/SleighAsm.h b/src/SleighAsm.h
+index aa3f20c..3c7417b 100644
+--- a/src/SleighAsm.h
++++ b/src/SleighAsm.h
+@@ -223,6 +223,7 @@ private:
+ 	ghidra::ContextInternal context;
+ 	ghidra::DocumentStorage docstorage;
+ 	ghidra::FileManage specpaths;
++	std::string home; // the folder of specpaths
+ 	std::vector<ghidra::LanguageDescription> description;
+ 	int languageindex;
+ 
+diff --git a/src/core_ghidra.cpp b/src/core_ghidra.cpp
+index 012615b..07deec9 100644
+--- a/src/core_ghidra.cpp
++++ b/src/core_ghidra.cpp
+@@ -81,13 +81,18 @@ static void Start(RzConfig *cfg)
+ {
+ 	rz_ghidra_lib_init();
+ 	static std::string used;
++	static bool shared = false;
+ 	std::string home = cfg_var_sleighhome.Get(cfg);
+-	if(home == used)
++	// a folder of one's own can have changed, or belong to another project.
++	if(home == used && shared)
+ 		return;
+ 	SleighArchitecture::shutdown();
+ 	SleighArchitecture::specpaths = FileManage();
+ 	SleighArchitecture::scanForSleighDirectories(home);
+ 	used = home;
++	char *found = rz_ghidra_find_home();
++	shared = found && home == found;
++	rz_mem_free(found);
+ }
+ 
+ class DecompilerLock

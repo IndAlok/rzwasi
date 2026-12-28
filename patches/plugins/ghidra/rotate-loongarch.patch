@@ -1,0 +1,44 @@
+diff --git a/ghidra/ghidra/Ghidra/Processors/Loongarch/data/languages/loongarch32_instructions.sinc b/ghidra/ghidra/Ghidra/Processors/Loongarch/data/languages/loongarch32_instructions.sinc
+index 5d18bee..8b8acd1 100644
+--- a/ghidra/ghidra/Ghidra/Processors/Loongarch/data/languages/loongarch32_instructions.sinc
++++ b/ghidra/ghidra/Ghidra/Processors/Loongarch/data/languages/loongarch32_instructions.sinc
+@@ -259,7 +259,7 @@
+ #0x001b0000	0xffff8000	r0:5,r5:5,r10:5	['reg0_5_s0', 'reg5_5_s0', 'reg10_5_s0']
+ :rotr.w  RD, RJ32src, RK32src  is op15_31=0x36 & RD & RJ32src & RK32src {
+ 	local shift:1 = RK32src(0) & 0x1f;
+-	local tmp1:4 = RJ32src s>> shift;
++	local tmp1:4 = RJ32src >> shift;
+ 	local tmp2:4 = RJ32src << (32 - shift);
+ 	local result = tmp1 + tmp2;
+ 
+@@ -271,7 +271,7 @@
+ #0x004c8000	0xffff8000	r0:5,r5:5,u10:5	['reg0_5_s0', 'reg5_5_s0', 'imm10_5_s0']
+ :rotri.w  RD, RJ32src, imm10_5 is op15_31=0x99 & RD & RJ32src & imm10_5 {
+ 	local shift:1 = imm10_5;
+-	local tmp1:4 = RJ32src s>> shift;
++	local tmp1:4 = RJ32src >> shift;
+ 	local tmp2:4 = RJ32src << (32 - shift);
+ 	local result = tmp1 + tmp2;
+ 
+diff --git a/ghidra/ghidra/Ghidra/Processors/Loongarch/data/languages/loongarch64_instructions.sinc b/ghidra/ghidra/Ghidra/Processors/Loongarch/data/languages/loongarch64_instructions.sinc
+index cea0d59..fe9c5c3 100644
+--- a/ghidra/ghidra/Ghidra/Processors/Loongarch/data/languages/loongarch64_instructions.sinc
++++ b/ghidra/ghidra/Ghidra/Processors/Loongarch/data/languages/loongarch64_instructions.sinc
+@@ -126,7 +126,7 @@
+ #0x001b8000	0xffff8000	r0:5,r5:5,r10:5	['reg0_5_s0', 'reg5_5_s0', 'reg10_5_s0']
+ :rotr.d RD, RJsrc, RKsrc              is op15_31=0x37 & RD & RJsrc & RKsrc {
+ 	local shift:1 = RKsrc(0) & 0x3f;
+-	local tmp1:8 = RJsrc s>> shift;
++	local tmp1:8 = RJsrc >> shift;
+ 	local tmp2:8 = RJsrc << (64 - shift);
+ 	RD = tmp1 + tmp2;
+ }
+@@ -135,7 +135,7 @@
+ #0x004d0000	0xffff0000	r0:5,r5:5,u10:6	['reg0_5_s0', 'reg5_5_s0', 'imm10_6_s0']
+ :rotri.d RD, RJsrc, imm10_6           is op16_31=0x4d & RD & RJsrc & imm10_6 {
+ 	local shift:1 = imm10_6 & 0x3f;
+-	local tmp1:8 = RJsrc s>> shift;
++	local tmp1:8 = RJsrc >> shift;
+ 	local tmp2:8 = RJsrc << (64 - shift);
+ 	RD = tmp1 + tmp2;
+ }

@@ -1,0 +1,515 @@
+diff --git a/librz/bin/bobj.c b/librz/bin/bobj.c
+index 316d4e98..100957bc 100644
+--- a/librz/bin/bobj.c
++++ b/librz/bin/bobj.c
+@@ -907,17 +907,29 @@ err:
+ 	return res;
+ }
+ 
+-static ut64 map_p2v(RzBinMap *m, ut64 paddr) {
+-	ut64 delta = paddr - m->paddr;
+-	if (delta >= m->vsize) {
++/**
++ * \brief offset of the opened file at which the map \p m begins, false when its bytes are not in the file
++ *
++ * a patched copy has only the part of the object, which can begin later in the file, as in a fat mach-o.
++ */
++static bool map_paddr(RzBinObject *obj, RzBinMap *m, ut64 *paddr) {
++	if (m->vfile_name && !strcmp(m->vfile_name, "reloc-targets")) {
++		return false;
++	}
++	*paddr = m->paddr + (m->vfile_name ? obj->boffset : 0);
++	return true;
++}
++
++static ut64 map_p2v(RzBinObject *obj, RzBinMap *m, ut64 paddr) {
++	ut64 from;
++	if (!map_paddr(obj, m, &from) || paddr - from >= RZ_MIN(m->psize, m->vsize)) {
+ 		return UT64_MAX;
+ 	}
+-	return m->vaddr + delta;
++	return m->vaddr + (paddr - from);
+ }
+ 
+-static bool map_shows(RzBinMap *m, ut64 paddr, ut64 vaddr) {
+-	ut64 delta = vaddr - m->vaddr;
+-	return delta < m->vsize && delta < m->psize && m->paddr + delta == paddr;
++static bool map_shows(RzBinObject *obj, RzBinMap *m, ut64 paddr, ut64 vaddr) {
++	return map_p2v(obj, m, paddr) == vaddr;
+ }
+ 
+ static RZ_BORROW RzBinMap *top_map_at(RzBinObject *obj, ut64 vaddr) {
+@@ -943,12 +955,12 @@ static RZ_BORROW RzBinMap *top_map_at(RzBinObject *obj, ut64 vaddr) {
+ RZ_API bool rz_bin_object_is_covered(RZ_NONNULL RzBinObject *obj, ut64 paddr, ut64 vaddr) {
+ 	rz_return_val_if_fail(obj, false);
+ 	RzBinMap *top = top_map_at(obj, vaddr);
+-	if (!top || map_shows(top, paddr, vaddr)) {
++	if (!top || map_shows(obj, top, paddr, vaddr)) {
+ 		return false;
+ 	}
+ 	void **it;
+ 	rz_pvector_foreach (obj->maps, it) {
+-		if (rz_bin_map_has_end(*it) && map_shows(*it, paddr, vaddr)) {
++		if (rz_bin_map_has_end(*it) && map_shows(obj, *it, paddr, vaddr)) {
+ 			return true;
+ 		}
+ 	}
+@@ -969,15 +981,12 @@ RZ_API ut64 rz_bin_object_p2v(RZ_NONNULL RzBinObject *obj, ut64 paddr) {
+ 	void **it;
+ 	rz_pvector_foreach_prev (obj->maps, it) {
+ 		RzBinMap *map = *it;
+-		if (paddr < map->paddr || paddr - map->paddr >= map->psize) {
+-			continue;
+-		}
+-		ut64 vaddr = map_p2v(map, paddr);
++		ut64 vaddr = map_p2v(obj, map, paddr);
+ 		if (vaddr == UT64_MAX) {
+ 			continue;
+ 		}
+ 		RzBinMap *top = top_map_at(obj, vaddr);
+-		if (!top || map_shows(top, paddr, vaddr)) {
++		if (!top || map_shows(obj, top, paddr, vaddr)) {
+ 			return vaddr;
+ 		}
+ 	}
+@@ -993,22 +1002,15 @@ RZ_API ut64 rz_bin_object_p2v(RZ_NONNULL RzBinObject *obj, ut64 paddr) {
+  */
+ RZ_API RzVector /*<ut64>*/ *rz_bin_object_p2v_all(RZ_NONNULL RzBinObject *obj, ut64 paddr) {
+ 	rz_return_val_if_fail(obj, NULL);
+-	RzPVector *maps = rz_bin_object_get_maps_at(obj, paddr, false);
+-	if (!maps) {
+-		return NULL;
+-	}
+-
+ 	RzVector *res = rz_vector_new(sizeof(ut64), NULL, NULL);
+ 	void **it;
+-	rz_pvector_foreach (maps, it) {
++	rz_pvector_foreach (obj->maps, it) {
+ 		RzBinMap *map = *(RzBinMap **)it;
+-		ut64 vaddr = map_p2v(map, paddr);
++		ut64 vaddr = map_p2v(obj, map, paddr);
+ 		if (vaddr != UT64_MAX) {
+ 			rz_vector_push(res, &vaddr);
+ 		}
+ 	}
+-
+-	rz_pvector_free(maps);
+ 	return res;
+ }
+ 
+@@ -1026,11 +1028,11 @@ RZ_API ut64 rz_bin_object_v2p(RZ_NONNULL RzBinObject *obj, ut64 vaddr) {
+ 		return UT64_MAX;
+ 	}
+ 
+-	ut64 delta = vaddr - m->vaddr;
+-	if (delta >= m->psize) {
++	ut64 from, delta = vaddr - m->vaddr;
++	if (delta >= m->psize || !map_paddr(obj, m, &from)) {
+ 		return UT64_MAX;
+ 	}
+-	return m->paddr + delta;
++	return from + delta;
+ }
+ 
+ /**
+diff --git a/librz/bin/format/mach0/mach0.h b/librz/bin/format/mach0/mach0.h
+index a52ab0f5..fe81028e 100644
+--- a/librz/bin/format/mach0/mach0.h
++++ b/librz/bin/format/mach0/mach0.h
+@@ -105,7 +105,12 @@ struct reloc_t {
+ 	char name[256];
+ 	bool external : 1,
+ 		pc_relative : 1,
+-		chained : 1;
++		chained : 1,
++		of_section : 1, ///< from the table of a section of an object file, patched by its type
++		second : 1; ///< second one of a pair at the same address
++	ut64 there; ///< what the file has at the place, with of_section
++	ut8 half; ///< r_length of a movw or movt of 32-bit arm: 1 is the upper half, 2 is thumb
++	ut16 other_half; ///< what the pair has of the address that the movw or movt has the half of
+ 	ut8 size;
+ 	ut64 target; ///< virtual address the relocation points to (within the reloc targets map), set when patching
+ };
+@@ -516,6 +521,7 @@ RZ_IPI RZ_OWN char *MACH0_(read_chained_symbol)(RZ_BORROW RZ_NONNULL struct MACH
+ RZ_IPI bool MACH0_(needs_reloc_patching)(RZ_NONNULL const struct MACH0_(obj_t) * obj);
+ RZ_IPI ut64 MACH0_(reloc_target_size)(RZ_NONNULL const struct MACH0_(obj_t) * obj);
+ RZ_IPI ut64 MACH0_(reloc_targets_vfile_size)(RZ_NONNULL const struct MACH0_(obj_t) * obj);
++RZ_IPI const char *MACH0_(section_reloc_name)(RZ_NONNULL const struct MACH0_(obj_t) * bin, ut8 type);
+ RZ_IPI ut64 MACH0_(reloc_targets_map_base)(RZ_NONNULL const struct MACH0_(obj_t) * obj);
+ RZ_IPI bool MACH0_(needs_patched_vfile)(RZ_NONNULL const struct MACH0_(obj_t) * obj);
+ RZ_IPI void MACH0_(apply_patches)(RZ_NONNULL const struct MACH0_(obj_t) * obj, RZ_NONNULL RZ_OUT RzBuffer *out_buf);
+diff --git a/librz/bin/format/mach0/mach0_relocs.c b/librz/bin/format/mach0/mach0_relocs.c
+index c28c8e86..1eb05ad5 100644
+--- a/librz/bin/format/mach0/mach0_relocs.c
++++ b/librz/bin/format/mach0/mach0_relocs.c
+@@ -47,7 +47,7 @@ static bool read_relocation_info(RzBuffer *buf, ut64 *offset, struct relocation_
+ 
+ static int reloc_comparator(struct reloc_t *a, struct reloc_t *b, void *user) {
+ 	// the difference of two ut64 does not fit in an int
+-	return a->addr < b->addr ? -1 : (a->addr > b->addr ? 1 : 0);
++	return a->addr < b->addr ? -1 : (a->addr > b->addr ? 1 : a->second - b->second);
+ }
+ 
+ /**
+@@ -603,6 +603,300 @@ static void parse_relocs_from_extrels(RzSkipList *dst, struct MACH0_(obj_t) * bi
+ 	parse_relocation_info(bin, buf, dst, bin->dysymtab.extreloff, bin->dysymtab.nextrel);
+ }
+ 
++static bool is_apple_64(const struct MACH0_(obj_t) * bin) {
++	return bin->hdr.cputype == CPU_TYPE_X86_64 || bin->hdr.cputype == CPU_TYPE_ARM64;
++}
++
++static bool is_arm_32(const struct MACH0_(obj_t) * bin) {
++	return bin->hdr.cputype == CPU_TYPE_ARM;
++}
++
++static bool is_first_of_pair(const struct MACH0_(obj_t) * bin, ut8 type) {
++	return bin->hdr.cputype == CPU_TYPE_X86_64 ? type == X86_64_RELOC_SUBTRACTOR
++						  : bin->hdr.cputype == CPU_TYPE_ARM64 && (type == ARM64_RELOC_SUBTRACTOR || type == ARM64_RELOC_ADDEND);
++}
++
++/**
++ * \brief reads the relocations that an object file has for each section
++ */
++static void parse_relocs_from_sections(RzSkipList *dst, struct MACH0_(obj_t) * bin, RzBuffer *buf) {
++	if (bin->hdr.filetype != MH_OBJECT || !bin->sects) {
++		return;
++	}
++	for (size_t i = 0; i < bin->nsects; i++) {
++		const struct MACH0_(section) *sect = &bin->sects[i];
++		ut64 cursor = sect->reloff;
++		if (cursor + (ut64)sect->nreloc * RELOCATION_INFO_SIZE > bin->size) {
++			RZ_LOG_WARN("mach0: the relocations of section %zu lie outside of the file.\n", i);
++			continue;
++		}
++		bool second = false;
++		struct reloc_t *before = NULL;
++		for (ut32 j = 0; j < sect->nreloc; j++) {
++			struct relocation_info info;
++			if (!read_relocation_info(buf, &cursor, &info, bin->big_endian)) {
++				break;
++			}
++			struct reloc_t *reloc = RZ_NEW0(struct reloc_t);
++			if (!reloc) {
++				return;
++			}
++			ut32 at = info.r_address;
++			if (!is_apple_64(bin) && at >> 31) {
++				// scattered: place, type, size and the address itself instead of a symbol
++				reloc->type = at >> 24 & 0xf;
++				reloc->size = 1 << (at >> 28 & 3);
++				reloc->pc_relative = at >> 30 & 1;
++				at &= 0xffffff;
++			} else {
++				reloc->type = info.r_type;
++				reloc->size = 1 << info.r_length;
++				reloc->pc_relative = info.r_pcrel;
++				reloc->external = info.r_extern;
++				reloc->ord = info.r_symbolnum;
++			}
++			if (is_arm_32(bin) && reloc->type == ARM_RELOC_PAIR) {
++				// belongs to the one before and has no place of its own
++				if (before) {
++					before->other_half = at;
++				}
++				free(reloc);
++				continue;
++			}
++			before = NULL;
++			if (is_arm_32(bin) && (reloc->type == ARM_RELOC_HALF || reloc->type == ARM_RELOC_HALF_SECTDIFF)) {
++				reloc->half = reloc->size == 8 ? 3 : reloc->size >> 1;
++				reloc->size = 4;
++			}
++			reloc->of_section = true;
++			reloc->second = second;
++			second = !second && is_first_of_pair(bin, reloc->type);
++			if (at >= sect->size || sect->size - at < reloc->size) {
++				free(reloc);
++				continue;
++			}
++			reloc->addr = sect->addr + at;
++			reloc->offset = sect->offset + at;
++			ut8 there[8];
++			if (rz_buf_read_at(buf, reloc->offset, there, reloc->size) != reloc->size) {
++				free(reloc);
++				continue;
++			}
++			reloc->there = rz_read_ble(there, bin->big_endian, reloc->size * 8);
++			if (bin->hdr.cputype == CPU_TYPE_ARM64 && reloc->type == ARM64_RELOC_ADDEND) {
++				reloc->addend = rz_bits_sign_ext64(reloc->ord, 24);
++				reloc->external = false;
++			} else if (reloc->external && bin->symtab && reloc->ord < bin->nsymtab) {
++				char *name = MACH0_(get_name)(bin, bin->symtab[reloc->ord].n_strx, false);
++				rz_str_ncpy(reloc->name, rz_str_get(name), sizeof(reloc->name) - 1);
++				free(name);
++			}
++			insert_reloc(dst, reloc);
++			before = reloc;
++		}
++	}
++}
++
++/// the halfwords of a thumb instruction, the first one above.
++static ut32 thumb_halves(ut32 word) {
++	return word << 16 | word >> 16;
++}
++
++/// computes what is written at a call or jump of 32-bit arm. a call changes between bl and blx with its target.
++static bool arm_branch_value(const struct reloc_t *reloc, bool to_thumb, ut32 *value) {
++	const ut32 place = reloc->addr;
++	if (reloc->type == ARM_RELOC_BR24) {
++		const ut32 code = reloc->there;
++		const bool exchanges = code >> 28 == 0xf;
++		// what the file has goes to the addend
++		const ut32 addend = place + 8 + ((st32)(code << 8) >> 6) + (exchanges ? code >> 23 & 2 : 0);
++		const ut32 by = (ut32)reloc->target + addend - place - 8;
++		if (to_thumb && (exchanges || code >> 24 == 0xeb)) {
++			*value = 0xfa000000 | (by & 2) << 23 | (by >> 2 & 0xffffff);
++			return true;
++		}
++		*value = (exchanges ? 0xeb000000 : code & 0xff000000) | (by >> 2 & 0xffffff);
++		return !(by & 3);
++	}
++	const ut32 code = thumb_halves(reloc->there);
++	const bool is_call = code & 0x4000, exchanges = is_call && !(code & 0x1000);
++	const ut32 sign = code >> 26 & 1, i1 = !((code >> 13 & 1) ^ sign), i2 = !((code >> 11 & 1) ^ sign);
++	ut32 addend = place + 4 + ((sign ? 0xff000000 : 0) | i1 << 23 | i2 << 22 | (code >> 16 & 0x3ff) << 12 | (code & 0x7ff) << 1);
++	if (exchanges) {
++		addend &= ~3;
++	}
++	const ut32 to = (ut32)reloc->target + addend;
++	const bool stays = to_thumb || !is_call;
++	const ut32 by = to - (stays ? place + 4 : (place + 4) & ~3), s = by >> 24 & 1;
++	*value = thumb_halves(0xf0008000 | (is_call ? 0x4000 : 0) | (stays ? 0x1000 : 0) | s << 26 | (by >> 12 & 0x3ff) << 16 |
++		(!(by >> 23 & 1) ^ s) << 13 | (!(by >> 22 & 1) ^ s) << 11 | (by >> 1 & 0x7ff));
++	return !(by & (stays ? 1 : 3));
++}
++
++/// computes what is written at a relocation of a machine with 32 bits
++static bool section_reloc_value_32(const struct MACH0_(obj_t) * bin, const struct reloc_t *reloc, ut64 *value) {
++	if (reloc->type == GENERIC_RELOC_VANILLA) {
++		// relative or not, the place is part of what the file has
++		*value = reloc->target + reloc->there;
++		return true;
++	}
++	if (bin->hdr.cputype == CPU_TYPE_POWERPC && reloc->type == PPC_RELOC_BR24) {
++		*value = (reloc->there & 0xfc000003) | ((reloc->target + reloc->there) & 0x03fffffc);
++		return true;
++	}
++	if (!is_arm_32(bin)) {
++		return false;
++	}
++	const struct MACH0_(nlist) *symbol = &bin->symtab[reloc->ord];
++	const bool defined = (symbol->n_type & 0x0e) == 0x0e;
++	ut32 code = reloc->there;
++	switch (reloc->type) {
++	case ARM_RELOC_BR24:
++	case ARM_THUMB_RELOC_BR22: {
++		// a function of another file is taken as one in the mode of the call
++		const bool same = reloc->type == ARM_THUMB_RELOC_BR22;
++		if (!arm_branch_value(reloc, defined ? symbol->n_desc & N_ARM_THUMB_DEF : same, &code)) {
++			return false;
++		}
++		*value = code;
++		return true;
++	}
++	case ARM_RELOC_HALF: {
++		const bool upper = reloc->half & 1, thumb = reloc->half & 2;
++		if (thumb) {
++			code = thumb_halves(code);
++		}
++		ut32 own = thumb ? (code >> 4 & 0xf000) | (code >> 15 & 0x800) | (code >> 4 & 0x700) | (code & 0xff)
++				 : (code >> 4 & 0xf000) | (code & 0xfff);
++		own = (ut32)reloc->target + (upper ? own << 16 | reloc->other_half : (ut32)reloc->other_half << 16 | own);
++		if (upper) {
++			own >>= 16;
++		}
++		*value = thumb ? thumb_halves((code & ~0x040f70ffU) | (own & 0xf000) << 4 | (own & 0x800) << 15 | (own & 0x700) << 4 | (own & 0xff))
++			       : (code & ~0x000f0fffU) | (own & 0xf000) << 4 | (own & 0xfff);
++		return true;
++	}
++	default:
++		return false;
++	}
++}
++
++/**
++ * \brief computes what is written at a relocation of an object file
++ * \param first the one before at the same address, which has the addend or the symbol to subtract, or NULL
++ * \return false when the relocation cannot be patched
++ */
++static bool section_reloc_value(const struct MACH0_(obj_t) * bin, const struct reloc_t *reloc, const struct reloc_t *first, ut64 *value) {
++	if (reloc->size != 4 && reloc->size != 8) {
++		return false;
++	}
++	if (!is_apple_64(bin)) {
++		return section_reloc_value_32(bin, reloc, value);
++	}
++	ut64 there = reloc->there;
++	st64 addend = rz_bits_sign_ext64(there, reloc->size * 8);
++	bool is_x86 = bin->hdr.cputype == CPU_TYPE_X86_64;
++	ut64 to = reloc->target;
++	if (reloc->type == (is_x86 ? X86_64_RELOC_UNSIGNED : ARM64_RELOC_UNSIGNED)) {
++		*value = to + addend - (first ? first->target : 0);
++		return true;
++	}
++	if (is_x86) {
++		switch (reloc->type) {
++		case X86_64_RELOC_SIGNED:
++		case X86_64_RELOC_SIGNED_1:
++		case X86_64_RELOC_SIGNED_2:
++		case X86_64_RELOC_SIGNED_4:
++		case X86_64_RELOC_BRANCH:
++			// the bytes that follow the field are part of the addend
++			*value = to + addend - reloc->addr - 4;
++			return true;
++		default:
++			return false;
++		}
++	}
++	if (first) {
++		to += first->addend;
++	}
++	switch (reloc->type) {
++	case ARM64_RELOC_BRANCH26:
++		*value = (there & ~0x3ffffffULL) | ((to - reloc->addr) >> 2 & 0x3ffffff);
++		return true;
++	case ARM64_RELOC_PAGE21: {
++		ut64 pages = (to >> 12) - (reloc->addr >> 12);
++		*value = (there & ~0x60ffffe0ULL) | (pages & 3) << 29 | (pages >> 2 & 0x7ffff) << 5;
++		return true;
++	}
++	case ARM64_RELOC_PAGEOFF12: {
++		// a load or store counts in units of its size
++		ut32 shift = (there & 0x3b000000) == 0x39000000 ? there >> 30 : 0;
++		if (!shift && (there & 0x3f800000) == 0x3d800000) {
++			shift = 4;
++		}
++		*value = (there & ~0x3ffc00ULL) | ((to & 0xfff) >> shift) << 10;
++		return true;
++	}
++	default:
++		return false;
++	}
++}
++
++static void add_patch(struct MACH0_(obj_t) * obj, ut64 paddr, ut32 size, ut64 value);
++
++/**
++ * \brief computes the writes for the relocations of an object file
++ */
++static void patch_section_relocs(struct MACH0_(obj_t) * obj, RzBinRelocTargetBuilder *targets) {
++	size_t left = 0;
++	RzSkipListNode *it;
++	struct reloc_t *reloc, *before = NULL;
++	rz_skiplist_foreach (obj->relocs, it, reloc) {
++		if (!reloc->of_section) {
++			continue;
++		}
++		if (reloc->external && reloc->ord < obj->nsymtab) {
++			const struct MACH0_(nlist) *symbol = &obj->symtab[reloc->ord];
++			bool defined = (symbol->n_type & 0x0e) == 0x0e; // N_TYPE, N_SECT
++			reloc->target = defined ? symbol->n_value : rz_bin_reloc_target_builder_get_target(targets, reloc->ord);
++		}
++		struct reloc_t *first = reloc->second && before && before->addr == reloc->addr ? before : NULL;
++		before = reloc;
++		if (is_first_of_pair(obj, reloc->type) && !reloc->second) {
++			continue;
++		}
++		if (!reloc->external && !(first && first->external)) {
++			// the sections lie where the assembler put them, so the bytes are right already
++			continue;
++		}
++		ut64 value = 0;
++		if (reloc->ord < obj->nsymtab && section_reloc_value(obj, reloc, first, &value)) {
++			add_patch(obj, reloc->offset, reloc->size, value);
++		} else {
++			left++;
++		}
++	}
++	if (left) {
++		RZ_LOG_WARN("mach0: %" PFMTSZu " relocations are listed but not written into the code. These places show what the file has.\n", left);
++	}
++}
++
++/**
++ * \brief returns the name of the type of a relocation of an object file, its number when the machine has no names here
++ */
++RZ_IPI const char *MACH0_(section_reloc_name)(RZ_NONNULL const struct MACH0_(obj_t) * bin, ut8 type) {
++	static const char *x86_64[] = { "X86_64_RELOC_UNSIGNED", "X86_64_RELOC_SIGNED", "X86_64_RELOC_BRANCH", "X86_64_RELOC_GOT_LOAD", "X86_64_RELOC_GOT", "X86_64_RELOC_SUBTRACTOR", "X86_64_RELOC_SIGNED_1", "X86_64_RELOC_SIGNED_2", "X86_64_RELOC_SIGNED_4", "X86_64_RELOC_TLV" };
++	static const char *arm64[] = { "ARM64_RELOC_UNSIGNED", "ARM64_RELOC_SUBTRACTOR", "ARM64_RELOC_BRANCH26", "ARM64_RELOC_PAGE21", "ARM64_RELOC_PAGEOFF12", "ARM64_RELOC_GOT_LOAD_PAGE21", "ARM64_RELOC_GOT_LOAD_PAGEOFF12", "ARM64_RELOC_POINTER_TO_GOT", "ARM64_RELOC_TLVP_LOAD_PAGE21", "ARM64_RELOC_TLVP_LOAD_PAGEOFF12", "ARM64_RELOC_ADDEND" };
++	static const char *numbers[] = { "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15" };
++	rz_return_val_if_fail(bin, NULL);
++	if (bin->hdr.cputype == CPU_TYPE_X86_64 && type < RZ_ARRAY_SIZE(x86_64)) {
++		return x86_64[type];
++	}
++	if (bin->hdr.cputype == CPU_TYPE_ARM64 && type < RZ_ARRAY_SIZE(arm64)) {
++		return arm64[type];
++	}
++	return numbers[type & 0xf];
++}
++
+ /**
+  * \brief Parses all the relocations of the binary and stores them into bin->relocs
+  * \param bin Mach-O object
+@@ -620,6 +914,7 @@ RZ_IPI void MACH0_(parse_relocs)(RZ_NONNULL struct MACH0_(obj_t) * bin, RZ_NONNU
+ 		parse_relocs_from_bind_opcodes(bin->relocs, bin, buf);
+ 		parse_relocs_from_indirect_syms(bin->relocs, bin);
+ 		parse_relocs_from_extrels(bin->relocs, bin, buf);
++		parse_relocs_from_sections(bin->relocs, bin, buf);
+ 	}
+ }
+ 
+@@ -800,6 +1095,9 @@ RZ_IPI void MACH0_(parse_patches)(RZ_NONNULL struct MACH0_(obj_t) * obj) {
+ 		void **it;
+ 		rz_pvector_foreach (obj->patchable_relocs, it) {
+ 			struct reloc_t *reloc = *it;
++			if (reloc->of_section) {
++				continue;
++			}
+ 			ut64 sym_addr = rz_bin_reloc_target_builder_get_target(targets, reloc->ord);
+ 			reloc->target = sym_addr;
+ 			ut64 value = 0;
+@@ -807,6 +1105,7 @@ RZ_IPI void MACH0_(parse_patches)(RZ_NONNULL struct MACH0_(obj_t) * obj) {
+ 				add_patch(obj, reloc->offset, RZ_MIN(sizeof(ut64), reloc->size), value);
+ 			}
+ 		}
++		patch_section_relocs(obj, targets);
+ 		rz_bin_reloc_target_builder_free(targets);
+ 	}
+ 
+diff --git a/librz/bin/p/bin_mach0.inc b/librz/bin/p/bin_mach0.inc
+index 77de8198..c3eda707 100644
+--- a/librz/bin/p/bin_mach0.inc
++++ b/librz/bin/p/bin_mach0.inc
+@@ -312,7 +312,9 @@ static RzPVector /*<RzBinSymbol *>*/ *mach0_symbols(RzBinFile *bf) {
+ 	RzSetU *symcache = rz_set_u_new();
+ 	bin = (struct MACH0_(obj_t) *)obj->bin_obj;
+ 	for (i = 0; !syms[i].last; i++) {
+-		if (syms[i].name == NULL || syms[i].name[0] == '\0' || syms[i].addr < 100) {
++		if (syms[i].name == NULL || syms[i].name[0] == '\0' ||
++			// the first functions of an object are at low addresses
++			(syms[i].addr < 100 && bin->hdr.filetype != MH_OBJECT)) {
+ 			continue;
+ 		}
+ 		if (!(ptr = RZ_NEW0(RzBinSymbol))) {
+@@ -511,6 +513,10 @@ static RzPVector /*<RzBinReloc *>*/ *mach0_relocs(RzBinFile *bf) {
+ 			break;
+ 		}
+ 		ptr->type = reloc->type;
++		if (reloc->of_section) {
++			ptr->type = reloc->size * 8;
++			ptr->print_name = MACH0_(section_reloc_name)(bin, reloc->type);
++		}
+ 		ptr->additive = 0;
+ 		if (reloc->name[0]) {
+ 			RzBinImport *imp;
+@@ -519,7 +525,7 @@ static RzPVector /*<RzBinReloc *>*/ *mach0_relocs(RzBinFile *bf) {
+ 				break;
+ 			}
+ 			ptr->import = imp;
+-		} else if (reloc->ord >= 0 && reloc->ord < rz_pvector_len(&bin->imports_by_ord)) {
++		} else if (!reloc->of_section && reloc->ord >= 0 && reloc->ord < rz_pvector_len(&bin->imports_by_ord)) {
+ 			ptr->import = rz_pvector_at(&bin->imports_by_ord, reloc->ord);
+ 		}
+ 		ptr->addend = reloc->addend;

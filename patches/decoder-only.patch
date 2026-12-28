@@ -1,0 +1,155 @@
+diff --git a/librz/core/canalysis.c b/librz/core/canalysis.c
+index 1ca6cd5..d80b790 100644
+--- a/librz/core/canalysis.c
++++ b/librz/core/canalysis.c
+@@ -1481,6 +1481,9 @@ RZ_API int rz_core_analysis_fcn(RzCore *core, ut64 at, ut64 from, int reftype, i
+ 		RZ_LOG_DEBUG("invalid address for function 0x%08" PFMT64x "\n", at);
+ 		return 0;
+ 	}
++	if (rz_core_has_only_decoder(core)) {
++		return 0;
++	}
+ 
+ 	const bool use_esil = rz_config_get_i(core->config, "analysis.esil");
+ 	RzAnalysisOptions *aopt = rz_analysis_get_options(core->analysis);
+@@ -6177,6 +6180,9 @@ static RzCoreDecodedBytes *core_decoded_bytes_next(RzIterator *it) {
+ 	}
+ 
+ 	cdb->oplen = rz_asm_op_get_size(&cdb->as_op);
++	if (rz_core_has_only_decoder(core)) {
++		cdb->an_op.size = cdb->oplen;
++	}
+ 
+ 	rz_core_calc_subrel_addr(core, &cdb->an_op);
+ 
+@@ -6984,6 +6990,9 @@ RZ_API bool rz_core_is_debugging(RZ_NONNULL RzCore *core) {
+  * */
+ RZ_API void rz_core_perform_auto_analysis(RZ_NONNULL RzCore *core, RzCoreAnalysisType type) {
+ 	rz_return_if_fail(core);
++	if (rz_core_says_only_decoder(core)) {
++		return;
++	}
+ 
+ 	ut64 old_offset = core->offset;
+ 	const char *notify = "Analyze all flags starting with sym. and entry0 (aa)";
+diff --git a/librz/core/carch.c b/librz/core/carch.c
+index df37cef..e55c3f0 100644
+--- a/librz/core/carch.c
++++ b/librz/core/carch.c
+@@ -361,6 +361,25 @@ static void core_remove_asm_plugin_config(RZ_BORROW RzCore *core) {
+ 	ht_sp_delete(core->plugin_configs, plugin_name);
+ }
+ 
++/**
++ * \brief tells whether the chosen processor has a disassembler but no analysis
++ */
++RZ_IPI bool rz_core_has_only_decoder(RZ_NONNULL RzCore *core) {
++	rz_return_val_if_fail(core, false);
++	return RZ_STR_EQ(rz_analysis_get_arch(core->analysis), "null") && RZ_STR_NE(rz_core_get_arch(core), "null");
++}
++
++/**
++ * \brief like rz_core_has_only_decoder, and says so
++ */
++RZ_IPI bool rz_core_says_only_decoder(RZ_NONNULL RzCore *core) {
++	if (!rz_core_has_only_decoder(core)) {
++		return false;
++	}
++	RZ_LOG_ERROR("core: %s has only a decoder: there are no functions, references or emulation for it\n", rz_core_get_arch(core));
++	return true;
++}
++
+ RZ_DEPRECATE static bool core_update_arch(RzCore *core, const char *arch, ut32 bits, const char *cpu, const char *os, const char *platform) {
+ 	char asmparser[32] = { 0 };
+ 	core->arch_changes++;
+@@ -374,7 +393,11 @@ RZ_DEPRECATE static bool core_update_arch(RzCore *core, const char *arch, ut32 b
+ 			return false;
+ 		} else if (!rz_analysis_use(core->analysis, arch)) {
+ 			RZ_LOG_INFO("core: analysis.arch: cannot set '%s'\n", arch);
+-			// there are some plugins like the m68k which do not have a valid analysis plugin.
++			// without an analysis of its own the one of the processor before would go on and read the bytes in its way.
++			const RzAsmPlugin *decoder = rz_asm_plugin_current(core->rasm);
++			if (decoder && decoder->disassemble) {
++				rz_analysis_use(core->analysis, "null");
++			}
+ 		}
+ 
+ 		core_set_asm_plugin_configs(core);
+diff --git a/librz/core/cmd/cmd_analysis.c b/librz/core/cmd/cmd_analysis.c
+index 98fb6f3..ca9eb34 100644
+--- a/librz/core/cmd/cmd_analysis.c
++++ b/librz/core/cmd/cmd_analysis.c
+@@ -1108,6 +1108,9 @@ RZ_IPI RzCmdStatus rz_analysis_continue_until_esil_handler(RzCore *core, int arg
+ 
+ // aei
+ RZ_IPI RzCmdStatus rz_analysis_esil_init_handler(RzCore *core, int argc, const char **argv) {
++	if (rz_core_says_only_decoder(core)) {
++		return RZ_CMD_STATUS_ERROR;
++	}
+ 	return bool2status(rz_core_analysis_esil_reinit(core));
+ }
+ 
+@@ -4499,6 +4502,9 @@ RZ_IPI RzCmdStatus rz_analysis_function_describe_offset_handler(RzCore *core, in
+ }
+ 
+ RZ_IPI RzCmdStatus rz_analysis_function_add_nodepth_handler(RzCore *core, int argc, const char **argv) {
++	if (rz_core_says_only_decoder(core)) {
++		return RZ_CMD_STATUS_ERROR;
++	}
+ 	rz_core_analysis_fcn(core, core->offset, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+ 	RzAnalysisFunction *fcn = rz_analysis_get_fcn_in(core->analysis, core->offset, 0);
+ 	if (fcn && rz_core_analysis_is_golang_fcn(core, fcn)) {
+@@ -4508,6 +4514,9 @@ RZ_IPI RzCmdStatus rz_analysis_function_add_nodepth_handler(RzCore *core, int ar
+ }
+ 
+ RZ_IPI RzCmdStatus rz_analysis_function_add_recu_handler(RzCore *core, int argc, const char **argv) {
++	if (rz_core_says_only_decoder(core)) {
++		return RZ_CMD_STATUS_ERROR;
++	}
+ 	const char *name = argc == 2 ? argv[1] : NULL;
+ 	bool analyze_recursively = true;
+ 	if (!strcmp(argv[0], "af")) {
+@@ -4601,6 +4610,9 @@ static bool il_results_compared(const char *arch, int bits) {
+ }
+ 
+ RZ_IPI RzCmdStatus rz_il_vm_initialize_handler(RzCore *core, int argc, const char **argv) {
++	if (rz_core_says_only_decoder(core)) {
++		return RZ_CMD_STATUS_ERROR;
++	}
+ 	rz_core_analysis_il_reinit(core);
+ 	const char *arch = rz_config_get(core->config, "asm.arch");
+ 	const int bits = rz_config_get_i(core->config, "asm.bits");
+@@ -6174,17 +6186,17 @@ RZ_IPI RzCmdStatus rz_analysis_basic_block_find_paths_handler(RzCore *core, int
+ 
+ RZ_IPI RzCmdStatus rz_analyze_simple_handler(RzCore *core, int argc, const char **argv) {
+ 	rz_core_perform_auto_analysis(core, RZ_CORE_ANALYSIS_SIMPLE);
+-	return RZ_CMD_STATUS_OK;
++	return bool2status(!rz_core_has_only_decoder(core));
+ }
+ 
+ RZ_IPI RzCmdStatus rz_analyze_everything_handler(RzCore *core, int argc, const char **argv) {
+ 	rz_core_perform_auto_analysis(core, RZ_CORE_ANALYSIS_DEEP);
+-	return RZ_CMD_STATUS_OK;
++	return bool2status(!rz_core_has_only_decoder(core));
+ }
+ 
+ RZ_IPI RzCmdStatus rz_analyze_everything_experimental_handler(RzCore *core, int argc, const char **argv) {
+ 	rz_core_perform_auto_analysis(core, RZ_CORE_ANALYSIS_EXPERIMENTAL);
+-	return RZ_CMD_STATUS_OK;
++	return bool2status(!rz_core_has_only_decoder(core));
+ }
+ 
+ RZ_IPI RzCmdStatus rz_analyze_all_function_calls_handler(RzCore *core, int argc, const char **argv) {
+diff --git a/librz/core/core_private.h b/librz/core/core_private.h
+index e109aa6..a975e5e 100644
+--- a/librz/core/core_private.h
++++ b/librz/core/core_private.h
+@@ -37,6 +37,8 @@ RZ_IPI bool rz_core_get_string_at(RzCore *core, ut64 address, char **string, siz
+ RZ_IPI RZ_BORROW RzFlagItem *rz_core_bin_set_string_flag(RZ_NONNULL RzCore *core, RZ_NONNULL const char *string, ut64 addr, ut32 size);
+ RZ_IPI bool rz_core_search_shows_hit_count(RZ_NONNULL RzCore *core);
+ RZ_IPI int rz_core_analysis_set_reg(RzCore *core, const char *regname, ut64 val);
++RZ_IPI bool rz_core_has_only_decoder(RZ_NONNULL RzCore *core);
++RZ_IPI bool rz_core_says_only_decoder(RZ_NONNULL RzCore *core);
+ RZ_IPI void rz_core_analysis_esil_init(RzCore *core);
+ RZ_IPI void rz_core_analysis_esil_init_mem_p(RzCore *core);
+ RZ_IPI void rz_core_analysis_esil_step_over_until(RzCore *core, ut64 addr);

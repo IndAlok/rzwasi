@@ -1,0 +1,43 @@
+diff --git a/src/ArchMap.cpp b/src/ArchMap.cpp
+index 0488eb2..c4d5424 100644
+--- a/src/ArchMap.cpp
++++ b/src/ArchMap.cpp
+@@ -107,13 +107,24 @@ static std::string MotorolaFromCore(RzCore *core)
+ 	return it->second;
+ }
+ 
++static std::string MipsFromCore(RzCore *core)
++{
++	const char *name = rz_config_get(core->config, "asm.cpu");
++	const std::string cpu(name ? name : "");
++	if (cpu == "nanomips" || cpu == "nms1" || cpu == "i7200" || cpu == "micro32r6")
++		throw LowlevelError("Ghidra has no description of the processor " + cpu + ".");
++	if (cpu.compare(0, 5, "micro") == 0)
++		return "micro";
++	return cpu == "mips32r6" || cpu == "mips64r6" ? "R6" : "default";
++}
++
+ // keys = asm.arch values
+ static const std::map<std::string, ArchMapper> arch_map = {
+ 	{ "x86", { "x86", CUSTOM_FLAVOR((RzCore *core) {
+ 			   return BITS == 16 ? "Real Mode" : "default";
+ 		   }) } },
+ 
+-	{ "mips", { "MIPS" } },
++	{ "mips", { "MIPS", std::function<std::string(RzCore *)>(MipsFromCore) } },
+ 	{ "dalvik", { "Dalvik" } },
+ 	{ "6502", { "6502", "default", 16, false } },
+ 	{ "8051", { "8051", "default", 16, true } },
+diff --git a/src/RizinScope.cpp b/src/RizinScope.cpp
+index 79cf48c..16877a7 100644
+--- a/src/RizinScope.cpp
++++ b/src/RizinScope.cpp
+@@ -336,6 +336,8 @@ FunctionSymbol *RizinScope::registerFunction(RzAnalysisFunction *fcn) const
+ 		ContextDatabase * cdb = arch->getContextDatabase();
+ 		cdb->setVariable("TMode", Address(arch->getDefaultCodeSpace(), fcn->addr), 1);
+ 	}
++	if (rizinArch == "mips" && std::string(rz_config_get(core->config, "asm.cpu")).compare(0, 5, "micro") == 0)
++		arch->getContextDatabase()->setVariable("ISA_MODE", Address(arch->getDefaultCodeSpace(), fcn->addr), 1);
+ 
+ 	const char *fcn_name = fcn->name;
+ 	if (core->flags->realnames) {

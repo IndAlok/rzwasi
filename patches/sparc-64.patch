@@ -1,0 +1,39 @@
+diff --git a/librz/arch/p/analysis/analysis_sparc_cs.c b/librz/arch/p/analysis/analysis_sparc_cs.c
+index 96b96eb7..a7873d7d 100644
+--- a/librz/arch/p/analysis/analysis_sparc_cs.c
++++ b/librz/arch/p/analysis/analysis_sparc_cs.c
+@@ -138,7 +138,7 @@ static int analyze_op(RzAnalysis *a, RzAnalysisOp *op, ut64 addr, const ut8 *buf
+ 		mode = CS_MODE_BIG_ENDIAN;
+ 	}
+ 
+-	if (rz_analysis_is_cpu(a, "v9")) {
++	if (rz_analysis_is_cpu(a, "v9") || (a->bits == 64 && !rz_analysis_is_cpu(a, "v8"))) {
+ 		mode |= CS_MODE_V9;
+ 	}
+ 	if (a->bits == 64) {
+diff --git a/librz/arch/p/asm/asm_sparc_cs.c b/librz/arch/p/asm/asm_sparc_cs.c
+index d38ee483..5e0085c7 100644
+--- a/librz/arch/p/asm/asm_sparc_cs.c
++++ b/librz/arch/p/asm/asm_sparc_cs.c
+@@ -40,16 +40,12 @@ static int sparc_disassemble(const RzAsm *a, RzAsmOp *op, const ut8 *buf, int le
+ 	if (a->big_endian) {
+ 		mode = CS_MODE_BIG_ENDIAN;
+ 	}
+-	if (a->cpu && *a->cpu) {
+-		if (RZ_STR_EQ(a->cpu, "v9")) {
+-			mode |= CS_MODE_V9;
+-		}
+-		if (a->bits == 64) {
+-			mode |= CS_MODE_64;
+-		} else {
+-			mode |= CS_MODE_32;
+-		}
++	const char *cpu = rz_str_get(a->cpu);
++	// 64 bits are v9 unless somebody asks for v8.
++	if (RZ_STR_EQ(cpu, "v9") || (a->bits == 64 && RZ_STR_NE(cpu, "v8"))) {
++		mode |= CS_MODE_V9;
+ 	}
++	mode |= a->bits == 64 ? CS_MODE_64 : CS_MODE_32;
+ 	if (op) {
+ 		memset(op, 0, sizeof(RzAsmOp));
+ 		op->size = 4;

@@ -1,0 +1,165 @@
+diff --git a/keystone/asm_hexagon_ks.cpp b/keystone/asm_hexagon_ks.cpp
+--- a/keystone/asm_hexagon_ks.cpp
++++ b/keystone/asm_hexagon_ks.cpp
+@@ -6,12 +6,142 @@
+ #include <keystone/hexagon.h>
+ #include "keystone_priv.h"
+ 
++static bool is_word(char c) {
++	return isalnum((ut8)c) || c == '_';
++}
++
++// true when an instruction of the packet copies a register or a small number: keystone puts it and a jump into one word
++static bool has_transfer(const char *text) {
++	for (const char *p = text; (p = strchr(p, '='));) {
++		p = rz_str_trim_head_ro(p + 1);
++		if (*p != 'r' && (*p != '#' || p[1] == '#')) {
++			continue;
++		}
++		for (p++; is_word(*p); p++) {
++		}
++		p = rz_str_trim_head_ro(p);
++		if (*p == ';' || *p == '}') {
++			return true;
++		}
++	}
++	return false;
++}
++
++// the condition of the jump or call at p, NULL without one
++static const char *condition_of(const char *text, const char *p) {
++	while (p > text && IS_WHITESPACE(p[-1])) {
++		p--;
++	}
++	if (p == text || p[-1] != ')') {
++		return nullptr;
++	}
++	while (p > text && strncmp(p, "if", 2)) {
++		p--;
++	}
++	p = strchr(p, '(');
++	return p ? rz_str_trim_head_ro(p + 1) : nullptr;
++}
++
++static bool has_new(const char *condition, const char *end) {
++	return rz_mem_mem((const ut8 *)condition, end - condition, (const ut8 *)".new", 4);
++}
++
++// how far a jump or call can lead without a second word
++static st64 reach(const char *text, const char *p, bool call) {
++	const char *condition = condition_of(text, p);
++	if (!condition) {
++		return !call && strchr(text, '{') && has_transfer(text) ? 0x400 : 0x800000;
++	}
++	if (*condition == 'r') {
++		return 0x4000;
++	}
++	return has_new(condition, p) ? 0x400 : 0x10000;
++}
++
++/**
++ * keystone takes the target of a jump, call or loop as its distance from the packet and cuts one that is too far.
++ * rizin shows it as an address, and labels are addresses too. a distance is written #8, one with a word of its own ##8.
++ */
++static RzAsmAssembleStatus write_distances(RzStrBuf *sb, ut64 pc, const char *text, char **error) {
++	RzNum *num = rz_num_new(nullptr, nullptr, nullptr);
++	RzAsmAssembleStatus status = num ? RZ_ASM_ASSEMBLE_OK : RZ_ASM_ASSEMBLE_INTERNAL_ERROR;
++	const char *done = text;
++	for (const char *p = text; *p && status == RZ_ASM_ASSEMBLE_OK;) {
++		if (!is_word(*p)) {
++			p++;
++			continue;
++		}
++		const char *word = p;
++		while (is_word(*p)) {
++			p++;
++		}
++		const size_t size = p - word;
++		const bool call = size == 4 && !strncmp(word, "call", 4);
++		const bool jump = size == 4 && !strncmp(word, "jump", 4);
++		const bool loop = size >= 5 && !strncmp(p - 5, "loop", 4);
++		if (*p == ':' && (jump || (size == 5 && !strncmp(word, "jumpr", 5)))) {
++			const char *hint = p;
++			for (p++; is_word(*p); p++) {
++			}
++			const char *condition = condition_of(text, word);
++			if (condition && (*condition == 'p' || *condition == '!') && !has_new(condition, word) && !strncmp(hint, ":nt", p - hint)) {
++				// rizin shows it, keystone does not know it: without .new it is always so
++				rz_strbuf_append_n(sb, done, hint - done);
++				done = p;
++			}
++		}
++		const char *target = rz_str_trim_head_ro(p);
++		if (loop && *target == '(') {
++			target = rz_str_trim_head_ro(target + 1);
++		} else if ((!call && !jump) || target == p) {
++			continue;
++		}
++		const char *end = target;
++		for (int depth = 0; *end && !strchr(",;}\n", *end) && (*end != ')' || depth); end++) {
++			depth += *end == '(' ? 1 : *end == ')' ? -1 : 0;
++		}
++		p = end;
++		while (end > target && IS_WHITESPACE(end[-1])) {
++			end--;
++		}
++		const bool distance = *target == '#';
++		char *expression = rz_str_ndup(target + distance, end - target - distance);
++		ut64 value;
++		if (expression && *expression != '#' && rz_num_math_ut64_checked(num, expression, &value)) {
++			const st64 far = distance ? (st64)value : (st64)(st32)(value - pc);
++			// keystone finds out by itself how far a loop leads
++			const st64 most = loop ? ST64_MAX : reach(text, word, call);
++			const bool near = far >= -most && far < most;
++			if (far & 3) {
++				status = rz_asm_assemble_error(error, RZ_ASM_ASSEMBLE_INVALID_INSTRUCTION, "the target %.*s is not a multiple of 4 bytes away", (int)(end - target), target);
++			} else if (!near && most == 0x4000) {
++				status = rz_asm_assemble_error(error, RZ_ASM_ASSEMBLE_INVALID_INSTRUCTION, "the target %.*s is too far away", (int)(end - target), target);
++			} else {
++				rz_strbuf_append_n(sb, done, target - done);
++				rz_strbuf_appendf(sb, "%s%s0x%" PFMT64x, near ? "#" : "##", far < 0 ? "-" : "", far < 0 ? -far : far);
++				done = end;
++			}
++		}
++		free(expression);
++	}
++	rz_strbuf_append(sb, done);
++	rz_num_free(num);
++	return status;
++}
++
+ static RzAsmAssembleStatus assemble(const RzAsm *a, RzAsmOp *ao, const char *str, char **error) {
+ 	ks_mode mode = (ks_mode)0;
+ 	if (rz_asm_is_big_endian_set(a)) {
+ 		mode = (ks_mode)((int)mode | KS_MODE_BIG_ENDIAN);
+ 	}
+-	return keystone_assemble(a, ao, str, KS_ARCH_HEXAGON, mode, error);
++	RzStrBuf sb;
++	rz_strbuf_init(&sb);
++	RzAsmAssembleStatus status = write_distances(&sb, rz_asm_get_pc(a), str, error);
++	if (status == RZ_ASM_ASSEMBLE_OK) {
++		status = keystone_assemble(a, ao, rz_strbuf_get(&sb), KS_ARCH_HEXAGON, mode, error);
++	}
++	rz_strbuf_fini(&sb);
++	return status;
+ }
+ 
+ #ifdef __cplusplus
+diff --git a/keystone/subprojects/keystone/llvm/lib/Target/Hexagon/MCTargetDesc/HexagonMCCodeEmitter.cpp b/keystone/subprojects/keystone/llvm/lib/Target/Hexagon/MCTargetDesc/HexagonMCCodeEmitter.cpp
+--- a/keystone/subprojects/keystone/llvm/lib/Target/Hexagon/MCTargetDesc/HexagonMCCodeEmitter.cpp
++++ b/keystone/subprojects/keystone/llvm/lib/Target/Hexagon/MCTargetDesc/HexagonMCCodeEmitter.cpp
+@@ -418,8 +418,13 @@
+   if (getError())
+       return 0;
+ 
+-  if (ME->evaluateAsAbsolute(Res))
++  if (ME->evaluateAsAbsolute(Res)) {
++    // the word before holds the upper 26 bits, the lower 6 are not scaled
++    if (*Extended && HexagonMCInstrInfo::isExtendable(MCII, MI) &&
++        &MO == &HexagonMCInstrInfo::getExtendableOperand(MCII, MI))
++      return (Res & 0x3f) << HexagonMCInstrInfo::getExtentAlignment(MCII, MI);
+     return Res;
++  }
+ 
+   MCExpr::ExprKind MK = ME->getKind();
+   if (MK == MCExpr::Constant) {

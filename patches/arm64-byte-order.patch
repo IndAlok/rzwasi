@@ -1,0 +1,208 @@
+diff --git a/librz/arch/p/analysis/analysis_arm_cs.c b/librz/arch/p/analysis/analysis_arm_cs.c
+index 241eccb0..ec0deb43 100644
+--- a/librz/arch/p/analysis/analysis_arm_cs.c
++++ b/librz/arch/p/analysis/analysis_arm_cs.c
+@@ -2216,8 +2216,8 @@ static int analysis_op(RzAnalysis *a, RzAnalysisOp *op, ut64 addr, const ut8 *bu
+ 	cs_insn *insn = NULL;
+ 	int mode = (a->bits == 16) ? CS_MODE_THUMB : CS_MODE_ARM;
+ 	int n, ret;
+-	mode |= (a->big_endian) ? CS_MODE_BIG_ENDIAN : CS_MODE_LITTLE_ENDIAN;
+ 	const char *cpu = rz_analysis_get_cpu(a);
++	mode |= code_is_big_endian(a->bits, cpu, a->big_endian) ? CS_MODE_BIG_ENDIAN : CS_MODE_LITTLE_ENDIAN;
+ 	if (RZ_STR_ISNOTEMPTY(cpu)) {
+ 		if (cpu_is_mclass(cpu)) {
+ 			mode |= CS_MODE_MCLASS;
+@@ -2262,7 +2262,7 @@ static int analysis_op(RzAnalysis *a, RzAnalysisOp *op, ut64 addr, const ut8 *bu
+ 		}
+ 	} else {
+ #if CS_NEXT_VERSION < 6
+-		patch_capstone_bugs(insn, a->bits, a->big_endian);
++		patch_capstone_bugs(insn, a->bits, mode & CS_MODE_BIG_ENDIAN);
+ #endif
+ 		if (mask & RZ_ANALYSIS_OP_MASK_DISASM) {
+ 			op->mnemonic = rz_str_newf("%s%s%s",
+@@ -2771,7 +2771,8 @@ static ut8 *analysis_mask(RzAnalysis *analysis, int size, const ut8 *data, ut64
+ 				break;
+ 			}
+ 			// the width is in bits, so this reads the oplen bytes checked above
+-			ut32 opcode = rz_read_ble(data + idx, analysis->big_endian, oplen * 8);
++			const bool big_endian = code_is_big_endian(analysis->bits, rz_analysis_get_cpu(analysis), analysis->big_endian);
++			ut32 opcode = rz_read_ble(data + idx, big_endian, oplen * 8);
+ 			switch (oplen) {
+ 			case 2:
+ 				memcpy(ret + idx, "\xf0\x00", 2);
+@@ -2803,7 +2804,7 @@ static ut8 *analysis_mask(RzAnalysis *analysis, int size, const ut8 *data, ut64
+ 					case ARM64_INS_STXR:
+ 					case ARM64_INS_STXRB:
+ 					case ARM64_INS_STXRH:
+-						rz_write_ble(ret + idx, 0xffffffff, analysis->big_endian, 32);
++						rz_write_ble(ret + idx, 0xffffffff, big_endian, 32);
+ 						break;
+ 					case ARM64_INS_STRB:
+ 					case ARM64_INS_STURB:
+@@ -2822,9 +2823,9 @@ static ut8 *analysis_mask(RzAnalysis *analysis, int size, const ut8 *data, ut64
+ 					case ARM64_INS_LDRSH: {
+ 						bool is_literal = (opcode & 0x38000000) == 0x18000000;
+ 						if (is_literal) {
+-							rz_write_ble(ret + idx, 0xff000000, analysis->big_endian, 32);
++							rz_write_ble(ret + idx, 0xff000000, big_endian, 32);
+ 						} else {
+-							rz_write_ble(ret + idx, 0xffffffff, analysis->big_endian, 32);
++							rz_write_ble(ret + idx, 0xffffffff, big_endian, 32);
+ 						}
+ 						break;
+ 					}
+@@ -2833,24 +2834,24 @@ static ut8 *analysis_mask(RzAnalysis *analysis, int size, const ut8 *data, ut64
+ 					case ARM64_INS_CBZ:
+ 					case ARM64_INS_CBNZ:
+ 						if (op->type == RZ_ANALYSIS_OP_TYPE_CJMP) {
+-							rz_write_ble(ret + idx, 0xff00001f, analysis->big_endian, 32);
++							rz_write_ble(ret + idx, 0xff00001f, big_endian, 32);
+ 						} else {
+-							rz_write_ble(ret + idx, 0xfc000000, analysis->big_endian, 32);
++							rz_write_ble(ret + idx, 0xfc000000, big_endian, 32);
+ 						}
+ 						break;
+ 					case ARM64_INS_TBZ:
+ 					case ARM64_INS_TBNZ:
+-						rz_write_ble(ret + idx, 0xfff8001f, analysis->big_endian, 32);
++						rz_write_ble(ret + idx, 0xfff8001f, big_endian, 32);
+ 						break;
+ 					case ARM64_INS_ADR:
+ 					case ARM64_INS_ADRP:
+-						rz_write_ble(ret + idx, 0xff00001f, analysis->big_endian, 32);
++						rz_write_ble(ret + idx, 0xff00001f, big_endian, 32);
+ 						break;
+ 					default:
+-						rz_write_ble(ret + idx, 0xfff00000, analysis->big_endian, 32);
++						rz_write_ble(ret + idx, 0xfff00000, big_endian, 32);
+ 					}
+ 				} else {
+-					rz_write_ble(ret + idx, 0xfff00000, analysis->big_endian, 32);
++					rz_write_ble(ret + idx, 0xfff00000, big_endian, 32);
+ 				}
+ 				break;
+ 			}
+diff --git a/librz/arch/p/analysis/analysis_arm_hacks.inc b/librz/arch/p/analysis/analysis_arm_hacks.inc
+index d91532a3..6283541e 100644
+--- a/librz/arch/p/analysis/analysis_arm_hacks.inc
++++ b/librz/arch/p/analysis/analysis_arm_hacks.inc
+@@ -152,7 +152,7 @@ static inline int hackyArmAnalysis(RzAnalysis *a, RzAnalysisOp *op, const ut8 *b
+ 	rz_return_val_if_fail(buf, ret);
+ 	// Hacky support for ARMv8.3 and ARMv8.5
+ 	if (a->bits == 64 && len >= 4) {
+-		ut32 insn = rz_read_ble32(buf, a->big_endian);
++		ut32 insn = rz_read_le32(buf);
+ 		int insn_class = (insn >> 25) & 0xf;
+ 		// xpaci // e#43c1da
+ 		if (!memcmp(buf + 1, "\x43\xc1\xda", 3)) {
+diff --git a/librz/arch/p/arch_arm_cs.c b/librz/arch/p/arch_arm_cs.c
+index 0cbe8241..239e26c2 100644
+--- a/librz/arch/p/arch_arm_cs.c
++++ b/librz/arch/p/arch_arm_cs.c
+@@ -4,6 +4,11 @@
+ 
+ #include <deprecated_arch_helper.h>
+ 
++// arm64 has little endian instructions with either order of the data, arm since v6 when the program says be8.
++static bool code_is_big_endian(int bits, RZ_NULLABLE const char *cpu, bool big_endian) {
++	return big_endian && bits != 64 && !(cpu && strstr(cpu, "be8"));
++}
++
+ #include "analysis/analysis_arm_cs.c"
+ #include "asm/asm_arm_cs.c"
+ #include "parse/parse_arm_pseudo.c"
+diff --git a/librz/arch/p/asm/asm_arm_cs.c b/librz/arch/p/asm/asm_arm_cs.c
+index 35a9bd1b..390e3b9c 100644
+--- a/librz/arch/p/asm/asm_arm_cs.c
++++ b/librz/arch/p/asm/asm_arm_cs.c
+@@ -76,7 +76,7 @@ static int disassemble(const RzAsm *a, RzAsmOp *op, const ut8 *buf, int len) {
+ 
+ 	bool thumb = a->bits == 16;
+ 	mode |= thumb ? CS_MODE_THUMB : CS_MODE_ARM;
+-	mode |= (a->big_endian) ? CS_MODE_BIG_ENDIAN : CS_MODE_LITTLE_ENDIAN;
++	mode |= code_is_big_endian(a->bits, a->cpu, a->big_endian) ? CS_MODE_BIG_ENDIAN : CS_MODE_LITTLE_ENDIAN;
+ 	if (mode != ctx->omode || a->bits != ctx->obits) {
+ 		cs_close(&ctx->cd);
+ 		ctx->cd = 0; // unnecessary
+@@ -187,6 +187,7 @@ beach:
+  */
+ static RzAsmAssembleStatus assemble(RZ_NONNULL const RzAsm *a, RZ_NONNULL RzAsmOp *op, RZ_NONNULL const char *buf, RZ_NULLABLE RZ_OUT char **error) {
+ 	const bool is_thumb = (a->bits == 16);
++	const bool big_endian = code_is_big_endian(a->bits, a->cpu, a->big_endian);
+ 	int opsize;
+ 	ut32 opcode;
+ 	if (a->bits == 64) {
+@@ -205,14 +206,14 @@ static RzAsmAssembleStatus assemble(RZ_NONNULL const RzAsm *a, RZ_NONNULL RzAsmO
+ 		const int o = opcode >> 16;
+ 		opsize = o > 0 ? 4 : 2;
+ 		if (opsize == 4) {
+-			if (a->big_endian) {
++			if (big_endian) {
+ 				rz_write_le16(opbuf, opcode >> 16);
+ 				rz_write_le16(opbuf + 2, opcode & UT16_MAX);
+ 			} else {
+ 				rz_write_be32(opbuf, opcode);
+ 			}
+ 		} else if (opsize == 2) {
+-			if (a->big_endian) {
++			if (big_endian) {
+ 				rz_write_le16(opbuf, opcode & UT16_MAX);
+ 			} else {
+ 				rz_write_be16(opbuf, opcode & UT16_MAX);
+@@ -220,7 +221,7 @@ static RzAsmAssembleStatus assemble(RZ_NONNULL const RzAsm *a, RZ_NONNULL RzAsmO
+ 		}
+ 	} else {
+ 		opsize = 4;
+-		if (a->big_endian) {
++		if (big_endian) {
+ 			rz_write_le32(opbuf, opcode);
+ 		} else {
+ 			rz_write_be32(opbuf, opcode);
+@@ -293,6 +294,7 @@ static char *mnemonics(const RzAsm *a, int id, bool json) {
+ static char **arm_cpu_descriptions() {
+ 	static char *cpu_desc[] = {
+ 		"v8", "ARMv8 version",
++		"be8", "ARMv6 and later with little endian instructions and big endian data",
+ 		"cortexm", "ARM Cortex-M family",
+ 		"arm1176", "ARM1176JZ(F)-S processor, ARMv6 version",
+ 		"cortexA72", "ARM Cortex-A72 processor, ARMv8-A version",
+@@ -306,9 +308,8 @@ static bool arm_sw_breakpoint(const RzAsm *a, ut64 addr, const RzAsmOp *original
+ 	if (a->bits == 64) {
+ 		// arm64/aarch64
+ 		// { 64, 4, 0, "\x00\x00\x20\xd4" }, // le - arm64 brk0
+-		// { 64, 4, 1, "\xd4\x20\x00\x00" }, // be - arm64
+ 		// { 64, 1, 0, "\xfe\xde\xff\xe7" }, // le - arm64 - hacky fix
+-		rz_asm_op_set_buf(breakpoint, a->big_endian ? (const ut8 *)"\xd4\x20\x00\x00" : (const ut8 *)"\x00\x00\x20\xd4", 4);
++		rz_asm_op_set_buf(breakpoint, (const ut8 *)"\x00\x00\x20\xd4", 4);
+ 		return true;
+ 	} else if (a->bits == 32) {
+ 		// arm32
+diff --git a/librz/arch/p/asm/asm_arm_hacks.inc b/librz/arch/p/asm/asm_arm_hacks.inc
+index b8961218..a9fb0692 100644
+--- a/librz/arch/p/asm/asm_arm_hacks.inc
++++ b/librz/arch/p/asm/asm_arm_hacks.inc
+@@ -224,7 +224,7 @@ static int hackyArmAsm(const RzAsm *a, RzAsmOp *op, const ut8 *buf, int len) {
+ 	char *buf_asm = NULL;
+ 	// Hacky support for ARMv8.5
+ 	if (a->bits == 64 && len >= 4) {
+-		ut32 insn = rz_read_ble32(buf, a->big_endian);
++		ut32 insn = rz_read_le32(buf);
+ 		int insn_class = (insn >> 25) & 0xf;
+ 		switch (insn_class) {
+ 		// Data Processing -- Register
+diff --git a/librz/bin/format/elf/elf_info.c b/librz/bin/format/elf/elf_info.c
+index 3d09dd7c..38014637 100644
+--- a/librz/bin/format/elf/elf_info.c
++++ b/librz/bin/format/elf/elf_info.c
+@@ -1437,6 +1437,10 @@ static char *get_cpu_arm(ELFOBJ *bin) {
+ 		}
+ 		rz_strbuf_append(&sb, "v8");
+ 	}
++	if (bin->ehdr.e_flags & EF_ARM_BE8) {
++		// the linker turned the instructions around.
++		rz_strbuf_append(&sb, rz_strbuf_is_empty(&sb) ? "be8" : " be8");
++	}
+ 
+ 	return rz_strbuf_drain_nofree(&sb);
+ }

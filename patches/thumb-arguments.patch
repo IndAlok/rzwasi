@@ -1,0 +1,11 @@
+diff --git a/librz/arch/types/cc-arm-16.sdb.txt b/librz/arch/types/cc-arm-16.sdb.txt
+index 6a201fa..c76873d 100644
+--- a/librz/arch/types/cc-arm-16.sdb.txt
++++ b/librz/arch/types/cc-arm-16.sdb.txt
+@@ -14,5 +14,5 @@ cc.arm32.arg0=r0
+ cc.arm32.arg1=r1
+ cc.arm32.arg2=r2
+ cc.arm32.argn=stack
+-cc.arm16.maxargs=3
++cc.arm32.maxargs=3
+ cc.arm32.ret=r0

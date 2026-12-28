@@ -1,0 +1,138 @@
+diff --git a/src/SleighAnalysisValue.cpp b/src/SleighAnalysisValue.cpp
+index 8b3b539..3afbc4b 100644
+--- a/src/SleighAnalysisValue.cpp
++++ b/src/SleighAnalysisValue.cpp
+@@ -45,6 +45,13 @@ SleighAnalysisValue SleighAnalysisValue::resolve_arg(RzAnalysis *analysis, const
+ 		const Pcodeop *curr_op = ((UniquePcodeOperand *)arg)->def;
+ 		SleighAnalysisValue in0, in1;
+ 
++		// nothing wrote it.
++		if(!curr_op)
++		{
++			res.invalid();
++			return res;
++		}
++
+ 		if(curr_op->input0)
+ 		{
+ 			in0 = resolve_arg(analysis, curr_op->input0);
+diff --git a/src/SleighAnalysisValue.h b/src/SleighAnalysisValue.h
+index 231239d..fe42af7 100644
+--- a/src/SleighAnalysisValue.h
++++ b/src/SleighAnalysisValue.h
+@@ -11,6 +11,7 @@ struct SleighAnalysisValue: public RzAnalysisValue
+ public:
+ 	SleighAnalysisValue()
+ 	{
++		type = RZ_ANALYSIS_VAL_UNK;
+ 		access = RzAnalysisValueAccess(0);
+ 		absolute = memref = base = delta = imm = mul = 0;
+ 		seg = reg = regdelta = nullptr;
+diff --git a/src/analysis_ghidra.cpp b/src/analysis_ghidra.cpp
+index 287d3ae..4ba90ea 100644
+--- a/src/analysis_ghidra.cpp
++++ b/src/analysis_ghidra.cpp
+@@ -672,7 +672,8 @@ static ut32 analysis_type_XCHG(RzAnalysis *analysis, RzAnalysisOp *analysis_op,
+ 
+ 		analysis_op->type = this_type;
+ 		analysis_op->src[0] = SleighAnalysisValue::resolve_arg(analysis, copy_vec[0]->input0).dup();
+-		analysis_op->dst = SleighAnalysisValue::resolve_arg(analysis, copy_vec[2]->output).dup();
++		// the output of the third copy. only an input knows what wrote it.
++		analysis_op->dst = SleighAnalysisValue::resolve_arg(analysis, copy_vec[1]->input0).dup();
+ 
+ 		return this_type;
+ 	}
+@@ -719,7 +720,15 @@ static void analysis_type(RzAnalysis *analysis, RzAnalysisOp *analysis_op, Pcode
+ 		}
+ 	}
+ 
+-	std::unordered_map<uintb, const Pcodeop *> midvar_op;
++	std::map<uintb, const Pcodeop *> midvar_op;
++	// what wrote a temporary, or the whole of which it is a part.
++	auto writer = [&midvar_op](const PcodeOperand *arg) -> const Pcodeop * {
++		auto next = midvar_op.upper_bound(arg->offset);
++		if(next == midvar_op.begin())
++			return nullptr;
++		const Pcodeop *op = std::prev(next)->second;
++		return arg->offset < op->output->offset + op->output->size? op: nullptr;
++	};
+ 	for(auto pco = pcode_slg.pcodes.begin(); pco != pcode_slg.pcodes.end(); ++pco)
+ 	{
+ 
+@@ -728,14 +737,14 @@ static void analysis_type(RzAnalysis *analysis, RzAnalysisOp *analysis_op, Pcode
+ 			UniquePcodeOperand *tmp = new UniquePcodeOperand(pco->input0);
+ 			delete pco->input0;
+ 			pco->input0 = (PcodeOperand *)tmp;
+-			tmp->def = midvar_op[tmp->offset];
++			tmp->def = writer(tmp);
+ 		}
+ 		if(pco->input1 && pco->input1->is_unique())
+ 		{
+ 			UniquePcodeOperand *tmp = new UniquePcodeOperand(pco->input1);
+ 			delete pco->input1;
+ 			pco->input1 = (PcodeOperand *)tmp;
+-			tmp->def = midvar_op[tmp->offset];
++			tmp->def = writer(tmp);
+ 		}
+ 
+ 		if(pco->type != CPUI_STORE)
+@@ -754,7 +763,7 @@ static void analysis_type(RzAnalysis *analysis, RzAnalysisOp *analysis_op, Pcode
+ 				UniquePcodeOperand *tmp = new UniquePcodeOperand(pco->output);
+ 				delete pco->output;
+ 				pco->output = (PcodeOperand *)tmp;
+-				tmp->def = midvar_op[tmp->offset];
++				tmp->def = writer(tmp);
+ 			}
+ 		}
+ 	}
+@@ -810,8 +819,14 @@ static int index_of_unique(const std::vector<PcodeOperand *> &esil_stack, const
+ {
+ 	int index = 1;
+ 	for(auto iter = esil_stack.crbegin(); iter != esil_stack.crend(); ++iter, ++index)
+-		if(*iter && **iter == *arg)
+-			return index;
++	{
++		const PcodeOperand *whole = *iter;
++		if(arg->offset + arg->size <= whole->offset || whole->offset + whole->size <= arg->offset)
++			continue;
++		const bool part = arg->offset >= whole->offset &&
++		                  arg->offset + arg->size <= whole->offset + whole->size;
++		return part && (whole->size == arg->size || whole->size <= sizeof(ut64))? index: -1;
++	}
+ 
+ 	return -1;
+ }
+@@ -832,6 +847,15 @@ static void sleigh_esil(RzAnalysis *a, RzAnalysisOp *analysis_op, ut64 addr, con
+ 
+ 			ss << index + offset << ",PICK";
+ 
++			const PcodeOperand *whole = esil_stack[esil_stack.size() - index];
++			if(whole->size != arg->size)
++			{
++				uintb skipped = arg->offset - whole->offset;
++				if(sanalysis.trans->isBigEndian())
++					skipped = whole->size - arg->size - skipped;
++				ss << "," << skipped * 8 << ",SWAP,>>," << arg->size * 8 << ",1,<<,1,SWAP,-,&";
++			}
++
+ 			return true;
+ 		}
+ 		else
+@@ -1629,7 +1653,16 @@ int rz_ghidra_op(RzAnalysis *a, RzAnalysisOp *analysis_op, ut64 addr, const ut8
+ 		}
+ 
+ 		if(mask & RZ_ANALYSIS_OP_MASK_ESIL)
+-			sleigh_esil(a, analysis_op, addr, data, len, pcode_slg.pcodes);
++		{
++			try
++			{
++				sleigh_esil(a, analysis_op, addr, data, len, pcode_slg.pcodes);
++			}
++			catch(const LowlevelError &)
++			{ // the instruction is known all the same.
++				esilprintf(analysis_op, "");
++			}
++		}
+ 
+ 		return analysis_op->size;
+ 	}

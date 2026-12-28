@@ -1,0 +1,554 @@
+{
+  "version": 2,
+  "types": {
+    "i32": "signed 32-bit integer",
+    "f64": "double, restricted to exactly representable nonnegative integer addresses and lengths",
+    "utf8": "pointer to a NUL-terminated UTF-8 string",
+    "bytes": "borrowed pointer to the capped command bytes, read via HEAPU8 before the next command"
+  },
+  "functions": {
+    "rzweb_create_session": {
+      "result": "i32",
+      "parameters": []
+    },
+    "rzweb_close_session": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_get_last_error": {
+      "result": "utf8",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_open_file": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "file_path",
+          "utf8"
+        ],
+        [
+          "write_mode",
+          "i32"
+        ],
+        [
+          "io_cache",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_open_with": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "file_path",
+          "utf8"
+        ],
+        [
+          "options",
+          "utf8"
+        ],
+        [
+          "write_mode",
+          "i32"
+        ],
+        [
+          "io_cache",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_open_raw": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "file_path",
+          "utf8"
+        ],
+        [
+          "arch",
+          "utf8"
+        ],
+        [
+          "bits",
+          "i32"
+        ],
+        [
+          "big_endian",
+          "i32"
+        ],
+        [
+          "address",
+          "f64"
+        ],
+        [
+          "io_cache",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_map_raw": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "offset",
+          "f64"
+        ],
+        [
+          "address",
+          "f64"
+        ],
+        [
+          "length",
+          "f64"
+        ]
+      ]
+    },
+    "rzweb_set_write_mode": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "enable",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_commit_changes": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_file_changed": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "offset",
+          "f64"
+        ],
+        [
+          "length",
+          "f64"
+        ]
+      ]
+    },
+    "rzweb_get_file_size": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_cmd": {
+      "result": "utf8",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "command",
+          "utf8"
+        ]
+      ]
+    },
+    "rzweb_get_seek": {
+      "result": "utf8",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_autocomplete": {
+      "result": "utf8",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "input",
+          "utf8"
+        ],
+        [
+          "cursor_pos",
+          "i32"
+        ],
+        [
+          "max_results",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_get_command_catalog": {
+      "result": "utf8",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_save_project": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "project_path",
+          "utf8"
+        ],
+        [
+          "compress",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_load_project": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "project_path",
+          "utf8"
+        ],
+        [
+          "load_bin_io",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_apply_project": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "project_path",
+          "utf8"
+        ]
+      ]
+    },
+    "rzweb_open_raw64": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "file_path",
+          "utf8"
+        ],
+        [
+          "arch",
+          "utf8"
+        ],
+        [
+          "bits",
+          "i32"
+        ],
+        [
+          "big_endian",
+          "i32"
+        ],
+        [
+          "address",
+          "utf8"
+        ],
+        [
+          "io_cache",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_map_raw64": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "offset",
+          "f64"
+        ],
+        [
+          "address",
+          "utf8"
+        ],
+        [
+          "length",
+          "f64"
+        ]
+      ]
+    },
+    "rzweb_abi_version": {
+      "result": "i32",
+      "parameters": []
+    },
+    "rzweb_get_file_size64": {
+      "result": "utf8",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_get_command_status": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_get_output_size": {
+      "result": "i32",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_cmd_checked": {
+      "result": "bytes",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "command",
+          "utf8"
+        ],
+        [
+          "max_bytes",
+          "i32"
+        ]
+      ]
+    },
+    "rzweb_query": {
+      "result": "bytes",
+      "parameters": [
+        [
+          "session_id",
+          "i32"
+        ],
+        [
+          "command",
+          "utf8"
+        ],
+        [
+          "max_bytes",
+          "i32"
+        ]
+      ]
+    }
+  },
+  "commandStatus": {
+    "-1": "unavailable",
+    "0": "ok",
+    "1": "wrong-arguments",
+    "2": "error",
+    "3": "invalid",
+    "4": "unknown",
+    "5": "exit"
+  },
+  "contract": {
+    "pointers": "A returned pointer belongs to the session. It is valid until the next call of any function with that session. Copy the data before, and never free it.",
+    "memory": "Memory grows during a call. Read `HEAPU8` again after each one.",
+    "handles": "One live core per module. A closed or unknown handle makes a call return 0, an empty text or a null pointer.",
+    "reset": "`open_file`, `open_with`, `open_raw`, `open_raw64` and `load_project` start a new core under the same handle. Names, flags, analysis and settings of the old one are gone.",
+    "exceptions": "After an exception from any call the module is not usable. Load a new one. An allocation below 1 GiB that fails ends with an \"out of memory\" exception.",
+    "functions": {
+      "rzweb_create_session": {
+        "since": 1,
+        "returns": "a new positive handle, or 0",
+        "about": "Starts the one live core of a module. After 0 read `get_last_error(0)`. A handle is never used twice. Load the module again when the handles run out."
+      },
+      "rzweb_close_session": {
+        "since": 1,
+        "returns": "1, or 0 for an unknown handle",
+        "about": "Frees the core and every text it returned. The handle is stale afterwards, and calls with it fail."
+      },
+      "rzweb_get_last_error": {
+        "since": 1,
+        "returns": "text of the session",
+        "about": "Why the last call failed. It is also set when a command logged an error and still reports success, such as a refused `e`."
+      },
+      "rzweb_open_file": {
+        "since": 1,
+        "returns": "1 or 0",
+        "about": "Opens a path of MEMFS and detects its format. It resets the core."
+      },
+      "rzweb_open_with": {
+        "since": 2,
+        "returns": "1 or 0",
+        "about": "Opens a file as the official program does with these options, one in each line, the letter and then the value: `aarm`, `ebin.strings=false`, `n`. It knows `a b B e E f F I k m M n s u x X z`. A value that Rizin does not take is refused with the name of its option."
+      },
+      "rzweb_open_raw": {
+        "since": 2,
+        "returns": "1 or 0",
+        "about": "Opens a path as raw data with architecture, bits, byte order and base. It resets the core. Use `open_raw64` for a base above 2^53."
+      },
+      "rzweb_map_raw": {
+        "since": 2,
+        "returns": "1 or 0",
+        "about": "Maps a slice of the raw file. A slice with offset zero resizes the first mapping. Use `map_raw64` for addresses above 2^53."
+      },
+      "rzweb_set_write_mode": {
+        "since": 1,
+        "returns": "1 or 0",
+        "about": "Opens the file for writing, or for reading again."
+      },
+      "rzweb_commit_changes": {
+        "since": 1,
+        "returns": "1 or 0",
+        "about": "Writes the cached changes into the file."
+      },
+      "rzweb_file_changed": {
+        "since": 2,
+        "returns": "1 or 0",
+        "about": "Drops cached code and views. Call it after the page itself wrote to the open file in MEMFS."
+      },
+      "rzweb_get_file_size": {
+        "since": 1,
+        "returns": "the size, or 0",
+        "about": "The size of the open file. Use `get_file_size64` above 2 GiB."
+      },
+      "rzweb_cmd": {
+        "since": 1,
+        "returns": "text of the session",
+        "about": "Runs a command and returns its whole output. An empty text does not tell failure from silence, `get_command_status` does."
+      },
+      "rzweb_get_seek": {
+        "since": 1,
+        "returns": "text of the session",
+        "about": "The current address."
+      },
+      "rzweb_autocomplete": {
+        "since": 1,
+        "returns": "text of the session",
+        "about": "JSON with the completions. Positions are offsets in UTF-8 bytes. A limit below 1 means 12."
+      },
+      "rzweb_get_command_catalog": {
+        "since": 1,
+        "returns": "text of the session",
+        "about": "JSON with every command and its help."
+      },
+      "rzweb_save_project": {
+        "since": 1,
+        "returns": "1 or 0",
+        "about": "Saves the project to a path of MEMFS, compressed on request."
+      },
+      "rzweb_load_project": {
+        "since": 1,
+        "returns": "1 or 0",
+        "about": "Resets the core and loads a project (`Po`). With `load_bin_io` it opens the file of the project too."
+      },
+      "rzweb_apply_project": {
+        "since": 1,
+        "returns": "1 or 0",
+        "about": "Puts a project onto the file that is open (`Poo`). It keeps the core."
+      },
+      "rzweb_open_raw64": {
+        "since": 2,
+        "returns": "1 or 0",
+        "about": "`open_raw` with the base as decimal or 0x text. An empty architecture opens the detected format at that base, like `rizin -B`."
+      },
+      "rzweb_map_raw64": {
+        "since": 2,
+        "returns": "1 or 0",
+        "about": "`map_raw` with the address as decimal or 0x text. The whole mapping has to fit into 64 bits."
+      },
+      "rzweb_abi_version": {
+        "since": 2,
+        "returns": "the number",
+        "about": "The version of this file. A module without it has only the functions since 1, and the status of a command is unknown there."
+      },
+      "rzweb_get_file_size64": {
+        "since": 2,
+        "returns": "text of the session, empty on failure",
+        "about": "The size as decimal text."
+      },
+      "rzweb_get_command_status": {
+        "since": 2,
+        "returns": "a number of `commandStatus`",
+        "about": "The status of the last command."
+      },
+      "rzweb_get_output_size": {
+        "since": 2,
+        "returns": "the bytes, or -1",
+        "about": "The size of the last output before it was cut. No more than the limit is kept in memory, and a loop that only prints ends there, so the size of a cut output can be too small. It is always above the limit."
+      },
+      "rzweb_cmd_checked": {
+        "since": 2,
+        "returns": "bytes of the session, or a null pointer",
+        "about": "Runs a command and returns at most `max_bytes` of its output. Copy `min(limit, size)` bytes with `get_output_size`, because the output can contain zeroes. It is cut when the size is larger."
+      },
+      "rzweb_query": {
+        "since": 2,
+        "returns": "bytes of the session, or a null pointer",
+        "about": "`cmd_checked` for a read. It restores `asm.arch`, `asm.bits` and `io.va`, which decoding an address with a hint changes."
+      }
+    },
+    "hooks": {
+      "Module.breakRequested": {
+        "since": 2,
+        "returns": "1 to stop",
+        "about": "Called where rizin would notice ctrl-c, with the bytes that the answer has so far. They are 0 while a filter or a file takes the output. Above the limit of the call nothing more is kept, so a command that only reads can stop. Some commands, such as `izzj` and `aflj`, never ask."
+      }
+    }
+  }
+}

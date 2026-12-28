@@ -1,0 +1,395 @@
+diff --git a/include/rz_yara.h b/include/rz_yara.h
+index 849b5dd..415468c 100644
+--- a/include/rz_yara.h
++++ b/include/rz_yara.h
+@@ -49,7 +49,7 @@ RZ_API void rz_yara_rules_foreach(RZ_NONNULL RzYaraRules *rules, RZ_NONNULL RzYa
+ 
+ RZ_API RZ_OWN RzYaraCompiler *rz_yara_compiler_new(RZ_NULLABLE RzYaraCompilerErrorCb callback, RZ_NULLABLE void *cb_data);
+ RZ_API bool rz_yara_compiler_parse_string(RZ_NONNULL RzYaraCompiler *compiler, RZ_NONNULL const char *string);
+-RZ_API bool rz_yara_compiler_parse_file(RZ_NONNULL RzYaraCompiler *compiler, RZ_NONNULL const char *filename);
++RZ_API bool rz_yara_compiler_parse_file(RZ_NONNULL RzYaraCompiler *compiler, RZ_NONNULL RzInterrupt *intr, RZ_NONNULL const char *filename);
+ RZ_API void rz_yara_stop(void);
+ RZ_API void rz_yara_compiler_free(RZ_NULLABLE RzYaraCompiler *compiler);
+ RZ_API RZ_OWN RzYaraRules *rz_yara_compiler_get_rules_and_free(RZ_NONNULL RzYaraCompiler *compiler);
+diff --git a/src/yara_parser.c b/src/yara_parser.c
+index 680d14a..ceafc37 100644
+--- a/src/yara_parser.c
++++ b/src/yara_parser.c
+@@ -88,18 +88,25 @@ RZ_API bool rz_yara_compiler_parse_string(RZ_NONNULL RzYaraCompiler *compiler, R
+ 	return yr_compiler_add_string(compiler, string, NULL) == ERROR_SUCCESS;
+ }
+ 
+-RZ_API bool rz_yara_compiler_parse_file(RZ_NONNULL RzYaraCompiler *compiler, RZ_NONNULL const char *filename) {
+-	rz_return_val_if_fail(compiler && filename, false);
+-	bool ret = true;
++static bool yara_stopped(void *user) {
++	return rz_interrupt_is_breaked((RzInterrupt *)user);
++}
++
++RZ_API bool rz_yara_compiler_parse_file(RZ_NONNULL RzYaraCompiler *compiler, RZ_NONNULL RzInterrupt *intr, RZ_NONNULL const char *filename) {
++	rz_return_val_if_fail(compiler && intr && filename, false);
+ 	FILE *fd = rz_sys_fopen(filename, "rb");
+ 	if (!fd) {
+ 		YARA_ERROR("'%s' cannot be opened\n", filename);
+ 		return false;
+ 	}
++	rz_interrupt_break_push(intr, NULL, NULL);
++	yr_compiler_set_stop(compiler, yara_stopped, intr);
+ 	// an include is searched beside the file that names it.
+-	if (yr_compiler_add_file(compiler, fd, NULL, filename) != ERROR_SUCCESS) {
+-		ret = false;
++	bool ret = yr_compiler_add_file(compiler, fd, NULL, filename) == ERROR_SUCCESS;
++	if (compiler->stopped) {
++		YARA_ERROR("the search was stopped\n");
+ 	}
++	rz_interrupt_break_pop(intr);
+ 	fclose(fd);
+ 	return ret;
+ }
+@@ -218,10 +225,6 @@ static const uint8_t *yara_rz_io_fetch_block(YR_MEMORY_BLOCK *block) {
+ 	return yio->buffer;
+ }
+ 
+-static bool yara_rz_io_stopped(void *user) {
+-	return rz_interrupt_is_breaked((RzInterrupt *)user);
+-}
+-
+ /**
+  * reads the whole file, because a match can lie anywhere and the modules read headers, tables and hashes of all of it.
+  */
+@@ -278,7 +281,7 @@ RZ_API RZ_OWN RzList /*<RzYaraMatch *>*/ *rz_yara_scanner_search(RZ_NONNULL RzYa
+ 	rz_interrupt_break_push(core->intr, NULL, NULL);
+ 	if (yara_rz_io_read(&yio, core)) {
+ 		yr_scanner_set_callback(scanner, yara_scanner_message, &search);
+-		yr_scanner_set_stop(scanner, yara_rz_io_stopped, core->intr);
++		yr_scanner_set_stop(scanner, yara_stopped, core->intr);
+ 		int result = yr_scanner_scan_mem_blocks(scanner, &it);
+ 		found = result == ERROR_SUCCESS;
+ 		if (result == ERROR_SCAN_STOPPED) {
+diff --git a/src/yara_plugin.c b/src/yara_plugin.c
+index 0bda718..8fe9102 100644
+--- a/src/yara_plugin.c
++++ b/src/yara_plugin.c
+@@ -433,7 +433,7 @@ static RzCmdStatus yara_apply_rules(RzCore *core, RZ_OWN RzYaraCompiler *comp) {
+ 
+ RZ_IPI RzCmdStatus yara_command_load_handler(RzCore *core, int argc, const char **argv) {
+ 	RzYaraCompiler *comp = rz_yara_compiler_new(yara_command_load_error, NULL);
+-	if (!comp || !rz_yara_compiler_parse_file(comp, argv[1])) {
++	if (!comp || !rz_yara_compiler_parse_file(comp, core->intr, argv[1])) {
+ 		rz_yara_compiler_free(comp);
+ 		return RZ_CMD_STATUS_ERROR;
+ 	}
+@@ -495,7 +495,7 @@ RZ_IPI RzCmdStatus yara_command_folder_handler(RzCore *core, int argc, const cha
+ 		rz_list_foreach (extensions, it2, ext) {
+ 			if (!rz_str_endswith(element, ext)) {
+ 				continue;
+-			} else if (!rz_yara_compiler_parse_file(comp, element)) {
++			} else if (!rz_yara_compiler_parse_file(comp, core->intr, element)) {
+ 				rz_yara_compiler_free(comp);
+ 				rz_list_free(list);
+ 				rz_list_free(extensions);
+diff --git a/subprojects/yara/libyara/arena.c b/subprojects/yara/libyara/arena.c
+index 73f6c25..ad4561d 100644
+--- a/subprojects/yara/libyara/arena.c
++++ b/subprojects/yara/libyara/arena.c
+@@ -151,8 +151,8 @@ static int _yr_arena_allocate_memory(
+ 
+     while (new_size < b->used + size) new_size *= 2;
+ 
+-    // Make sure that buffer size if not larger than 4GB.
+-    if (new_size > 1ULL << 32)
++    // no rules of a person need more, but some are made to fill the memory.
++    if (new_size > YR_MAX_ARENA_BUFFER_SIZE)
+       return ERROR_INSUFFICIENT_MEMORY;
+ 
+     uint8_t* new_data = yr_realloc(b->data, new_size);
+diff --git a/subprojects/yara/libyara/compiler.c b/subprojects/yara/libyara/compiler.c
+index 505746a..55ddd75 100644
+--- a/subprojects/yara/libyara/compiler.c
++++ b/subprojects/yara/libyara/compiler.c
+@@ -337,6 +337,28 @@ YR_API void yr_compiler_set_callback(
+   compiler->user_data = user_data;
+ }
+ 
++YR_API void yr_compiler_set_stop(
++    YR_COMPILER* compiler,
++    bool (*stop)(void* user_data),
++    void* user_data)
++{
++  compiler->stop = stop;
++  compiler->stop_user_data = user_data;
++  compiler->stopped = false;
++}
++
++bool yr_compiler_stopped(YR_COMPILER* compiler)
++{
++  if (!compiler->stopped && compiler->stop != NULL &&
++      compiler->stop(compiler->stop_user_data))
++  {
++    compiler->stopped = true;
++    compiler->errors++;
++  }
++
++  return compiler->stopped;
++}
++
+ YR_API void yr_compiler_set_include_callback(
+     YR_COMPILER* compiler,
+     YR_COMPILER_INCLUDE_CALLBACK_FUNC include_callback,
+diff --git a/subprojects/yara/libyara/include/yara/compiler.h b/subprojects/yara/libyara/include/yara/compiler.h
+index 43c726f..2974287 100644
+--- a/subprojects/yara/libyara/include/yara/compiler.h
++++ b/subprojects/yara/libyara/include/yara/compiler.h
+@@ -281,6 +281,13 @@ typedef struct _YR_COMPILER
+ 
+   char last_error_extra_info[YR_MAX_COMPILER_ERROR_EXTRA_INFO];
+ 
++  // asked while the rules are read, which ends with an error when it returns
++  // true. NULL when nobody can stop it.
++  bool (*stop)(void* user_data);
++  void* stop_user_data;
++  uint32_t stop_steps;
++  bool stopped;
++
+   // This buffer is used by the lexer for accumulating text strings. Those
+   // strings are copied from flex's internal variables. lex_buf_ptr points to
+   // the end of the string and lex_buf_len contains the number of bytes that
+@@ -349,6 +356,13 @@ YR_API void yr_compiler_set_callback(
+     YR_COMPILER_CALLBACK_FUNC callback,
+     void* user_data);
+ 
++YR_API void yr_compiler_set_stop(
++    YR_COMPILER* compiler,
++    bool (*stop)(void* user_data),
++    void* user_data);
++
++bool yr_compiler_stopped(YR_COMPILER* compiler);
++
+ YR_API void yr_compiler_set_include_callback(
+     YR_COMPILER* compiler,
+     YR_COMPILER_INCLUDE_CALLBACK_FUNC include_callback,
+diff --git a/subprojects/yara/libyara/include/yara/limits.h b/subprojects/yara/libyara/include/yara/limits.h
+index 8285acd..1278504 100644
+--- a/subprojects/yara/libyara/include/yara/limits.h
++++ b/subprojects/yara/libyara/include/yara/limits.h
+@@ -54,6 +54,11 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ #define YR_MAX_ARENA_BUFFERS 16
+ #endif
+ 
++// how large one of these buffers can get.
++#ifndef YR_MAX_ARENA_BUFFER_SIZE
++#define YR_MAX_ARENA_BUFFER_SIZE (1 << 28)
++#endif
++
+ // Capacity of the buffer used for storing compiler error messages. Messages
+ // will be truncated at this size.
+ #ifndef YR_MAX_COMPILER_ERROR_EXTRA_INFO
+@@ -164,6 +169,12 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ #define RE_MAX_SPLIT_ID 128
+ #endif
+ 
++// how many parts a regular expression can have when its repeated ones are
++// written out. enough for the longest one, repeated 16 times.
++#ifndef RE_MAX_NODES
++#define RE_MAX_NODES (16 * 8192)
++#endif
++
+ // Maximum stack size for regexp evaluation
+ #ifndef RE_MAX_STACK
+ #define RE_MAX_STACK 1024
+diff --git a/subprojects/yara/libyara/lexer.c b/subprojects/yara/libyara/lexer.c
+index baf4312..9e8c07d 100644
+--- a/subprojects/yara/libyara/lexer.c
++++ b/subprojects/yara/libyara/lexer.c
+@@ -987,6 +987,11 @@ with noyywrap then we can remove this pragma.
+       yyterminate(); \
+     }
+ 
++// one piece of the text can make the parser go through all strings of a rule.
++#define YY_USER_ACTION \
++    if (++compiler->stop_steps % 256 == 0 && yr_compiler_stopped(compiler)) \
++      yyterminate();
++
+ #define yytext_to_buffer \
+     { \
+       char *yptr = yytext; \
+@@ -1667,6 +1672,10 @@ YY_RULE_SETUP
+     char* current_file_name;
+     char* include_path;
+ 
++    // files that include each other can take for ever.
++    if (yr_compiler_stopped(compiler))
++      yyterminate();
++
+     *yyextra->lex_buf_ptr = '\0'; // null-terminate included file path
+ 
+     current_file_name = yr_compiler_get_current_file_name(compiler);
+@@ -3481,6 +3490,10 @@ void yyerror(
+ 
+   compiler->errors++;
+ 
++  // the text only ends too early because of the stop.
++  if (compiler->stopped)
++    return;
++
+   if (compiler->current_line != 0)
+     compiler->last_error_line = compiler->current_line;
+   else
+diff --git a/subprojects/yara/libyara/lexer.l b/subprojects/yara/libyara/lexer.l
+index 6501436..95b53e4 100644
+--- a/subprojects/yara/libyara/lexer.l
++++ b/subprojects/yara/libyara/lexer.l
+@@ -92,6 +92,11 @@ with noyywrap then we can remove this pragma.
+       yyterminate(); \
+     }
+ 
++// one piece of the text can make the parser go through all strings of a rule.
++#define YY_USER_ACTION \
++    if (++compiler->stop_steps % 256 == 0 && yr_compiler_stopped(compiler)) \
++      yyterminate();
++
+ #define yytext_to_buffer \
+     { \
+       char *yptr = yytext; \
+@@ -244,6 +249,10 @@ include[ \t]+\"         {
+     char* current_file_name;
+     char* include_path;
+ 
++    // files that include each other can take for ever.
++    if (yr_compiler_stopped(compiler))
++      yyterminate();
++
+     *yyextra->lex_buf_ptr = '\0'; // null-terminate included file path
+ 
+     current_file_name = yr_compiler_get_current_file_name(compiler);
+@@ -827,6 +836,10 @@ void yyerror(
+ 
+   compiler->errors++;
+ 
++  // the text only ends too early because of the stop.
++  if (compiler->stopped)
++    return;
++
+   if (compiler->current_line != 0)
+     compiler->last_error_line = compiler->current_line;
+   else
+diff --git a/subprojects/yara/libyara/notebook.c b/subprojects/yara/libyara/notebook.c
+index 3680df0..4f1bb7a 100644
+--- a/subprojects/yara/libyara/notebook.c
++++ b/subprojects/yara/libyara/notebook.c
+@@ -53,8 +53,13 @@ struct YR_NOTEBOOK
+   // Pointer to the first page in the book, this is also the most recently
+   // created page, the one that is being filled.
+   YR_NOTEBOOK_PAGE* page_list_head;
++  // the bytes of all pages.
++  size_t size;
+ };
+ 
++// room for millions of matches. some rules are made to fill the memory.
++#define YR_NOTEBOOK_MAX_SIZE 0x10000000
++
+ struct YR_NOTEBOOK_PAGE
+ {
+   // Size of this page.
+@@ -99,6 +104,7 @@ int yr_notebook_create(size_t min_page_size, YR_NOTEBOOK** notebook)
+   }
+ 
+   new_notebook->min_page_size = min_page_size;
++  new_notebook->size = min_page_size;
+   new_notebook->page_list_head->size = min_page_size;
+   new_notebook->page_list_head->used = 0;
+   new_notebook->page_list_head->next = NULL;
+@@ -166,12 +172,17 @@ void* yr_notebook_alloc(YR_NOTEBOOK* notebook, size_t size)
+     // size.
+     size_t page_size = (size / min_size) * min_size + min_size;
+ 
++    if (page_size > YR_NOTEBOOK_MAX_SIZE ||
++        notebook->size > YR_NOTEBOOK_MAX_SIZE - page_size)
++      return NULL;
++
+     YR_NOTEBOOK_PAGE* new_page = yr_malloc(
+         sizeof(YR_NOTEBOOK_PAGE) + page_size);
+ 
+     if (new_page == NULL)
+       return NULL;
+ 
++    notebook->size += page_size;
+     new_page->size = page_size;
+     new_page->used = 0;
+     new_page->next = notebook->page_list_head;
+diff --git a/subprojects/yara/libyara/parser.c b/subprojects/yara/libyara/parser.c
+index 58f8caa..013960d 100644
+--- a/subprojects/yara/libyara/parser.c
++++ b/subprojects/yara/libyara/parser.c
+@@ -212,7 +212,8 @@ int yr_parser_emit_pushes_for_strings(
+       if ((*target_identifier == '\0' && *string_identifier == '\0') ||
+           *target_identifier == '*')
+       {
+-        yr_parser_emit_with_arg_reloc(yyscanner, OP_PUSH, string, NULL, NULL);
++        FAIL_ON_ERROR(yr_parser_emit_with_arg_reloc(
++            yyscanner, OP_PUSH, string, NULL, NULL));
+ 
+         string->flags |= STRING_FLAGS_REFERENCED;
+         string->flags &= ~STRING_FLAGS_FIXED_OFFSET;
+diff --git a/subprojects/yara/libyara/re.c b/subprojects/yara/libyara/re.c
+index 545f21b..7b2239c 100644
+--- a/subprojects/yara/libyara/re.c
++++ b/subprojects/yara/libyara/re.c
+@@ -90,6 +90,7 @@ typedef struct _RE_EMIT_CONTEXT
+ {
+   YR_ARENA* arena;
+   RE_SPLIT_ID_TYPE next_split_id;
++  uint32_t nodes;
+ 
+ } RE_EMIT_CONTEXT;
+ 
+@@ -726,6 +727,10 @@ static int _yr_re_emit(
+   YR_ARENA_REF jmp_offset_ref;
+   YR_ARENA_REF repeat_start_args_ref;
+ 
++  // each {2} around another one doubles the code.
++  if (++emit_context->nodes > RE_MAX_NODES)
++    return ERROR_REGULAR_EXPRESSION_TOO_LARGE;
++
+   switch (re_node->type)
+   {
+   case RE_NODE_LITERAL:
+@@ -1207,6 +1212,7 @@ int yr_re_ast_emit_code(RE_AST* re_ast, YR_ARENA* arena, int backwards_code)
+   // Emit code for matching the regular expressions forwards.
+   emit_context.arena = arena;
+   emit_context.next_split_id = 0;
++  emit_context.nodes = 0;
+ 
+   FAIL_ON_ERROR(_yr_re_emit(
+       &emit_context,
+diff --git a/subprojects/yara/libyara/scanner.c b/subprojects/yara/libyara/scanner.c
+index e0a07f8..0922a12 100644
+--- a/subprojects/yara/libyara/scanner.c
++++ b/subprojects/yara/libyara/scanner.c
+@@ -74,9 +74,7 @@ static int _yr_scanner_scan_mem_block(
+ 
+   while (i < block->size)
+   {
+-    // a match that has to be verified can take as long as thousands of bytes
+-    // without one.
+-    if (i % 4096 == 0 || (match_table[state] != 0 && ++verified % 64 == 0))
++    if (i % 4096 == 0)
+     {
+       if (scanner->stop != NULL && scanner->stop(scanner->stop_user_data))
+       {
+@@ -128,6 +126,15 @@ static int _yr_scanner_scan_mem_block(
+       {
+         if (match->backtrack <= i)
+         {
++          // one can take as long as thousands of bytes without a match, and
++          // each rule can have one at the same place.
++          if (++verified % 64 == 0 && scanner->stop != NULL &&
++              scanner->stop(scanner->stop_user_data))
++          {
++            result = ERROR_SCAN_STOPPED;
++            goto _exit;
++          }
++
+           GOTO_EXIT_ON_ERROR(yr_scan_verify_match(
+               scanner,
+               match,

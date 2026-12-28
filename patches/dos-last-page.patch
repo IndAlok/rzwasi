@@ -1,0 +1,17 @@
+diff --git a/librz/bin/format/le/le.c b/librz/bin/format/le/le.c
+index 8daba87..4d4fd25 100644
+--- a/librz/bin/format/le/le.c
++++ b/librz/bin/format/le/le.c
+@@ -466,7 +466,11 @@ static bool le_get_header_offset(RzBuffer *b, ut64 *mz_off, ut64 *le_off) {
+ 				!rz_buf_read_le16_at(b, pos + 4, &page_count)) {
+ 				break;
+ 			}
+-			pos += ((ut64)page_count - is_mz) * 512 + last_page_bytes;
++			if (!page_count) {
++				break;
++			}
++			// no bytes in the last page of an mz file means that it is full
++			pos += ((ut64)page_count - (is_mz && last_page_bytes)) * 512 + last_page_bytes;
+ 			continue;
+ 		}
+ 		break;
